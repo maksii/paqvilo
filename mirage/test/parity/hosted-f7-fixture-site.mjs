@@ -159,8 +159,6 @@ export const F7_LIQUID = [
 export const F7_OBSERVED = {
   sharePointIntegration: 'off',
   webApiInnerError: 'all-errors',
-  liquidFetchExecution: 'lazy-query-drop',
-  liquidFetchErrorMessage: 'target-invocation',
   evidence:
     'Hosted session F7 (2026-11-27), runs a and b: api-s0, api-s1-loc-fields, liquid-s0, liquid-s1-loc and the admin center SharePoint Integration setting (No).',
 };

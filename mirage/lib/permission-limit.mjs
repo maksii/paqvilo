@@ -29,6 +29,16 @@ export const passesLinkLimit = (error) => error?.details?.innerCode === '0x80044
 /** Whether table permissions pushed a read over the limit. */
 export const exceedsPermissionLimit = (error) => error?.details?.permissionDiagnostic?.code === PERMISSION_LIMIT_CODE;
 
+/** Whether a read failed on a permission of its table that names no relationship (unlinkedScopeError in permission-query.mjs). */
+export const isUnlinkedScope = (error) => error?.code === 'ScopeRelationshipMissing';
+/** The finding for a list, a subgrid or an entityview that such a permission breaks. */
+export const unlinkedScopeFinding = (error, table) => ({
+  code: 'PERMISSION_RELATIONSHIP_MISSING',
+  severity: 'warning',
+  table,
+  message: `${error.reason} A list, a subgrid and an entityview of ${table} fail for this visitor.`,
+});
+
 /** The text that a kind of read shows for a query over the limit, null when the text of the error stays. */
 export const limitText = (read, error) => SHOWN[read]?.(error.details) ?? null;
 
@@ -90,5 +100,46 @@ export function uncountedListFinding({ table, paths, uncounted, countedLinks, es
     setting: 'FetchLinkAndFilterLimit',
     uncounted: uncounted.map(({ permission, reason }) => ({ permission, reason })),
     message: `The limit of an OData list (${limit} joins and filter links) was not checked in full: ${uncounted.length} of the ${paths} permission paths of ${table} are not counted, because the filter that the portal sends for them is not recorded (${reasons}). If they cost as much as recorded paths of as many steps, the list has ${estimatedLinks} joins and filter links. On the hosted site the list can fail with 400 9004010D. Replace several permissions by one, or test the list there.`,
+  };
+}
+
+const quotedPermissions = (paths) => paths.map(({ grant }) => `'${grant.name ?? grant.id}'`).join(', ');
+const pathDetails = (paths) =>
+  paths.map(({ grant, path }) => ({ permission: grant.id, lookups: path.lookups, top: path.top.scope ?? 'global' }));
+/**
+ * The finding for a list that Dataverse refuses, because a Parent path of the visitor has four or more lookups. With
+ * `expanded` the table is one of $expand, whose path fails the whole request.
+ */
+export function refusedPathFinding(table, paths, { expanded = false } = {}) {
+  const read = expanded ? `answer a request with $expand of ${table}` : `list ${table} over the Web API`;
+  return {
+    code: 'PERMISSION_LIST_PATH_TOO_LONG',
+    severity: 'warning',
+    table,
+    paths: pathDetails(paths),
+    message: `The portal cannot ${read} for this visitor: the filter that it writes for the table permission ${quotedPermissions(paths)} follows four or more lookups up to its top permission (the contact lookup of a Contact permission counts too), and Dataverse answers 501. Shorten the chain of parent permissions, give the visitor a Global Read permission on ${table}, or read the table with ?fetchXml=.`,
+  };
+}
+/** The finding for an $expand that is empty because of such paths, and for a list (below). */
+export const emptyExpandFinding = (table, paths) =>
+  emptyPathOf(table, paths, true, {
+    read: 'an $expand',
+    answer: `so the $expand of ${table} is empty for this visitor`,
+  });
+/** The finding for Parent paths of three lookups to a Global permission. `alone`: the list is empty because of them. */
+export function emptyPathFinding(table, paths, alone) {
+  const answer = alone
+    ? `so the Web API list of ${table} is empty for this visitor`
+    : `but this visitor also reads ${table} through another permission, and no recording shows that list: Mirage answers every permitted row`;
+  return emptyPathOf(table, paths, alone, { read: 'a Web API list', answer });
+}
+function emptyPathOf(table, paths, alone, { read, answer }) {
+  return {
+    code: 'PERMISSION_LIST_PATH_EMPTY',
+    severity: 'warning',
+    table,
+    paths: pathDetails(paths),
+    alone,
+    message: `The table permission ${quotedPermissions(paths)} follows three lookups up to a Global permission. In ${read} the portal finds no row through such a path, ${answer}. Shorten the chain of parent permissions, give the visitor a Global Read permission on ${table}, or read the table with ?fetchXml=.`,
   };
 }

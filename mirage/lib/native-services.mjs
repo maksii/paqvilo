@@ -3,10 +3,15 @@ import { stripMarkupTags } from './strip-markup-tags.mjs';
 import { parseGridSortExpression } from './grid-sort-expression.mjs';
 import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs/promises';
-import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import { limitText, passesLinkLimit, unreportedFinding } from './permission-limit.mjs';
+import {
+  isUnlinkedScope,
+  limitText,
+  passesLinkLimit,
+  unlinkedScopeFinding,
+  unreportedFinding,
+} from './permission-limit.mjs';
 import { DataError } from './data-error.mjs';
 import { collectFetchXmlPages } from './paging-validation.mjs';
 import { csvCell } from './csv.mjs';
@@ -25,13 +30,24 @@ import { isTimeZoneName, zoneFormatter } from './portal-query-time-zone.mjs';
 import { baseCurrency } from './record-currency.mjs';
 import { portalField } from './portal-field.mjs';
 import { normalizePortalPath } from './portal-path.mjs';
-import { dynamicFilterColumn, metaFilterDistinct, metaFilterGroups } from './metafilters.mjs';
+import { solutionWebResourceFile } from './solution-web-resources.mjs';
+import {
+  dynamicFilterColumn,
+  filterLink,
+  filterOptionNodes,
+  isDateGroup,
+  isDynamicCondition,
+  isTextCondition,
+  metaFilterDistinct,
+  metaFilterGroups,
+} from './metafilters.mjs';
 import { assertPlatformCondition } from './dataverse-condition-checks.mjs';
 import { byActionIndex, gridItemActions } from './grid-item-actions.mjs';
 import { signInAddress, siteSetting } from './redirects.mjs';
 import { sendPlatformError } from './portal-file-api.mjs';
 import { webServerPage } from './dataverse-request-path.mjs';
-import { isAnonymous } from './permission-query.mjs';
+import { permissionRules } from './permission-rules.mjs';
+import { isAnonymous, unlinkedScopeError, unlinkedScopeGrant } from './permission-query.mjs';
 import { respondedJson } from './private-site-challenge.mjs';
 import { closeActivityValues, notesFilter, openRegardingActivities, runFormMessageAction } from './form-service.mjs';
 import {
@@ -72,11 +88,12 @@ import {
 } from './native-form-actions.mjs';
 import { disabledItemActionLinks } from './grid-action-criteria.mjs';
 import { handleImplicitGrant } from './auth-token.mjs';
-import { standardFields } from './dataverse-standard.mjs';
+import { standardFields, systemSubgridRelationship } from './dataverse-standard.mjs';
 import { sameToken } from './admin-origin.mjs';
 import { handleODataFeed } from './odata-feeds.mjs';
 import {
   bootstrapVariant,
+  bundleSourcesFor,
   platformBundleFor,
   localAspNetScript,
   isManagedFrameworkBundle,
@@ -971,6 +988,18 @@ export const formCells = (schema) =>
     tab.columns.flatMap((column) => column.sections.flatMap((section) => section.rows.flat())),
   ) ?? [];
 
+// Exports omit most relationships to activities and notes, and a form names one that exists.
+function systemRelationshipEntry(schema, mapping, cell) {
+  if (!cell.relationship) return null;
+  const relation = systemSubgridRelationship({
+    table: canonical(schema.entity),
+    idColumn: mapping.idColumn,
+    relationship: cell.relationship,
+    target: canonical(cell.entity),
+  });
+  return relation && [cell.relationship, relation];
+}
+
 /** Resolve a form subgrid from its secure identifiers. */
 export function subgridModel({ portal, schemas, metadata, store, kind, formId, stepId, gridId }) {
   const definition = formDefinition(portal, kind, formId);
@@ -984,7 +1013,10 @@ export function subgridModel({ portal, schemas, metadata, store, kind, formId, s
   );
   // A self-referential relationship names two navigations of the parent table (its lookup and its collection); the
   // subgrid lists the collection side.
-  const relationshipEntry = relationshipEntries.find(([, relation]) => relation.many) ?? relationshipEntries[0] ?? null;
+  const relationshipEntry =
+    relationshipEntries.find(([, relation]) => relation.many) ??
+    relationshipEntries[0] ??
+    systemRelationshipEntry(schema, parentMapping, cell);
   const settings = subgridSettings(portal, definition, schema, gridId);
   const mapping = mappingFor(store, cell.entity);
   const view = cell.fetchXml
@@ -1286,6 +1318,9 @@ const isViewGrid = (model, context) =>
  * link-type="any" in a filter. Of a visitor who is not signed in, `anonymousOuter` is an outer join of the listed table and
  * `anonymousUnheld` the link types of a join to a table without a permission of any web role.
  *
+ * `byLookup` holds for an outer and an inner join alike that leads through a lookup of the listed table to the joined row and
+ * has no link or filter of its own.
+ *
  * With `innerAlone` an inner join of the listed table that has a join below it or a filter of its own keeps the
  * permission, unless the visitor reads its table whole.
  *
@@ -1295,9 +1330,15 @@ const isViewGrid = (model, context) =>
  */
 const CONTACT = ['contact'];
 const OR_NONE = ['contact', 'none'];
+// Recorded 2027-01-01, two runs on each of two sites: a list, a subgrid and an entityview read the joined rows alike in each
+// of these states, a Self permission being one on contacts. Each join led through a lookup of the listed table and had no
+// link or filter of its own. A join to child rows or to an intersect table was not recorded so. 'unlinked' is a Contact or
+// Account permission that names no relationship (unlinkedScopeGrant in permission-query.mjs).
+const BY_LOOKUP = ['contact', 'parent', 'contact+parent', 'self', 'parent+self', 'none', 'unlinked'];
 const LIST_VIEW = {
   outer: ['contact', 'account', 'none'],
   inner: CONTACT,
+  byLookup: BY_LOOKUP,
   chain: ['contact', 'account+contact', 'none'],
   innerChain: ['behindContact'],
 };
@@ -1501,67 +1542,145 @@ function searchCondition(fetch, column, metadata, entity, masked, pattern) {
   return conditionNode({ attribute, operator: 'like', value: pattern, ...(alias ? { entityname: alias } : {}) });
 }
 
-function applyMetaFilter(fetch, metaFilter, definition, checkCondition) {
+// What a text box of a classic list was sent: a space at the end counts (recorded 2027-01-01, two runs on each of two sites).
+// One in front was not recorded and does not count.
+const typedTexts = (params, id) =>
+  params
+    .getAll(id)
+    .map((value) => value.trimStart())
+    .filter(Boolean);
+
+/** `classic`: the request of a classic list. How a modern list and an entityview read typed text is not recorded. */
+function applyMetaFilter(fetch, metaFilter, definition, { checkCondition, classic }) {
   if (!metaFilter || !definition) return;
   const params = new URLSearchParams(String(metaFilter));
   const entity = rootEntity(fetch);
   const filters = entity.children.length;
   for (const group of metaFilterGroups(definition)) {
+    if (isDateGroup(group)) {
+      applyDateMetaFilter(entity, group, params.getAll(group.id));
+      continue;
+    }
     const selected = params
       .getAll(group.id)
       .map((value) => value.trim())
       .filter(Boolean);
     if (!selected.length) continue;
-    applyMetaGroup(entity, group, selected, checkCondition);
+    applyMetaGroup(entity, group, { selected, typed: classic ? typedTexts(params, group.id) : null }, checkCondition);
   }
   // Recorded 2026-12-24, two runs: only a query with a chosen filter asks for distinct rows, and only when the definition
   // says distinct.
   if (entity.children.length > filters && metaFilterDistinct(definition)) fetch.attrs.distinct = 'true';
 }
 
-function applyMetaGroup(entity, group, selected, checkCondition) {
-  if (group.type === 'textfilter') return applyTextMetaFilter(entity, group, selected);
-  if (group.kind === 'link') return applyLinkMetaFilter(entity, group, selected);
-  applyAttributeMetaFilter(entity, group, selected, checkCondition);
+/** `selected` are the values of a group without spaces around them, `typed` the same as a classic list reads typed text. */
+function applyMetaGroup(entity, group, { selected, typed }, checkCondition) {
+  if (group.type === 'textfilter')
+    return applyTextMetaFilter(entity, group, typed?.map(typedPattern) ?? selected.map(containsPattern));
+  if (group.kind === 'link') return applyLinkMetaFilter(entity, group, linkConditions(group, selected));
+  applyAttributeMetaFilter(entity, group, { selected, typed: typed ?? selected }, checkCondition);
 }
 
-function applyTextMetaFilter(entity, group, selected) {
+// "*" is the wildcard, and one more follows the text: it finds what starts with the text.
+const typedPattern = (text) => `${text.replaceAll('*', '%')}%`;
+const containsPattern = (text) => `%${typedPattern(text)}`;
+
+function applyTextMetaFilter(entity, group, patterns) {
   const attribute = group.node['adx.attribute'];
   if (!safeName(attribute)) return;
   entity.children.push(
     filterNode(
       'or',
-      selected.map((text) => conditionNode({ attribute, operator: 'like', value: `%${text.replaceAll('*', '%')}%` })),
+      patterns.map((value) => conditionNode({ attribute, operator: 'like', value })),
     ),
   );
 }
 
-function applyLinkMetaFilter(entity, group, selected) {
-  const node = group.node;
-  if (!safeName(node.name) || !safeName(node.from) || !safeName(node.to)) return;
-  const condition = node.filters?.[0]?.conditions?.[0] ?? {};
-  const attribute = condition.attribute ?? node.from;
-  const staticConditions = condition['adx.uiinputtype'] === 'dynamic' ? [] : (node.filters?.[0]?.conditions ?? []);
-  const ids = selected
-    .map((value) =>
-      String(staticConditions.find((candidate) => String(candidate['adx.id']) === value)?.value ?? value).replace(
-        /[{}]/g,
-        '',
-      ),
-    )
-    .filter((value) => GUID.test(value));
-  if (!ids.length || !safeName(attribute)) return;
-  entity.children.push({
-    name: 'link-entity',
-    attrs: { name: node.name, from: node.from, to: node.to, 'link-type': 'inner', alias: `mf_${group.id}` },
-    children: [
-      filterNode(
-        'or',
-        ids.map((id) => conditionNode({ attribute, operator: 'eq', value: id })),
-      ),
-    ],
-    text: '',
+const filterTypeOf = (filter) => (filter?.type === 'and' ? 'and' : 'or');
+
+// The values typed for a condition with adx:uiinputtype="text" replace the one of the definition, and its own operator
+// stays. A chosen option of the group is such a value too: with "and", the option "1" finds only rows that also start with
+// "1". The rows are recorded (2027-01-01, two runs on each of two sites), the hosted query is not.
+// Only like and not-like take this pattern. Other operators compare literal values, and a wildcard invalidates a date or number.
+const typedConditions = (node, texts) =>
+  texts.map((text) =>
+    definedCondition({ ...node, value: ['like', 'not-like'].includes(node.operator) ? typedPattern(text) : text }),
+  );
+
+const appliesCondition = (node) => safeName(node.attribute) && /^[a-z-]+$/.test(node.operator ?? 'eq');
+
+const definedCondition = ({ attribute, operator = 'eq', value }) =>
+  conditionNode({ attribute, operator, ...(value != null ? { value: String(value) } : {}) });
+
+// Unlike typed text, each date is for just one condition, including when a bound is empty.
+function applyDateMetaFilter(entity, group, values) {
+  const conditions = filterOptionNodes(group).flatMap((node, index) => {
+    const value = values[index]?.trim();
+    return value && appliesCondition(node) ? [definedCondition({ ...node, value })] : [];
   });
+  if (group.kind === 'link') return applyLinkMetaFilter(entity, group, conditions);
+  if (conditions.length) entity.children.push(filterNode(filterTypeOf(group.node), conditions));
+}
+
+const bareGuid = (value) => {
+  const id = String(value ?? '').replace(/[{}]/g, '');
+  return GUID.test(id) ? id : null;
+};
+
+/** The conditions a link group adds: the typed text, the chosen options of the definition and the chosen records. */
+function linkConditions(group, selected) {
+  const nodes = filterOptionNodes(group);
+  const attribute = nodes[0]?.attribute ?? filterLink(group.node).from;
+  const equals = (id, name) => (safeName(name) ? [conditionNode({ attribute: name, operator: 'eq', value: id })] : []);
+  const offered = nodes.filter((node) => !isDynamicCondition(node));
+  const chosen = offered.flatMap((node) => {
+    if (isTextCondition(node)) return appliesCondition(node) ? typedConditions(node, selected) : [];
+    if (!selected.includes(String(node['adx.id']))) return [];
+    const id = (node.operator ?? 'eq') === 'eq' ? bareGuid(node.value) : null;
+    if (id) return equals(id, node.attribute ?? attribute);
+    return appliesCondition(node) ? [definedCondition(node)] : [];
+  });
+  if (offered.some(isTextCondition)) return chosen;
+  return [...chosen, ...selected.map(bareGuid).flatMap((id) => (id ? equals(id, attribute) : []))];
+}
+
+const validFilterLink = ({ name, from, to }) => [name, from, to].every(safeName);
+const metaLink = ({ name, from, to }, attrs, children) => ({
+  name: 'link-entity',
+  attrs: { name, from, to, 'link-type': 'inner', ...attrs },
+  children,
+  text: '',
+});
+
+// Below the chosen link the definition can constrain related rows further. Those predicates are fixed, even when
+// their condition IDs are the same as the IDs of options on the parent link.
+const fixedMetaFilter = (node) =>
+  filterNode(node.type === 'or' ? 'or' : 'and', [
+    ...(node.conditions ?? []).filter(appliesCondition).map(definedCondition),
+    ...(node.filters ?? []).map(fixedMetaFilter),
+  ]);
+
+function fixedMetaLinks(node) {
+  return (node.links ?? [])
+    .filter(validFilterLink)
+    .map((child) =>
+      metaLink(child, { 'link-type': child['link-type'] ?? 'inner' }, [
+        ...(child.filters ?? []).map(fixedMetaFilter),
+        ...fixedMetaLinks(child),
+      ]),
+    );
+}
+
+function applyLinkMetaFilter(entity, group, conditions) {
+  if (!conditions.length) return;
+  const node = group.node;
+  const target = filterLink(node);
+  if (![node, target].every(validFilterLink)) return;
+  const chosen = metaLink(target, { alias: `mf_${group.id}` }, [
+    filterNode(filterTypeOf(target.filters?.[0]), conditions),
+    ...fixedMetaLinks(target),
+  ]);
+  entity.children.push(target === node ? chosen : metaLink(node, { intersect: 'true' }, [chosen]));
 }
 
 // Recorded 2026-12-24, two runs: a dynamic filter compares with eq, on a choices (multi-select) column too, so a row is
@@ -1596,33 +1715,31 @@ const fixedConditionCheck =
     }
   };
 
-function applyAttributeMetaFilter(entity, group, selected, checkCondition) {
-  // Attribute filter set / range / dynamic picklist: options are indexed
-  // conditions inside the definition; each selected option index applies its condition.
-  const conditions = [];
-  for (const value of selected) {
-    if (group.type === 'dynamicpicklistset') {
-      const condition = dynamicChoiceCondition(group, value);
-      if (condition) conditions.push(condition);
-      continue;
-    }
-    const option = (group.node.conditions ?? group.node.filters ?? []).find(
-      (candidate) => String(candidate['adx.id']) === value,
-    );
-    const parts = option?.conditions ?? (option ? [option] : []);
-    const nodes = parts
-      .filter((part) => safeName(part.attribute) && /^[a-z-]+$/.test(part.operator ?? 'eq'))
-      .map((part) => {
-        checkCondition(part);
-        return conditionNode({
-          attribute: part.attribute,
-          operator: part.operator ?? 'eq',
-          ...(part.value != null ? { value: String(part.value) } : {}),
-        });
-      });
-    if (nodes.length) conditions.push(nodes.length === 1 ? nodes[0] : filterNode('and', nodes));
+/** The conditions one option of an attribute group adds for the posted values: typed, dynamic or chosen by its id. */
+function optionConditions(node, { selected, typed }, checkCondition) {
+  if (isTextCondition(node) || isDynamicCondition(node)) {
+    if (!appliesCondition(node)) return [];
+    checkCondition(node);
+    // The space at the end is recorded for the operator like only.
+    if (isTextCondition(node)) return typedConditions(node, node.operator === 'like' ? typed : selected);
+    return selected.map((value) => definedCondition({ ...node, value }));
   }
-  if (conditions.length) entity.children.push(filterNode('or', conditions));
+  if (!selected.includes(String(node['adx.id']))) return [];
+  const conditions = (node.conditions ?? [node]).filter(appliesCondition).map((part) => {
+    checkCondition(part);
+    return definedCondition(part);
+  });
+  return conditions.length > 1 ? [filterNode('and', conditions)] : conditions;
+}
+
+function applyAttributeMetaFilter(entity, group, values, checkCondition) {
+  // Attribute filter set / range / FetchXML filter: options are indexed conditions inside the definition; each selected
+  // option index applies its condition. A dynamic picklist posts the chosen values themselves.
+  const conditions =
+    group.type === 'dynamicpicklistset'
+      ? values.selected.map((value) => dynamicChoiceCondition(group, value)).filter(Boolean)
+      : filterOptionNodes(group).flatMap((node) => optionConditions(node, values, checkCondition));
+  if (conditions.length) entity.children.push(filterNode(filterTypeOf(group.node), conditions));
 }
 
 function applyUserFilters(fetch, model, request, identity, website) {
@@ -2188,10 +2305,18 @@ function gridAttributes(row, model, layout, context, fetch, id) {
     pushGridAttribute(attributes, seen, record, key, value);
   }
   pushGridAttribute(attributes, seen, record, model.idColumn, id);
-  // The columns of the listed table come first, its id and state included, then those of joined tables (recorded
-  // 2026-12-23, two runs).
+  // The columns of the listed table come first, its id and state included, in the order of the query (recorded 2027-01-01,
+  // two runs: a view that names the id before the name), then those of joined tables (recorded 2026-12-23, two runs).
   const joined = ({ Name: name }) => name.includes('.');
-  return [...attributes.filter((entry) => !joined(entry)), ...attributes.filter(joined)];
+  const queried = childNodes(rootEntity(fetch), 'attribute').map((node) => node.attrs.alias ?? node.attrs.name);
+  const place = ({ Name: name }) => (queried.includes(name) ? queried.indexOf(name) : queried.length);
+  const own = attributes.filter((entry) => !joined(entry)).sort((a, b) => place(a) - place(b));
+  const others = attributes.filter(joined);
+  // A row with a value in a choice column of a joined table names its state columns first (recorded 2027-01-01, two runs on
+  // each of two sites).
+  const isState = ({ Name: name }) => name === 'statecode' || name === 'statuscode';
+  if (others.some(({ Type: type }) => type === NET_TYPES.picklist)) own.sort((a, b) => isState(b) - isState(a));
+  return [...own, ...others];
 }
 
 function gridChoiceField(field, context) {
@@ -2294,6 +2419,20 @@ export function readDenied(context, entity) {
   return !permissive && !store.rules(entity, 'read', identity).length;
 }
 
+/**
+ * The failure of a list, a subgrid or an entityview whose table the visitor would read by a Contact or Account permission that
+ * names no relationship, null for any other refusal (recorded 2027-01-01, two runs on each of two sites, signed in, standard
+ * authorization). The actions on a row, the downloads, the calendars, the dialogs and the code components were not recorded.
+ */
+export function unlinkedRead(entity, { store, identity }) {
+  if (isAnonymous(identity) || store.enhancedAuthorization?.()) return null;
+  const broken = unlinkedScopeGrant(permissionRules(store), entity, identity);
+  if (!broken) return null;
+  const failure = unlinkedScopeError(broken, entity);
+  failure.details = { ...failure.details, permissionDiagnostic: unlinkedScopeFinding(failure, entity) };
+  return failure;
+}
+
 function includeGridStateColumns(root, tableFields) {
   if (childNodes(root, 'all-attributes').length) return;
   const missing = ['statecode', 'statuscode'].filter(
@@ -2374,7 +2513,10 @@ export async function executeGridQuery(model, request, context) {
   if (model.search?.enabled !== false)
     applySearch(fetch, request.search, layout.Columns, context.metadata, model.entity, { masked, joined });
   if (model.kind === 'list' && model.filter?.enabled)
-    applyMetaFilter(fetch, request.metaFilter, model.filter.definition, fixedConditionCheck(model.entity, context));
+    applyMetaFilter(fetch, request.metaFilter, model.filter.definition, {
+      checkCondition: fixedConditionCheck(model.entity, context),
+      classic: context.secure?.t === 'list' && !context.secure.modern,
+    });
   // A dataset code component's grid (signed `pcf`) adds its filter, `pcfFilter` (pcf-grid-query.mjs).
   if (context.secure?.pcf) {
     if (Number(view.queryType) === 4)
@@ -2450,7 +2592,12 @@ async function keptFailure(answer, keeps) {
 /** Execute one native grid data request. */
 export async function gridData(model, request, context) {
   const query = await executeGridQuery(model, request, context);
-  if (query.accessDenied) return { AccessDenied: true };
+  if (query.accessDenied) {
+    const recorded = ['list', 'subgrid'].includes(gridReadKind(model, request, context));
+    const failure = recorded ? unlinkedRead(model.entity, context) : null;
+    if (failure) throw failure;
+    return { AccessDenied: true };
+  }
   const { layout, rows, itemCount, page } = query;
   const effectiveSize = query.pageSize;
   const { identity, readProvider } = context;
@@ -2705,16 +2852,16 @@ const RESOURCE_STRINGS = {
 const RESOURCE_MANAGER = /^\/_portal\/([^/]+)\/Resources\/ResourceManager\/?$/i;
 
 /**
- * /_webresource/{name}: a solution web resource (WebResources/{name} of an imported solution
- * root), served as the platform does: text/plain for images and markup, scripts and styles
+ * /_webresource/{name}: a solution web resource (WebResources/{name} of the last imported Solution
+ * that carries it, in any letter case), served as the platform does: text/plain for images and markup, scripts and styles
  * with their own types; private, revalidating for 30 days.
  */
 async function serveSolutionWebResource(req, res, url, context) {
   const match = /^\/_webresource\/(\w[\w./-]*)$/.exec(url.pathname);
   if (!match || match[1].includes('..') || !['GET', 'HEAD'].includes(req.method)) return false;
-  for (const root of context.metadata?.roots ?? []) {
-    const body = await fs.readFile(path.join(root, 'WebResources', match[1])).catch(() => null);
-    if (!body) continue;
+  const file = solutionWebResourceFile(context.metadata, match[1]);
+  const body = file && (await fs.readFile(file).catch(() => null));
+  if (body) {
     const type = chooseLazily(
       () => /\.js$/i.test(match[1]),
       () => JAVASCRIPT,
@@ -2761,6 +2908,10 @@ function verifiedManagedFrameworkResource(bundle, path, context) {
   );
 }
 
+// Recorded 2027-01-01, two runs on a hosted standard Bootstrap 3 site and two on an enhanced Bootstrap 5 site: a fetch of
+// this script that accepts text/html only is 406 without a body. Other scripts and other Accept values are not recorded.
+const BLOCK_SCRIPT = '/js/jquery.blockui.js';
+
 /** Serve a native platform path from its local equivalent unless the export or the asset cache owns it. */
 /* NOSONAR: preserve asynchronous lifecycle and concurrent operation ordering */ async function serveNativeEquivalent(
   req,
@@ -2804,6 +2955,11 @@ function verifiedManagedFrameworkResource(bundle, path, context) {
     (file) => normalizePortalPath(file.url) === normalizePortalPath(url.pathname),
   );
   if (exported) return false;
+  if (key === BLOCK_SCRIPT && req.method === 'GET' && req.headers.accept?.trim().toLowerCase() === 'text/html') {
+    res.writeHead(406, { 'cache-control': 'no-store', 'content-length': 0 });
+    res.end();
+    return true;
+  }
   const resourcePath = url.pathname + url.search;
   if (context.cache && (bundle?.capture !== false || verifiedManagedFrameworkResource(bundle, resourcePath, context))) {
     const cached = await context.cache.get(resourcePath, { origin: context.live?.origin }).catch(() => null);
@@ -2813,7 +2969,7 @@ function verifiedManagedFrameworkResource(bundle, path, context) {
     }
   }
   const body = equivalent.bundle
-    ? await bundleEquivalent(equivalent.bundle, context.compat)
+    ? await bundleEquivalent(equivalent.bundle, context.compat, url.pathname)
     : (equivalent.body ?? (await fs.readFile(fileURLToPath(equivalent.file))));
   const placeholder =
     equivalent.placeholder ??
@@ -2873,21 +3029,23 @@ function verifiedManagedFrameworkResource(bundle, path, context) {
 // the named sources concatenated in order. Library files keep their own licence headers.
 const BUNDLE_SOURCES = {
   jquery: createRequire(import.meta.url).resolve('jquery/dist/jquery.min.js'),
+  underscore: createRequire(import.meta.url).resolve('underscore/underscore-umd-min.js'),
   moment: createRequire(import.meta.url).resolve('moment/min/moment.min.js'),
 };
 // default-<lcid>.moment bundle: the site language's moment locale (moment ships "en").
 const MOMENT_LOCALE =
   "(function(){var m=window.moment;if(m&&typeof m.locale==='function'){m.locale((document.documentElement.getAttribute('lang')||'en').toLowerCase());}})();";
 const bundleBodies = new Map();
-async function bundleEquivalent(bundle, compat = {}) {
-  const key = bundle.id + JSON.stringify(compat);
+async function bundleEquivalent(bundle, compat = {}, pathname = '') {
+  const sources = bundleSourcesFor(bundle, pathname);
+  const key = [bundle.id, ...sources].join() + JSON.stringify(compat);
   if (!bundleBodies.has(key))
     bundleBodies.set(
       key,
       (async () => {
         const parts = [];
         // Source map comments would point at files that are not served.
-        for (const source of bundle.local.filter((source) => adapterEnabled(source, compat)))
+        for (const source of sources.filter((source) => adapterEnabled(source, compat)))
           parts.push(
             `/* Local equivalent part: ${source} */\n${(await bundleSource(source)).replace(/^\/\/# sourceMappingURL=.*$/gm, '')}`,
           );
@@ -3126,7 +3284,7 @@ function gridQueryFailure(error, secure) {
   // What each kind of grid shows for too many joins is in permission-limit.mjs.
   const text = passesLinkLimit(error) ? limitText(secure.t, error) : null;
   if (text != null) return text;
-  if (error?.code === METAFILTER_REFUSED) return error.message;
+  if (error?.code === METAFILTER_REFUSED || isUnlinkedScope(error)) return error.message;
   // A dataset grid's query failure (a Quick Find view, a value the column cannot take) answers the platform's 500 body;
   // Mirage's own request refusals keep their answers.
   if (!secure.pcf || ['Invalid_Request', 'MissingPortalRequestVerificationToken'].includes(error?.code)) return null;

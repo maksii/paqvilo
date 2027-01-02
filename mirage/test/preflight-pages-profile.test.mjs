@@ -64,7 +64,7 @@ test('preflight reports the portal as the pages files of the active profile leav
   await assert.rejects(check(yaml, { deploymentProfile: 'dev' }), /not both/);
 });
 
-test('preflight applies a legacy exported profile, and a standalone runtime needs no portal for its profile', async (t) => {
+test('preflight applies a profile file of the export, and a standalone runtime needs no portal for its profile', async (t) => {
   const { check, sourceDir, root, solutionRoots } = await site(t);
   await fs.mkdir(path.join(sourceDir, 'deployment-profiles'));
   await fs.writeFile(
@@ -89,7 +89,7 @@ test('preflight applies the deployment profile pinned in the saved state, as the
   const stateFile = path.join(root, 'saved/state.json');
   await fs.mkdir(path.dirname(stateFile));
   await fs.writeFile(path.join(root, 'profiles/hide.mjs'), `export default () => (${HIDE});`);
-  const save = (simulator) => fs.writeFile(stateFile, JSON.stringify({ version: 1, simulator }));
+  const save = (simulator) => fs.writeFile(stateFile, JSON.stringify({ simulator }));
   const profiles = { dev: { pages: 'profiles/broken.mjs' }, test: { pages: 'profiles/hide.mjs' } };
   const pinned = (options = {}) =>
     check('profiles/broken.mjs', {

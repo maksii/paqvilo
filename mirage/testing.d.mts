@@ -3,8 +3,11 @@
 import type { BrowserLike, RequestContextLike } from './browser-types.mjs';
 import type {
   Clock,
+  FlowRun,
+  FlowRunFilters,
   IdSource,
   JsonObject,
+  PageCoverage,
   PowerPagesSimulator,
   Scene,
   Scheduler,
@@ -127,6 +130,8 @@ export interface RuntimeClient {
     instanceKey?: string;
     returnUrl?: string;
   }): Promise<JsonObject>;
+  /** Resets the state of a running Power Pages runtime; `keepCaptures` keeps the captured page shell and stylesheets. */
+  reset(options?: { keepCaptures?: boolean }): Promise<void>;
   status(): Promise<JsonObject>;
   identity(): Promise<JsonObject>;
   state(options?: { summary?: boolean }): Promise<JsonObject>;
@@ -151,6 +156,20 @@ export interface RuntimeClient {
    * `time` to `lastTime`, with the details and the ids of the latest. `traceId` finds it for the earlier activities too.
    */
   diagnostics(filters?: { traceId?: string }): Promise<any>;
+  /** The `localResources` in force and the external URLs that confinement blocked in this run, without query values. */
+  localResources(options?: {}): Promise<{
+    entries: ({ url: string; file: string; available: boolean } | { standIn: string; derived?: true })[];
+    /** Whether pages report: confinement is on, admits no external content, and `localResources` is not empty. */
+    recording: boolean;
+    blocked: {
+      url: string;
+      query: boolean;
+      element: 'script' | 'link' | 'iframe' | null;
+      directive: string;
+      integrity: string | null;
+      pages: string[];
+    }[];
+  }>;
   /** The retained log lines after sequence `since` or before sequence `before`, else the newest ones. */
   logs(options?: {
     since?: number;
@@ -185,7 +204,11 @@ export interface RuntimeClient {
   ): Promise<{ cookie: string }>;
   signOut(context?: RequestContextLike | null): Promise<any>;
   records(table: string, query?: RecordQuery | URLSearchParams): Promise<any>;
+  /** The exported pages and web templates that the portal has answered with since its start. */
+  pageCoverage(): Promise<PageCoverage>;
   operations(): Promise<JsonObject[]>;
+  /** The tracked cloud flow runs, newest first. */
+  flowRuns(filters?: FlowRunFilters): Promise<FlowRun[]>;
   /** Null resets the operation. */
   setOperation(key: string, patch: JsonObject | null): Promise<any>;
   setOperations(
@@ -196,7 +219,10 @@ export interface RuntimeClient {
   setPluginRules(rules: Record<string, boolean>): Promise<any>;
   liveConnect(cdpUrl: string): Promise<any>;
   liveDisconnect(): Promise<any>;
-  captureShell(path: string, options?: { richText?: boolean; timeoutMs?: number }): Promise<JsonObject>;
+  captureShell(
+    path: string,
+    options?: { richText?: boolean; shell?: boolean; timeoutMs?: number },
+  ): Promise<JsonObject>;
 }
 /** Connects to a running local runtime. It never starts or stops one. */
 export function connectRuntime(options?: {

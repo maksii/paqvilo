@@ -171,6 +171,23 @@ export function forgetDates(state, table, drops = null) {
 }
 
 const recordOf = (key) => key.split('\u0001')[0];
+
+/** The rows of `asOf` no longer know the dates in these columns, `Map(row ID -> Set)`: those stand still, and the others move. */
+export function stopDates(state, table, columns) {
+  const { asOf, moves, next } = datesOf(state);
+  const record = asOf?.tables[table];
+  if (!record || !columns?.size) return;
+  const stopped = mapEntries(record, (entry) => {
+    const own = columns.get(recordOf(entry.key));
+    if (!record.columns.some((column) => own?.has(column))) return entry;
+    // The first cell is the source of the row.
+    return {
+      ...entry,
+      cells: entry.cells.map((cell, index) => (own.has(record.columns[index - 1]) ? undefined : cell)),
+    };
+  });
+  keepDates(state, { next, moves, asOf: { ...asOf, tables: { ...asOf.tables, [table]: stopped } } });
+}
 /** Rows by the IDs of their records. */
 export const amongIds = (ids) => (key) => ids.has(recordOf(key));
 

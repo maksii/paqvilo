@@ -29,19 +29,6 @@ function onDisk(_key, value) {
 
 const hash = (text) => createHash('sha256').update(text).digest('hex').slice(0, 24);
 
-// Saved rows stay in a folder named by the binding. Earlier versions hashed the paths as they were written, so a
-// folder they made under that name is still the one of this spelling.
-function savedBinding(cfg, binding) {
-  const written = hash(JSON.stringify(binding));
-  const onDiskKey = hash(JSON.stringify(binding, onDisk));
-  if (written === onDiskKey || !cfg.stateDir) return onDiskKey;
-  const root = path.join(cfg.stateDir, 'simulator');
-  const saved = [root, path.join(root, 'organizations')].some((folder) =>
-    fs.existsSync(path.join(folder, cfg.siteName, 'sources', written)),
-  );
-  return saved ? written : onDiskKey;
-}
-
 // Ownership and discovery stay in the catalogue's simulator directory. A source switch must not
 // carry persisted rows or a live connection to another environment or checkout. A commit or edit
 // in the same branch, on the other hand, is an ordinary reload of that working copy.
@@ -68,7 +55,8 @@ export function sourceBinding(cfg, roots = cfg.mirageConfig?.solutionRoots ?? []
       : [...roots].sort((left, right) => left.localeCompare(right, 'en')),
     cfg.mirageConfig?.pluginAssemblyBuilds,
   ];
-  return savedBinding(cfg, binding);
+  // Saved rows stay in a folder named by the binding.
+  return hash(JSON.stringify(binding, onDisk));
 }
 
 // Some helper runtimes deliberately consume a subset of catalogue settings. Forward

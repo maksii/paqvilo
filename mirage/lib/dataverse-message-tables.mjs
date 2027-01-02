@@ -213,7 +213,8 @@ function seed(store) {
       userConfigured: true,
       dataverseOnly: true,
       metadataAttributes: 'declared',
-      fields: { [`${table}id`]: { dataverseType: 'primarykey' }, ...columns },
+      // A copy: the state may change, and every runtime of the process reads the same constants.
+      fields: { [`${table}id`]: { dataverseType: 'primarykey' }, ...structuredClone(columns) },
       relationships: {},
     };
     store.state.tables[table] = [];

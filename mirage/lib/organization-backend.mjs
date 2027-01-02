@@ -10,6 +10,7 @@ import { storeScheduler } from './runtime-clock.mjs';
 import { serviceEndpointDelivery } from './dataverse-webhooks.mjs';
 import { singleMultiplePipeline, multipleMessage } from './plugin-single-multiple.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
+import { possibleModes } from './operation-keys.mjs';
 
 /** The same source/trusted-handler backend runs for portal and standalone hosts.
  * Callers own the source catalogue and execution choices; no portal or HTTP
@@ -31,6 +32,8 @@ export async function createOrganizationBackend({
   identities = () => ({}),
   diagnostic = () => {},
   systemJobs = () => true,
+  // False while the caller has not created its organization: whether an assembly was uploaded is not known yet.
+  registrationsKnown = () => true,
   // False while the caller is still starting: no committed job runs, and saved jobs wait for the caller's resume().
   ready = () => true,
   scheduler = null,
@@ -96,17 +99,30 @@ export async function createOrganizationBackend({
     prepared = new Set();
   // A runtime the caller mapped for a step is used as it is: it is never replaced or released by the backend.
   // Uploaded assemblies without a trusted descriptor are prepared when their step first runs (plugin-uploaded.mjs).
-  for (const item of items().filter(
-    (item) => item.mode === 'clr' && !runtimes.has(item.id) && !(item.uploadedAssemblyId && !descriptors.has(item.id)),
-  ))
-    try {
-      if (!item.clrAvailable) throw new Error('No exact trusted descriptor');
-      const runtime = await prepareRuntime(descriptors.get(item.id));
-      runtimes.set(item.id, runtime);
-      if (!handedIn.has(runtime)) prepared.add(runtime);
-    } catch (error) {
-      diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', stepId: item.id, message: buildFailureNote(error) });
+  // A step that has neither is reported once the registrations are known; each step is prepared or reported once.
+  const settled = new Set();
+  const prepareSteps = async () => {
+    const waiting = items().filter(
+      (item) =>
+        possibleModes(item).includes('clr') &&
+        !settled.has(item.id) &&
+        !runtimes.has(item.id) &&
+        !(item.uploadedAssemblyId && !descriptors.has(item.id)) &&
+        (item.clrAvailable || registrationsKnown()),
+    );
+    for (const item of waiting) {
+      settled.add(item.id);
+      try {
+        if (!item.clrAvailable) throw new Error('No exact trusted descriptor');
+        const runtime = await prepareRuntime(descriptors.get(item.id));
+        runtimes.set(item.id, runtime);
+        if (!handedIn.has(runtime)) prepared.add(runtime);
+      } catch (error) {
+        diagnostic({ code: 'PLUGIN_CLR_PREPARATION_FAILED', stepId: item.id, message: buildFailureNote(error) });
+      }
     }
+  };
+  await prepareSteps();
   // Row-triggered flows reach connector actions through the host's connector runtime (organization-host.mjs).
   const triggerRunner = createFlowTriggerRunner({
     store,
@@ -151,6 +167,8 @@ export async function createOrganizationBackend({
     triggerRunner,
     asyncPluginRunner,
     resume,
+    // For a caller that creates its organization after this backend: the steps whose registrations were not known.
+    prepareSteps,
     get scheduler() {
       return store.scheduler;
     },

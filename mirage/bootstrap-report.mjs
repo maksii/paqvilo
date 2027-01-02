@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { evaluateConfiguredRoles } from './lib/corrections-roles.mjs';
 import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
-import { assertReportOutput } from './lib/report-output.mjs';
+import { assertKeepsInputs, assertReportOutput } from './lib/report-output.mjs';
+import { siteInputFiles } from './lib/site-input-files.mjs';
 /**
  * Read-only bootstrap quality report: what the Mirage derives from the portal
  * export and the selected solution layers (tables, columns, relationships, grants,
@@ -14,7 +16,8 @@ import { assertReportOutput } from './lib/report-output.mjs';
  *   node mirage/bootstrap-report.mjs --site SITE [--env ENV] [--source-profile NAME] [--json] [--output FILE]
  *   node mirage/bootstrap-report.mjs --source PATH [--solution-root PATH ...]
  *   node mirage/bootstrap-report.mjs --project mirage.project.yml [--portal ID] (a standalone project has no portal)
- *   Options: --deployment-profile NAME, --data-model standard|enhanced, --no-cache, --all-fields, --lcid N, --state FILE
+ *   Options: --deployment-profile NAME, --data-model standard|enhanced, --authorization-model standard|enhanced,
+ *   --bootstrap-version 3|5, --no-cache, --all-fields, --lcid N, --state FILE
  */
 import fs from 'node:fs/promises';
 import { platformSettingEntries } from './lib/platform-settings.mjs';
@@ -22,7 +25,8 @@ import { webFileBytes } from './lib/web-file-source.mjs';
 import path from 'node:path';
 import { assertSourceProfileFlags, assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { mirageToolHelp } from './tool-registry.mjs';
-import { importPortal, portalField as field } from './lib/importer.mjs';
+import { portalField as field } from './lib/importer.mjs';
+import { importProfiledPortal } from './lib/profiled-portal.mjs';
 import { initialState } from './lib/bootstrap.mjs';
 import { scanSolutionSources, buildSolutionSchema } from './lib/solution-schema.mjs';
 import { solutionSideFileHashes } from './lib/solution-content-fingerprint.mjs';
@@ -33,9 +37,16 @@ import { buildPermissionModel, portalWebRoles } from './lib/permissions.mjs';
 import { assertSolutionOrder, resolveSolutionRoots } from './lib/solution-roots.mjs';
 import { catalogueStateFile } from './lib/source-state.mjs';
 import { unknownPortal } from './lib/close-matches.mjs';
-import { loadProjectConfig, projectOrigin, projectStateFile, observedConfig } from './lib/project-config.mjs';
+import {
+  loadProjectConfig,
+  projectOrigin,
+  projectStateFile,
+  observedConfig,
+  observedForProfile,
+} from './lib/project-config.mjs';
 import { runtimeOptions } from './lib/config-keys.mjs';
 import { configEvidenceFindings, configEvidenceFindingsOf } from './lib/config-evidence.mjs';
+import { withCapturedWebFiles } from './lib/captured-web-files.mjs';
 import { hostInputs } from './lib/plugin-step-report.mjs';
 import {
   countBy,
@@ -56,11 +67,18 @@ import {
 } from './lib/source-report.mjs';
 import {
   resolveDeploymentProfiles,
-  loadDeploymentProfiles,
+  loadPortalProfile,
   deploymentProfilesSummary,
+  withCorrectedSolution,
+  withCorrectedVariables,
 } from './lib/deployment-profiles.mjs';
+import { correctionFindings, correctionsReport } from './lib/corrections-report.mjs';
 import { STANDARD_LOOKUP_TARGETS } from './lib/solution-standard.mjs';
-import { applyObserved, signInPath } from './lib/redirects.mjs';
+import { applyObserved } from './lib/observed-export-findings.mjs';
+import { signInPath } from './lib/redirects.mjs';
+import { configuredFacts, describesPortalSource } from './lib/platform-facts.mjs';
+import { platformFactsReport } from './lib/portal-facts.mjs';
+import { platformFactsText } from './admin/observed-text.mjs';
 import { assertPortalSource } from './lib/source-dialect.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
 import { printableText } from '../lense/printable.mjs';
@@ -230,36 +248,48 @@ function reportWebApiSettings(portal, state) {
 const cacheBeside = (stateFile) => path.join(path.dirname(stateFile), 'cache', 'solution-sources.json');
 
 /** The inputs of a project with a standalone runtime: Solution roots, deployment profile, plug-in builds and sources. */
-function standaloneProjectInputs(args, project) {
+function standaloneProjectInputs(args, project, cfg) {
   if (args.portal)
     throw new Error(`${project.configFile} configures a ${project.runtime.kind} runtime without a portal.`);
   const projectRoot = path.dirname(project.configFile);
-  const options = runtimeOptions({ project });
+  const options = runtimeOptions({ project, catalogue: cfg?.mirageConfig });
   return {
     label: path.basename(project.configFile),
     configFile: project.configFile,
+    // The catalogue whose site links the project, and the one that the project extends.
+    catalogueFile: cfg?.configFile ?? null,
+    inheritedSite: project.inheritedSite,
     runtime: project.runtime,
     solutionRoots: project.solutionRoots,
     order: project.solutionOrder,
     analysisLimits: project.analysisLimits,
     deploymentProfiles: selectedProfiles(options.deploymentProfiles, args['deployment-profile']),
-    environmentVariables: project.environmentVariables,
+    corrections: options.corrections,
+    environmentVariables: options.environmentVariables ?? project.environmentVariables,
     pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
     pluginAssemblySources: project.pluginAssemblySources ?? null,
     lcid: project.lcid,
     diagnostics: project.diagnostics,
-    host: hostInputs(args, { project, projectRoot }),
-    stateFile:
-      args.state ??
-      projectStateFile(project, 'organization', path.join(projectRoot, '.paqvilo', 'simulator', 'projects')),
+    host: hostInputs(args, { project, catalogue: cfg?.mirageConfig, projectRoot }),
+    stateFile: args.state ?? projectStateFile(project, 'organization', projectStates(project, cfg)),
   };
 }
 
 const selectedProfiles = (profiles, name) => (name ? { ...profiles, default: name } : profiles);
 
+/** The folder of the states of a project: beside it, or with a start of the catalogue site `cfg` that links it. */
+const projectStates = ({ configFile }, cfg) =>
+  path.join(cfg?.stateDir ?? path.join(path.dirname(configFile), '.paqvilo'), 'simulator', 'projects');
+
+/** The project file that a start of the selected catalogue site runs, or undefined. */
+const linkedProject = (cfg, args) =>
+  describesPortalSource(args) || !['default', undefined].includes(args['source-profile'])
+    ? undefined
+    : cfg?.mirageConfig?.project;
+
 /** The inputs of a catalogue site with a standalone runtime. */
 async function standaloneSiteInputs(args) {
-  if (args.source || (!args.config && !args.site)) return null;
+  if (args.source) return null;
   const [{ catalogueOptions, loadCatalogue }, { standaloneCatalogueConfiguration }] = await Promise.all([
     import('../lense/config.mjs'),
     import('../lense/standalone-mirage.mjs'),
@@ -273,6 +303,8 @@ async function standaloneSiteInputs(args) {
   const kind = catalogue.sites[name]?.mirage?.runtime?.kind;
   if (!kind || kind === 'power-pages') return null;
   const cfg = standaloneCatalogueConfiguration(catalogue, name, args);
+  const project = linkedProject(cfg, args);
+  if (project) return projectReportInputs({ ...args, project }, cfg);
   const mirage = cfg.mirageConfig;
   const solutionRoots = args['solution-root'] ?? mirage.solutionRoots ?? [];
   const options = runtimeOptions({ catalogue: mirage });
@@ -286,6 +318,7 @@ async function standaloneSiteInputs(args) {
     order: args['solution-order'] ?? mirage.solutionOrder,
     analysisLimits: mirage.analysisLimits,
     deploymentProfiles: selectedProfiles(options.deploymentProfiles, args['deployment-profile']),
+    corrections: options.corrections,
     environmentVariables: options.environmentVariables ?? {},
     diagnostics: configEvidenceFindings(mirage),
     pluginAssemblyBuilds: mirage.pluginAssemblyBuilds ?? null,
@@ -301,38 +334,48 @@ async function standaloneSiteInputs(args) {
   };
 }
 
-async function projectReportInputs(args) {
+/** The inputs of a project, with the settings of the catalogue site `cfg` that links it, as a start resolves them. */
+async function projectReportInputs(args, cfg = null) {
   const project = await loadProjectConfig(args.project, { allowMissingSolutions: true });
-  if (project.runtime.kind !== 'power-pages') return standaloneProjectInputs(args, project);
-  const portal = project.portals.find((item) => item.id === (args.portal ?? project.defaultPortal));
+  if (project.runtime.kind !== 'power-pages') return standaloneProjectInputs(args, project, cfg);
+  // A project linked from a catalogue site is entered at that site's portal.
+  const own = cfg && !args.portal ? project.portals.find(({ sourceDir }) => sourceDir === cfg.sourceDir) : null;
+  const portal = own ?? project.portals.find((item) => item.id === (args.portal ?? project.defaultPortal));
   if (!portal) throw unknownPortal(project, args.portal ?? project.defaultPortal);
   const projectRoot = path.dirname(project.configFile);
-  const stateFile = projectStateFile(project, portal.id, path.join(projectRoot, '.paqvilo/simulator/projects'));
+  const stateFile = projectStateFile(project, portal.id, projectStates(project, cfg));
+  const catalogue = cfg?.mirageConfig ?? null;
+  const settings = { project, portal, catalogue };
+  const options = runtimeOptions({ ...settings, args: args.profile ? { profile: args.profile } : {} });
   return {
     label: `${path.basename(project.configFile)}#${portal.id}`,
     configFile: project.configFile,
+    // The catalogue whose site links the project.
+    catalogueFile: cfg?.configFile ?? null,
     sourceDir: portal.sourceDir,
     solutionRoots: portal.solutionRoots,
     order: project.solutionOrder,
     analysisLimits: project.analysisLimits,
     deploymentProfile: args['deployment-profile'] ?? portal.deploymentProfile ?? undefined,
-    deploymentProfiles: portal.deploymentProfiles,
-    dataModel: args['data-model'] ?? portal.dataModel ?? undefined,
-    origin: projectOrigin(project, portal),
-    observed: portal.observed,
-    platform: portal.platform,
-    evidenceTexts: configEvidenceFindingsOf(project),
-    environmentVariables: project.environmentVariables,
-    pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
-    pluginAssemblySources: project.pluginAssemblySources ?? null,
+    configuredProfile: options.deploymentProfile ?? null,
+    deploymentProfiles: options.deploymentProfiles,
+    corrections: options.corrections,
+    facts: configuredFacts({ args, portal, catalogue }),
+    origin: projectOrigin(project, portal) ?? cfg?.origin ?? null,
+    observed: options.observed,
+    platform: options.platform,
+    evidenceTexts: [...configEvidenceFindings(catalogue), ...configEvidenceFindingsOf(project)],
+    environmentVariables: { ...options.environmentVariables, ...options.startupProfile?.environmentVariables },
+    pluginAssemblyBuilds: options.pluginAssemblyBuilds ?? null,
+    pluginAssemblySources: options.pluginAssemblySources ?? null,
     lcid: project.lcid,
-    host: hostInputs(args, { project, portal, projectRoot }),
+    host: hostInputs(args, { ...settings, projectRoot }),
     stateFile: args.state ?? stateFile,
     cacheFile: cacheBeside(stateFile),
   };
 }
 
-export async function resolveReportInputs(args) {
+export async function resolveReportInputs(args, { pluginsOnly = false } = {}) {
   assertSourceProfileFlags(args);
   assertSolutionOrder(args['solution-order'], args.project);
   if (args.project && args.profile) throw new Error('Startup profiles belong to a catalogue site, not to --project.');
@@ -341,25 +384,34 @@ export async function resolveReportInputs(args) {
     throw new Error('Include --site when using --source-profile with --source.');
   const standalone = await standaloneSiteInputs(args);
   if (standalone && args.profile) throw new Error('Startup profiles require a Power Pages site.');
-  return standalone ?? portalReportInputs(args);
+  return standalone ?? portalReportInputs(args, pluginsOnly);
+}
+
+async function reportCatalogue(args, pluginsOnly) {
+  if (args.source && !args.site) return undefined;
+  // --source with a catalogued --site: the site's mirage settings still apply; --source replaces only its source.
+  const { assertPortalExtract, loadConfig } = await import('../lense/config.mjs');
+  const options = {
+    site: args.site,
+    env: args.env,
+    'source-profile': args['source-profile'],
+    'solution-root': args['solution-root'],
+    source: args.source,
+    ...(args.repo ? { repo: args.repo } : {}),
+    ...(args.config ? { config: args.config } : {}),
+  };
+  // A standalone start can build a site's listed Solutions without a portal. Discovery still starts at the export.
+  const cfg = await loadConfig(options, process.env, { checkSource: !pluginsOnly });
+  if (pluginsOnly && !cfg.mirageConfig?.solutionRoots?.length)
+    assertPortalExtract(cfg.sourceDir, `source of site "${cfg.siteName}"`, cfg.siteName, cfg.configDir);
+  return cfg;
 }
 
 /** The inputs of a portal selected with --source or as a catalogue site. */
-async function portalReportInputs(args) {
-  let cfg;
-  if (!args.source || args.site) {
-    // --source with a catalogued --site: the site's mirage settings still apply; --source replaces only its source.
-    const { loadConfig } = await import('../lense/config.mjs');
-    cfg = await loadConfig({
-      site: args.site,
-      env: args.env,
-      'source-profile': args['source-profile'],
-      'solution-root': args['solution-root'],
-      source: args.source,
-      ...(args.repo ? { repo: args.repo } : {}),
-      ...(args.config ? { config: args.config } : {}),
-    });
-  }
+async function portalReportInputs(args, pluginsOnly) {
+  const cfg = await reportCatalogue(args, pluginsOnly);
+  const project = linkedProject(cfg, args);
+  if (project) return projectReportInputs({ ...args, project }, cfg);
   const sourceDir = args.source || cfg.sourceDir;
   const siteMirage = cfg?.mirageConfig;
   // --profile replaces the settings a start with it replaces; without it these are the site's own.
@@ -397,11 +449,13 @@ async function portalReportInputs(args) {
     ...(siteMirage?.selectedPluginRoot ? { selectedPluginRoot: siteMirage.selectedPluginRoot } : {}),
     discovered: resolved.source === 'discovered',
     deploymentProfile: args['deployment-profile'],
+    configuredProfile: options.deploymentProfile ?? null,
     deploymentProfiles: options.deploymentProfiles,
-    // The data model of a YAML source: --data-model, else the catalogue site's (lib/importer.mjs).
-    dataModel: args['data-model'] ?? siteMirage?.dataModel ?? undefined,
+    corrections: options.corrections,
+    // What a YAML source does not record: the options, else the catalogue site's settings (lib/platform-facts.mjs).
+    facts: configuredFacts({ args, catalogue: siteMirage }),
     origin: args.source ? null : (cfg.origin ?? null),
-    environmentVariables: options.startupProfile?.environmentVariables ?? {},
+    environmentVariables: options.environmentVariables ?? {},
     lcid: Number(args.lcid ?? 1033),
     host: hostInputs(args, { catalogue: siteMirage, projectRoot: cfg?.configDir ?? process.cwd() }),
     stateFile: args.state ?? stateFor(resolved.roots),
@@ -411,43 +465,63 @@ async function portalReportInputs(args) {
 
 const isStandalone = (inputs) => (inputs.runtime?.kind ?? 'power-pages') !== 'power-pages';
 
-/** Collect the bootstrap report for one portal and its solution layers, or for a standalone runtime. */
-export async function bootstrapReport(inputs, { noCache = false, allFields = false } = {}) {
-  if (isStandalone(inputs)) return standaloneReport(inputs, { allFields });
-  const phases = reportPhases();
+/** The portal of these inputs as a runtime reads it, before its state applies. */
+async function importReportPortal(inputs, activeProfiles, cache) {
+  const imported = await importProfiledPortal(inputs.sourceDir, activeProfiles, {
+    lcid: inputs.lcid,
+    cache,
+    profileName: inputs.deploymentProfile,
+    ...inputs.facts,
+  });
+  // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
+  return assertPortalSource(
+    applyObserved(
+      withCapturedWebFiles(imported, inputs),
+      reportObserved(inputs, activeProfiles.profile),
+      activeProfiles.profile,
+    ),
+  );
+}
+
+function reportObserved({ observed, deploymentProfiles }, profile) {
+  const settings = observedConfig(observed, 'observed', { deploymentProfiles: deploymentProfiles ?? {} });
+  return observedForProfile(settings, deploymentProfiles, profile);
+}
+
+async function reportProfiles(inputs) {
   const profileConfig = resolveDeploymentProfiles(inputs.deploymentProfiles, process.cwd(), {
     sourceDir: inputs.sourceDir,
     sourceRoot: inputs.sourceDir,
   });
-  if (inputs.deploymentProfile && Object.keys(profileConfig.profiles).length)
-    throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
-  const activeProfiles = await loadDeploymentProfiles(profileConfig);
+  return { profileConfig, activeProfiles: await loadPortalProfile({ ...inputs, deploymentProfiles: profileConfig }) };
+}
+
+/** The portal of these inputs without the captures of its web files, for the command that makes them. */
+export const importedPortal = async (inputs) =>
+  importReportPortal({ ...inputs, stateFile: null }, (await reportProfiles(inputs)).activeProfiles, null);
+
+/** Collect the bootstrap report for one portal and its solution layers, or for a standalone runtime. */
+export async function bootstrapReport(inputs, { noCache = false, allFields = false } = {}) {
+  if (isStandalone(inputs)) return standaloneReport(inputs, { allFields });
+  const phases = reportPhases();
+  const { profileConfig, activeProfiles: loadedProfiles } = await reportProfiles(inputs);
   phases.end('configurationMs');
   // Duplicate-copy commit lookups are cached beside the solution cache.
   const portalCache = await SolutionFileCache.open(
     noCache || !inputs.cacheFile ? null : path.join(path.dirname(inputs.cacheFile), 'portal-sources.json'),
   );
-  // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
-  const portal = assertPortalSource(
-    applyObserved(
-      await importPortal(inputs.sourceDir, {
-        lcid: inputs.lcid,
-        cache: portalCache,
-        deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : inputs.deploymentProfile,
-        deploymentProfileFile: activeProfiles.pagesFile,
-        ...(inputs.dataModel ? { dataModel: inputs.dataModel } : {}),
-      }),
-      observedConfig(inputs.observed),
-    ),
-  );
+  const portal = await importReportPortal(inputs, loadedProfiles, portalCache);
   await portalCache.save();
   phases.end('portalMs');
   const cache = await SolutionFileCache.open(noCache ? null : inputs.cacheFile);
-  const scan = await scanSolutionSources(inputs.solutionRoots, {
-    cache,
-    order: inputs.order,
-    analysisLimits: inputs.analysisLimits,
-  });
+  const scan = await withCorrectedSolution(
+    loadedProfiles,
+    await scanSolutionSources(inputs.solutionRoots, {
+      cache,
+      order: inputs.order,
+      analysisLimits: inputs.analysisLimits,
+    }),
+  );
   const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
   const schema = buildSolutionSchema(scan, { lcid: inputs.lcid, sideHashes });
   const metadata = await importSolutionMetadata(inputs.solutionRoots, {
@@ -468,6 +542,11 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     allowUnreadableRoots: true,
   });
   await cache.save();
+  const activeProfiles = evaluateConfiguredRoles(
+    withCorrectedVariables(loadedProfiles, data.environmentVariables),
+    inputs.host?.dataverse,
+  );
+  const corrections = correctionsReport(activeProfiles, portal);
   phases.end('solutionsMs');
   const webApiTables = Object.entries(portal.settings)
     .filter(([name, value]) => /^Webapi\/[^/]+\/enabled$/i.test(name) && String(value).toLowerCase() === 'true')
@@ -533,7 +612,12 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
     portal: portal.diagnostics,
     solution: schema.diagnostics,
     metadata: plugins.diagnostics,
-    bootstrap: [...(state.simulator.importDiagnostics ?? []), ...(inputs.evidenceTexts ?? []), ...sizes.diagnostics],
+    bootstrap: [
+      ...(state.simulator.importDiagnostics ?? []),
+      ...(inputs.evidenceTexts ?? []),
+      ...correctionFindings(corrections),
+      ...sizes.diagnostics,
+    ],
   });
   const report = {
     platformSettings: platformSettingEntries(state),
@@ -545,8 +629,10 @@ export async function bootstrapReport(inputs, { noCache = false, allFields = fal
       layout: portal.source?.dialect ?? null,
       dataModel: portal.dataModel,
       dataModelSource: portal.dataModelSource,
+      platformFacts: platformFactsReport(portal),
       deploymentProfile: inputs.deploymentProfile ?? null,
       profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
+      ...(corrections.configured ? { corrections } : {}),
       origin: inputs.origin ?? null,
       solutionRoots: inputs.solutionRoots,
       ...(inputs.sourceSelection ? { sourceSelection: inputs.sourceSelection } : {}),
@@ -639,6 +725,7 @@ export function formatReport(report) {
   const lines = [];
   const add = (...text) => lines.push(text.join(''));
   add(`Bootstrap report: ${report.inputs.label} (${report.inputs.format}) ${report.inputs.sourceDir}`);
+  add(`Platform facts: ${platformFactsText(report.inputs.platformFacts)}`);
   for (const build of report.inputs.pluginBuilds ?? [])
     add(`Local plug-in build ${build.name} ${build.version} from ${build.file} (SHA-256 ${build.sha256})`);
   add(
@@ -708,11 +795,13 @@ if (isMain) {
       throw new Error('--project supplies the portal source and solution roots.');
     assertToolPaths('bootstrap-report', args);
     const inputs = await resolveReportInputs(args);
-    if (args.output)
+    if (args.output) {
       await assertReportOutput(args.output, {
         sourceRoots: [inputs.sourceDir, ...inputs.solutionRoots, inputs.selectedPluginRoot],
         inputFiles: [inputs.configFile, args.config, args.project, inputs.stateFile],
       });
+      await assertKeepsInputs(args.output, [inputs.catalogueFile, ...(await siteInputFiles(inputs))]);
+    }
     // The clock of this process began when the command did.
     const configured = Math.round(performance.now());
     const report = await bootstrapReport(inputs, { noCache: args['no-cache'], allFields: args['all-fields'] });

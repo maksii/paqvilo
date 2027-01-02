@@ -1,9 +1,10 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { addDatasetPermissions, isDatasetPermission, portalWebsiteId } from './dataset-permissions.mjs';
+import { permissionRules } from './permission-rules.mjs';
 import { configuredRules } from './permission-source.mjs';
 import { applyLocalRoles } from './local-permission-roles.mjs';
-import { portalField } from './portal-field.mjs';
+import { portalField, portalRecordName } from './portal-field.mjs';
 import { portalRecordsOfKind } from './portal-records.mjs';
 import { accountWebRoleIds } from './platform-changes.mjs';
 import { guidKey, lookupColumnValue } from './dataverse-values.mjs';
@@ -272,7 +273,7 @@ function exportedPermissions(portal, webRoles) {
       const scope = scopes[scopeValue] ?? 'unresolved';
       return {
         id: id(record.id),
-        name: record.name || portalField(record, 'entityname') || record.id,
+        name: portalRecordName(record) ?? record.id,
         entity: portalField(record, 'entitylogicalname'),
         scope,
         sourceScope: scopeValue,
@@ -376,6 +377,26 @@ function unlinkedParentReplay(rule, parent, observed) {
   );
 }
 
+/**
+ * The parent links followed for the web role of a permission that has none, and why they lead to none. `find` returns a
+ * permission by its ID.
+ */
+function missingParentRole(rule, find) {
+  const seen = new Set();
+  const names = [];
+  const answer = (why) => `, and its parent permission ${names.join(', below ')}, ${why}`;
+  for (let at = rule; at.parentPermissionId;) {
+    const parentId = id(at.parentPermissionId);
+    const parent = find(parentId);
+    names.push(`'${parent?.name ?? parentId}'`);
+    if (!parent) return answer('is not in this portal export');
+    if (seen.has(parentId)) return answer('is part of a cycle');
+    if (parent.enabled === false && parent.roleIds?.length) return answer('is inactive or closed');
+    seen.add(parentId);
+    at = parent;
+  }
+  return answer('has none either');
+}
 const isResolved = ({ metadataSource, field, relationship, identityRelationship }) =>
   Boolean(metadataSource || field || relationship || identityRelationship);
 /**
@@ -557,7 +578,7 @@ export function buildPermissionModel(
   // The web roles linked to a child itself. The roles of its parent, which it can hold too, are not among them.
   const ownRoleLinks = (rule) => {
     const exportedIds = sourceDefinitions.get(id(rule.id))?.roleIds ?? [];
-    // A state of an earlier release can hold a missing role of the parent here.
+    // A missing web role counts only while the export still gives it to the permission.
     const missing = union(rule.unresolvedRoleIds).filter((roleId) => exportedIds.includes(roleId));
     return union(rule.ownRoleIds ?? (rule.inheritedRoles ? [] : rule.roleIds), missing).filter(Boolean);
   };
@@ -651,6 +672,35 @@ export function buildPermissionModel(
   // inherited from the parent table permission").
   // settings.childPermissionRoles = "intersect" keeps only roles also on the parent.
   const childRoleMode = state.settings?.childPermissionRoles === 'intersect' ? 'intersect' : 'inherit';
+  // An exported permission of another scope with a parent permission and no web role of its own takes the web roles of its
+  // parent, and keeps its own scope and rights (recorded 2026-12-31 for a Global one, two runs, standard authorization).
+  const takesParentRoles = (rule) =>
+    rule.scope !== 'parent' && Boolean(rule.parentPermissionId) && !ownRoleLinks(rule).length;
+  const takeParentRoles = (rule) => {
+    const parent = byId.get(id(rule.parentPermissionId));
+    if (parent) compile(parent);
+    const roleIds = parent && parent.enabled !== false ? (parent.roleIds ?? []) : [];
+    rule.ownRoleIds = [];
+    rule.roleIds = [...roleIds];
+    rule.roles = roleIds.map((roleId) => identityModel.roles.get(roleId)?.name ?? roleId);
+    if (roleIds.length) rule.inheritedRoles = true;
+    else delete rule.inheritedRoles;
+  };
+  // The web roles that an earlier compilation took from a parent permission are none of its own. Each compilation works
+  // them out again, so a permission whose parent link is gone keeps only its own.
+  const forgetParentRoles = (rule) => {
+    if (!rule.inheritedRoles && !Array.isArray(rule.ownRoleIds)) return;
+    rule.roleIds = ownRoleLinks(rule);
+    rule.roles = rule.roleIds.map((roleId) => identityModel.roles.get(roleId)?.name ?? roleId);
+    delete rule.ownRoleIds;
+    delete rule.inheritedRoles;
+  };
+  const missingRoleReason = (rule) =>
+    'No web role is associated with this permission' +
+    (rule.parentPermissionId
+      ? missingParentRole(rule, (parentId) => byId.get(parentId) ?? sourceDefinitions.get(parentId))
+      : '') +
+    '; Power Pages requires at least one web role for a table permission to take effect.';
   const counts = new Map();
   for (const rule of permissions) counts.set(id(rule.id), (counts.get(id(rule.id)) ?? 0) + 1);
   for (const rule of permissions)
@@ -773,10 +823,13 @@ export function buildPermissionModel(
       }
       // Web-role associations are alternative grants. An unavailable role
       // cannot authorize anyone, but must not revoke another exact source ID.
+      const inheritsRoles = takesParentRoles(rule);
+      if (inheritsRoles) takeParentRoles(rule);
+      else forgetParentRoles(rule);
       const assignedRoles = rule.roles ?? [],
         // The missing web roles stay known, so that they count again when they are back.
         assignedIds = rule.scope === 'parent' ? union(rule.roleIds) : union(rule.roleIds, rule.unresolvedRoleIds),
-        linkedIds = rule.scope === 'parent' ? ownRoleLinks(rule) : assignedIds,
+        linkedIds = rule.scope === 'parent' || inheritsRoles ? ownRoleLinks(rule) : assignedIds,
         unresolvedIds = linkedIds.filter((roleId) => !identityModel.roles.has(roleId));
       // Configured states keep the source links of a child in ownRoleIds across recompiles, also those to missing roles:
       // a child whose web roles are all missing is not one without web roles.
@@ -917,12 +970,7 @@ export function buildPermissionModel(
           disable(rule, 'PERMISSION_RELATIONSHIP_UNRESOLVED', message);
         }
       }
-      if (!rule.roles?.length)
-        disable(
-          rule,
-          'PERMISSION_ROOT_ROLE_MISSING',
-          'No web role is associated with this permission; Power Pages requires at least one web role for a table permission to take effect.',
-        );
+      if (!rule.roles?.length) disable(rule, 'PERMISSION_ROOT_ROLE_MISSING', missingRoleReason(rule));
     }
     // A check after the one of the inactive parent can still close the permission: only now is it known to be open.
     const opened = belowInactive.get(rule)?.finding;
@@ -938,7 +986,7 @@ export function buildPermissionModel(
     if (finding && effect === 'all') finding.message += besideOthers(rule, permissions, anonymousRoleIds);
   const tree = permissions.map((rule) => ({
     id: rule.id,
-    parentId: rule.scope === 'parent' ? rule.parentPermissionId : null,
+    parentId: rule.scope === 'parent' || rule.ownRoleIds?.length === 0 ? rule.parentPermissionId : null,
     name: rule.name ?? rule.entity,
     entity: rule.entity,
     scope: rule.scope,
@@ -999,9 +1047,7 @@ export function grantsOfEvery(store, entity, rights, identity = {}) {
 /** The table permission that a Parent scope permission is below, or null. */
 export function parentGrant(store, grant) {
   const id = String(grant.parentPermissionId ?? grant.parentId ?? '').toLowerCase();
-  const found = (store.portalPermissions ?? store.state.permissions).find(
-    (item) => String(item.id).toLowerCase() === id,
-  );
+  const found = permissionRules(store).find((item) => String(item.id).toLowerCase() === id);
   return found && found.enabled !== false ? found : null;
 }
 

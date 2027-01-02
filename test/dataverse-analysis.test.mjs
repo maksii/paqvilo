@@ -44,11 +44,12 @@ test('rule catalogue is unique and contains a fixed remediation and primary refe
 });
 
 test('explicit invalid solution versions fail while zero and signed-int maximum components are valid', () => {
-  for (const version of ['1.0', '1.2.3.-1', '1.2.3.2147483648', '1.2.3.1e2'])
+  for (const version of ['1', '1.2.3.4.5', '1.0.beta', '1.-1', '1.2.3.-1', '1.2.3.2147483648', '1.2.3.1e2'])
     assert.deepEqual(inspect([xml(`<SolutionManifest><Version>${version}</Version></SolutionManifest>`)]).ids, [
       'DV-SOLUTION-001',
     ]);
-  assert.deepEqual(inspect([xml('<SolutionManifest><Version>0.0.0.2147483647</Version></SolutionManifest>')]).ids, []);
+  for (const version of ['1.0', '1.0.3', '01.00.03.04', '0.0.0.2147483647'])
+    assert.deepEqual(inspect([xml(`<SolutionManifest><Version>${version}</Version></SolutionManifest>`)]).ids, []);
 });
 
 test('export-declared dependencies and duplicate exact component identities are review findings', () => {
@@ -146,6 +147,49 @@ test('a literal secret taken from a selected current value is reported on the fi
     result.findings.filter((finding) => finding.ruleId === 'DV-ENV-001').map((finding) => finding.file),
     ['deploymentSettings.json'],
   );
+});
+
+// @test-kind unproven: which names of a variable stand for a credential is a judgement of this rule, not recorded behaviour
+test('a variable is a literal secret by the whole words of its name, or by its type', () => {
+  const reported = (schemaName, type = 'string') =>
+    inspect([json({ environmentVariables: [{ schemaName, type, defaultValue: 'invented' }] })]).ids.includes(
+      'DV-ENV-001',
+    );
+  const credentials = [
+    ...[
+      'x_Secret',
+      'x_ClientSecret',
+      'x_clientsecret',
+      'x_CLIENTSECRET',
+      'x_Secret2',
+      'x.Client/Secret',
+      'x_SecretName',
+    ],
+    ...[
+      'x_Password',
+      'x_dbpassword',
+      'x_PasswordHash',
+      'x_ApiKey',
+      'x_apikey',
+      'x_APIKey',
+      'x_api-key',
+      'x_StorageAccountKey',
+    ],
+    ...['x_access_token', 'x_access_token_url', 'x_GraphToken', 'x_connectionstring', 'x_ConnectionString'],
+  ];
+  const others = [
+    ...['x_LibrarySecretariat', 'x_librarysecretariat', 'x_SecretaryName', 'x_PasswordlessSignIn', 'x_ApiKeywords'],
+    ...['x_Tokenizer', 'x_TokenLifetime', 'x_TranslationKey', 'x_MonkeyUrl'],
+  ];
+  assert.deepEqual(
+    credentials.filter((name) => !reported(name)),
+    [],
+  );
+  assert.deepEqual(
+    others.filter((name) => reported(name)),
+    [],
+  );
+  assert.ok(reported('x_LibrarySecretariat', 'secret'), 'the type Secret counts whatever the name is');
 });
 
 test('connection IDs stay target-owned hints without asserting the target is missing', () => {
@@ -246,6 +290,19 @@ test('unpacked form files take their table from the Entities folder for column c
   assert.deepEqual(missing.ids, ['DV-MODEL-003']);
   assert.equal(missing.findings[0].file, 'Entities/invented_table/FormXml/main/invented.xml');
   assert.deepEqual(inspect([table, form('a')]).ids, []);
+});
+
+test('a control that a differential form removes is not checked', () => {
+  const table = entityXml(
+    '<EntityInfo><entity Name="invented_table"><attributes><attribute PhysicalName="a"><LogicalName>a</LogicalName></attribute></attributes></entity></EntityInfo>',
+  );
+  const form = (action) =>
+    xml(
+      `<forms><systemform><form><cell id="{1}" solutionaction="${action}"><control datafieldname="b"/></cell></form></systemform></forms>`,
+      'Entities/invented_table/FormXml/main/invented.xml',
+    );
+  assert.deepEqual(inspect([table, form('Removed')]).ids, []);
+  assert.deepEqual(inspect([table, form('Added')]).ids, ['DV-MODEL-003']);
 });
 
 test('standard table forms report only columns neither the sources nor the standard table reference declare', () => {

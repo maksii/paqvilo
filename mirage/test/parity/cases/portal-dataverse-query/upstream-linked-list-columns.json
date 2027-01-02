@@ -1,0 +1,626 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-dataverse-query",
+  "suite": "upstream-linked-list-columns",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site",
+    "version": "hosted Power Pages sites, 2027-01-01",
+    "scope": "A list whose view shows a column of a table that it joins with an outer join, with a Global, Contact, Account or Parent permission on that table or none, on the standard and the enhanced data model, signed in. Recorded in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-linked-list-columns-a",
+      "sha256": "ba726f137c4434819de260157753d5e3244d4f60fb1ec24538461a6a06376d0f",
+      "capturedAt": "2027-01-01"
+    },
+    {
+      "id": "upstream-linked-list-columns-b",
+      "sha256": "cce20341648792dff137ef02958398bbc241a2f0bce6681e7e6117099884b5d4",
+      "capturedAt": "2027-01-01"
+    }
+  ],
+  "cases": [
+    {
+      "id": "standard:global",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-global",
+        "dataModel": "standard"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "standard:none",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-none",
+        "dataModel": "standard"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "standard:contact",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-contact",
+        "dataModel": "standard"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "standard:account",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-account",
+        "dataModel": "standard"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "standard:parent-own-table",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-parent-own-table",
+        "dataModel": "standard"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "standard:parent-other-table",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-parent-other-table",
+        "dataModel": "standard"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "enhanced:global",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-global",
+        "dataModel": "enhanced"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "enhanced:none",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-none",
+        "dataModel": "enhanced"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "enhanced:contact",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-contact",
+        "dataModel": "enhanced"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "enhanced:account",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-account",
+        "dataModel": "enhanced"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "enhanced:parent-own-table",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-parent-own-table",
+        "dataModel": "enhanced"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "enhanced:parent-other-table",
+      "input": {
+        "lane": "shown",
+        "page": "ctso-up-list-linked",
+        "query": {},
+        "grid": 0,
+        "joined": "n.ctso_name",
+        "request": {
+          "sortExpression": "ctso_name ASC",
+          "search": "",
+          "page": 1,
+          "pageSize": 10,
+          "pagingCookie": "",
+          "filter": null,
+          "metaFilter": null,
+          "nlSearchFilter": "",
+          "timezoneOffset": 0,
+          "customParameters": []
+        },
+        "family": "linked-list-parent-other-table",
+        "dataModel": "enhanced"
+      },
+      "output": {
+        "status": 200,
+        "itemCount": 8,
+        "moreRecords": false,
+        "shown": [
+          ["one foreign5", "one foreign4"],
+          ["one loose5", null],
+          ["one onbare5", "one bare4"],
+          ["one own5", "one own4"],
+          ["two foreign5", "two foreign4"],
+          ["two loose5", null],
+          ["two onbare5", "two bare4"],
+          ["two own5", "two own4"]
+        ],
+        "first": {
+          "entity": "ctso_upvlisted",
+          "columns": [
+            ["ctso_upvlistedid", "System.Guid", "<id>"],
+            ["ctso_name", "System.String", "one foreign5"],
+            ["statecode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["statuscode", "Microsoft.Xrm.Sdk.OptionSetValue", "Active"],
+            ["n.ctso_name", "System.String", "one foreign4"]
+          ]
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

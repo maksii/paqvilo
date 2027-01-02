@@ -65,6 +65,9 @@ through the callback URL of their trigger.
 | `dataverse-webapi/upstream-closed-email`                        | Subject and description of an email that is not a draft are refused with 405; `SendEmail` with `IssueSend` false sends a closed email too; it can be reopened and deleted; the send ends the subject with a tracking token, and a read of the description answers its safe copy                                                                                                                                                                                                                                                                                               |
 | `dataverse-soap/upstream-closed-email`                          | On a sent email the subject is refused with the same code, and `SendEmail` answers its subject again                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `dataverse-soap/upstream-upsert-identities`                     | With an `Id` and a key of two rows, `Upsert` and `Update` write the row of the key; an unknown key with a known `Id`, and the reverse, are refused                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `dataverse-soap/upstream-reference-names`                       | `Create` and `Update` with an `EntityReference` that names another table: a lookup to one table ignores the name, a lookup to two tables, a customer and an owner use it; the refusals, what the row holds afterwards and the same single-target writes in a transaction and in a plug-in                                                                                                                                                                                                                                                                                     |
+| `dataverse-soap/upstream-reference-name-messages`               | The same for a lookup to two tables, a customer and an owner in a plug-in, for an empty name over SOAP and in a plug-in, and for a lookup to one or two tables in `Upsert`, `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple`: one fault names all missing rows and no row is written                                                                                                                                                                                                                                                                                   |
+| `dataverse-webapi/upstream-reference-binds`                     | `POST` and `PATCH` with an `odata.bind` whose set or navigation does not fit: the navigation decides the table and another existing set is accepted; a wrong row, an unknown set and an undeclared navigation are refused                                                                                                                                                                                                                                                                                                                                                     |
 | `dataverse-webapi/upstream-file-column-values`                  | An id of another row's file, an unknown id and null in a file column are accepted and change nothing                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `dataverse-soap/upstream-file-column-values`                    | The same for an `Update` over SOAP, with the file id of another row                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           |
 | `dataverse-webapi/upstream-bulk-delete-counts`                  | `BulkDelete` counts each row its query found, a cascaded child too, and records no failure; a child found by no query or only by a later one is not counted                                                                                                                                                                                                                                                                                                                                                                                                                   |
@@ -74,6 +77,8 @@ through the callback URL of their trigger.
 | `portal-dataverse-query/upstream-file-column-names`             | A FetchXML attribute that is a file column brings the file's name as `<column>_name`, in a linked table as `<alias>.<column>_<column>_name`; an alias on the attribute renames the id, and the name only in a linked table; a row without a file has neither, while `$select` over a list answers null for both and over one row for the id alone                                                                                                                                                                                                                             |
 | `portal-webapi/upstream-file-column-writes`                     | The file id of another row and null in a file column are accepted by a PATCH and change nothing, and that id by a POST, which makes a row without a file; both downloads of it are refused                                                                                                                                                                                                                                                                                                                                                                                    |
 | `portal-webapi/upstream-fields-star`                            | In `Webapi/<table>/fields` only the whole value `*` is a wildcard; it refuses every read with 90040122 and admits writes of every column. Beside other entries, twice or before a comma the star names no column. A read fails first for an unknown column, then for a missing row, the table permission, the wildcard and the list. The key needs to be listed to be named in `$select` or `$filter`; a lookup that the list names must be there as `_<column>_value` for a read without `$select`. On a table read through `$expand` the wildcard still admits every column |
+| `portal-dataverse-query/upstream-request-conditions`            | A query value in a `like` or `eq` condition of Liquid `fetchxml`: which filters encode it once, twice or not at all, which rows it finds, and that `url_escape` keeps a text that is encoded already                                                                                                                                                                                                                                                                                                                                                                          |
+| `portal-webapi/upstream-lookup-selects`                         | A lookup in `$select` is matched against its navigation property, letter case included: that name alone is refused as `All Columns`, beside a listed column it is left out; the column's name in another spelling is refused like an unknown name, alone and beside a listed column; `_<column>_value` works when the list names it                                                                                                                                                                                                                                           |
 
 For two entries of one row in `UpdateMultiple` the plug-in pipeline saw one `UpdateMultiple` and two `Update` calls. `{{ request.params | json }}` was recorded but is no case: it prints the server variables of the
 request, the visitor's cookies among them.
@@ -107,3 +112,130 @@ of `upstream-fetchxml-values` are the whole recorded pages. That the rule is app
 because it also prints the server variables of the request. No case either: the visitor's full name, which holds no
 special character. Not recorded: an assign with `escape`, tags written `{%-`, a filtered assign on another line than the
 first assign, and which encoding goes first when a filtered `request` assign meets an unfiltered `params` or `user` one.
+
+`upstream-reference-names` comes from `online-behaviour-parity` too (2026-12-31, two runs, 75 cases). The type code in the two refusals of an owner is the recorded one, which the fixture gives its table. The version and timestamp of the metadata cache are written as `<n>`, and the name of the user who owns a row is left out. The plug-in cases replay the call the plug-in made; that its refusal also rolled back the row that triggered it was recorded, but is no case.
+
+`upstream-reference-name-messages` (144 cases) and `upstream-reference-binds` (44) come from its second round (2026-12-31, two runs). Its tables were made anew, so the type code is another one, and the fixture gives the relationships their recorded kind of schema name. Three texts are reduced: the attribute names in the `0x80040530` refusal are sorted, because their order changes from request to request; the refusal of a team without the read privilege keeps its start and the privilege, because the rest counts the privileges of the organization; and a refusal of the Web API keeps its first line, because the service's stack follows. The error details of a SOAP fault are not compared. As above, the rollback of the row that triggered the plug-in is no case.
+
+Not recorded in either round: a team accepted as owner, a reference with a null name, names in another letter case, references by alternate key, `Upsert` and bulk messages from a plug-in, customer and owner columns in `Upsert` and in bulk messages, bulk messages through the Web API, in `ExecuteMultiple` and in `$batch`, `regardingobjectid` and party lists, virtual and elastic tables, and a caller without rights.
+
+`upstream-anonymous-joins` comes from `online-behaviour-parity` as well (2026-12-31, two runs, 420 cases, every answer of
+the recording). The site has the enhanced data model and standard authorization; its version was not read, so the suite names
+that of the same site's earlier recordings. The visitor is either signed in or not (`anonymous`), and the web role of both holds
+the permissions of the phase, which starts each case id: `open`, `closed`, `guard`, `guardclosed` and `near` are the families
+`areas-*` of the fixture. The recorded page printed all queries of a phase; a case prints one of them. The rows' name prefix,
+which told the runs apart, is taken out of the names and the filters, and the portal lane `rows` has no counts, because the
+recording did not keep them. No case: `adx_webrole` in Liquid, for which the page printed nothing. Not recorded:
+`Account` and `Parent` permissions on the table joined first, which `upstream-scoped-first-joins` has. `upstream-deeper-joins` has the deeper and mixed shapes and the
+joins to notes.
+
+`upstream-deeper-joins` comes from `online-behaviour-parity` as well (2026-12-31, two runs, 360 cases, every answer of the
+recording), from the same site: enhanced data model, standard authorization; its version was not read here either.
+`upstream-join-site.mjs` holds its tables and permissions, and the first part of a case id is the phase: `deep`, `itemnear`,
+`dcontact`, `daccount`, `eother` and `enotes` are the families `joins-*`. The next part names the joins and their types from the
+listed table on, `i` inner and `o` outer; a many-to-many join has two. The page printed all queries of a phase; a case prints one of them. The rows' name prefix, which told the runs apart, is taken out of the names and
+the filters, and the portal lane `rows` has no counts, because the recording did not keep them. The signed-in contact could always
+read all notes through another web role, so only the cases without a sign-in show what the two permissions on notes do.
+`upstream-scoped-first-joins` has the joins behind a table with a scoped permission. Not recorded: a listed table under a `Parent` or `Self` one, a many-to-many join with two link types inside an outer join or of the
+listed table, joins by other columns, notes without any permission, and enhanced authorization.
+
+`upstream-scoped-first-joins` comes from `online-behaviour-parity` as well (2027-01-01, two runs, 204 cases, every answer that both
+runs hold), from the same site and with the same tables and naming; its version was not read here either. `nearcontact`,
+`nearaccount`, `nearparent` and `nearself` have a `Contact`, `Account`, `Parent` or `Self` permission on the first joined table;
+`itemnear` adds a lookup behind the many-to-many join of the listed table. In `nearself` the signed-in contact also had a Global
+Read on contacts through another web role, so only the cases without a sign-in show what `Self` does, and both visitors had a
+Global Read on accounts, so the 200 of the portal Web API says nothing about a missing permission there. The recording replaced the
+names of contacts and accounts, and the fixture has its own. No case: the Liquid answers of `nearself` with child rows behind the
+contact, because they also listed rows of earlier runs. Reduced to the run's own rows they agree: the tags of both contacts, for
+both visitors, `liquid-anonymous-many-to-many.test.mjs`. Not recorded: `Self` for a signed-in contact without another permission, a
+scoped permission on a table that is not a lookup of the listed table, a many-to-many join directly behind an `Account` one, a
+`Parent` permission below another than a `Global` one, a many-to-many join with two link types inside an outer join, and enhanced
+authorization.
+
+`upstream-lookup-selects` comes from `online-behaviour-parity` as well (2026-12-31, two runs, 128 cases, every answer that both
+runs hold), from the same site as `upstream-anonymous-joins`; its version was not read here either. The first part of a case id
+is the phase, which set the column list of the notices: `select-listed` names the lookup's column, `select-value` its `_value`
+property, `select-both` both; `peer` asks for the lookup whose navigation property has a capital letter. The family is `selects`.
+The rows' name prefix, which told the runs apart, is taken out of the names and the filters; the lists of rows have no counts,
+because the recording did not keep them. The column list of contacts was not read: the fixture names the columns that the
+recorded answers need, and leaves out the listed lookups of the notices that no case reads. No case, because only one run
+holds them: the list with the lookup before the name, which answered like `select-listed`, and a list that is only `*`, which
+`upstream-fields-star` covers. Not recorded: a column list that itself holds the capital spelling of the navigation property, and
+`$count` with a lookup in `$select`.
+
+`upstream-inherited-roles` (63 cases) and `upstream-parent-path-lists` (118) come from `online-behaviour-parity` too
+(2026-12-31, two runs), on the same site: enhanced data model, standard authorization.
+`upstream-parent-site.mjs` holds their tables and permissions. In the first suite the permissions are exported ones, because
+the web roles are read from the export; `parent-only`, `global`, `global-with-relationship`, `parent` and `direct` are the
+families `below-none`, `below-global`, `below-relation`, `below-parent` and `below-direct`, and `-other-visitor` is a contact
+without the web role. A page of the recording printed two queries, a case prints one. The recorded list also
+held rows of other recordings, so a case compares the names of this one. In the second suite `g<n>` starts at a Global
+permission on level n of eight, `c<n>` at a Contact one, and `-and-global` adds a Global Read for the signed-in contact, who
+could always read all notes through another web role. Reads with `$top` that gave rows are no case, because other rows of the
+site came first. Only one run holds the
+`?fetchXml=` reads of that suite, except those of `g6` and `g7`: `parent-path-lists.test.mjs` tests them as observations. Not recorded: Account and Self
+permissions at the top, a parent chain without any web role, a web role two permissions up, and `$count`, `$apply` and
+`$expand` over a long path.
+
+`portal-dataverse-query/upstream-linked-list-columns` comes from `online-behaviour-parity` (2027-01-01, two runs on each of two
+sites): one site with the standard data model and one with the enhanced one, as the first part of a case id says, both with
+standard authorization. The second part is what the visitor holds on the joined table; `upstream-linked-list-site.mjs` holds the
+tables and exported permissions as the families `linked-list-<scope>`. The view of a list joins that table with an outer join and
+shows its name. The list showed the rows of both runs, which are `one` and `two` here. The recorder kept the first 20,000
+characters of each data answer, which end inside the joined column of the first row: `first` is that row up to there. `shown`
+and the count are read from the page, which shows every row. The body of the data request was not recorded; the cases send the first
+request of the page. In run a on the enhanced site, the first of the two reads without a permission had not loaded and is left out.
+Every answer is the same.
+`upstream-view-join-states` holds a subgrid, an entityview, an inner join and a second permission of another scope.
+
+`portal-dataverse-query/upstream-view-join-states` comes from the same two sites (2027-01-01, two runs on each, 178 cases, signed
+in). A case id names the data model, what the visitor holds on the joined table, the reader and the view; `upstream-view-join-site.mjs`
+holds the tables, views and permissions as the families `view-joins-<state>`. Every data answer was recorded whole, with its
+request. In `self` the visitor holds a Self permission on `contact` and a Global one on the other joined table. Four points:
+
+- The cases of the enhanced site leave out the views that join `contact`. The visitor belongs to another web role there that has a
+  Global Read on `contact`, so those answers prove nothing about a Self permission or about none.
+- The recorded page printed each row in brackets of its own. The sources here print the rows of a reader in one part.
+- The requests of the four subgrids came back in any order, and an outer and an inner join gave the same answer.
+- `none:subgrid` is a read-only form whose own row the visitor may not read: the page had no subgrid and sent no request.
+
+A row with a value in the joined choice column names `statecode` and `statuscode` first, a row without one after its name. Both
+orders are in one answer. Whether a choice column of a table other than `contact` does the same was not recorded.
+Not recorded: an Account permission beside another one, a visitor who is not signed in, downloads and calendars.
+
+`upstream-request-conditions` comes from `online-behaviour-parity` as well (2026-12-31 and 2027-01-01, two runs, 1584 cases, every
+answer that both runs hold), from the same site: enhanced data model, standard authorization; its version was not read here either.
+The first part of a case id names the characters and how often they were percent-encoded, the second the way of writing the value;
+`echo` prints the texts. `upstream-condition-site.mjs` holds the rows, and the family is `conditions`. The recording kept the
+condition of each query, not the whole source of its page: the sources are written after its description. Three points:
+
+- The page printed all queries after one another, each into the same variable. A failed query leaves the variable as it was, so a
+  refused `escape_once` query shows the rows of the `replace` query before it, and those cases hold both queries.
+- The rows' name prefix, which told the runs apart, was taken out of the recorded names and filters. The cases have `case X ` in its
+  place, because `% %` finds the space in it.
+- The name of the table is one letter longer than the recorded texts give it, so that the positions in the parse
+  errors hold.
+
+Each way of writing has a page of its own here, which spares a reload for each case. The refused value has only its status;
+`upstream-refused-requests` has the page. No case: `é` alone in a `like` condition without a second encoding, which also finds
+every `e` and so the prefix of one run. Not recorded: a site with the standard data model.
+
+`portal-webapi/upstream-refusal-order` comes from `online-behaviour-parity` as well (2026-12-31 and 2027-01-01, two runs, 81
+cases, every answer of the recording), from the same site: enhanced data model, standard authorization; its version was not read
+here either. The first part of a case id is the phase, which set `Webapi/<table>/fields` of the notices: `without` names neither
+the lookup nor the relationships, `with` names all, `withvalue` only the lookup's `_value`. `upstream-refusal-site.mjs` holds the
+tables, and the family is `refusals`. Before each request the rows were put back: the notice points to topic K2, is linked with
+K2 only, and the child has no notice; `after` is what an administrator read afterwards. The id that ends in 8799 is that of no
+row. The recording kept code, message and `cdscode` of a refusal, not its inner error. Not recorded: an unknown navigation together with a
+missing row in the address, and a visitor without one of the rights.
+
+`portal-webapi/upstream-bind-rights` comes from `online-behaviour-parity` (2026-12-31 and 2027-01-01, two runs on each of two
+sites): one site with the standard data model and one with the enhanced one, as the first part of a case id says, both with
+standard authorization; their versions were not read here. The middle part is the phase, whose table permissions
+`upstream-bind-site.mjs` holds as the family `binds-<phase>` and writes as exported files: a child row has a lookup to a parent
+row, which has one to an upper row. Before each request the created rows were deleted and the row that a `PATCH` addresses was
+put back; `created` and `existing` are what an administrator read afterwards. The id that ends in 8899 is that of no row. The
+phases without `rev` and `shape` hold the two rights the other way round, so their binds are refused. Phases that end in
+`column-unlisted` do not list the lookup. Every answer was equal between the runs and between the sites. Not recorded: Append To
+with a narrower scope than Write, a Parent scope create without Append To, a bind in a nested row, and the order of the column
+list and Append on the named row.

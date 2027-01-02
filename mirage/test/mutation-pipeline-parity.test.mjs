@@ -485,5 +485,9 @@ test('Merge writes the subordinate through the pipeline (actor and row version s
     'modifiedby names the caller',
   );
   assert.equal(row(SUBORDINATE).statecode, 1);
-  assert.deepEqual(row(CONTACT), before, 'a Merge without UpdateContent leaves the target unwritten');
+  // The row that stays holds the newer version of the two (live gaps ops.merge-accounts); nothing else of it changes.
+  const { versionnumber, ...kept } = row(CONTACT);
+  assert.ok(versionnumber > row(SUBORDINATE).versionnumber, 'the target has the newer version');
+  const { versionnumber: _seeded, ...unwritten } = before;
+  assert.deepEqual(kept, unwritten, 'a Merge without UpdateContent leaves the target unwritten');
 });

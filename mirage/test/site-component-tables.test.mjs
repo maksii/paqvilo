@@ -578,8 +578,8 @@ test('the lookups of a user mapping have the names that the organization gives t
   assert.equal(metadata.match(/<NavigationProperty Name="ParentCustomerId"/g).length, 1);
 });
 
-// @test-kind contract: a state of an earlier version declares the user mappings without their relationships
-test('a user mapping table of an earlier state gets its relationships', async (t) => {
+// @test-kind contract: a data pack can declare the user mappings without their relationships
+test('a user mapping table that is declared without relationships gets them', async (t) => {
   const { sim, again } = await start(t, enabled(enhancedSite()));
   assert.equal((await firstRead(sim)).status, 200);
   await sim.store.transact(() => {
@@ -602,7 +602,7 @@ test('web role memberships of a data pack without a mapping have the platform na
     [STANDARD, 'adx_webrole_contact', 'adx_webroleid'],
   ]) {
     const inferred = { entitySet: `${table}s`, idColumn: `${table}id`, relationships: {}, inferred: true };
-    // An earlier version stored this one for a Solution with the contact table.
+    // What a preset saved from a state has after a Solution with the contact table.
     const named = { ...inferred, entitySetSource: 'pluralized', intersect: true, metadataSources: [] };
     for (const mapping of [undefined, inferred, named])
       for (const solution of [undefined, CONTACT_SOLUTION]) {

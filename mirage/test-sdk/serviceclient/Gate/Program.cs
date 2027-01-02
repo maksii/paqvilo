@@ -5,7 +5,7 @@
 // Web API while RetrieveEntityRequest stays on SOAP.
 // Prints one JSON line per step. Env: SIM_ORG (simulator origin), SIM_ORG_ID (expected org id), SIM_TOKEN (bearer),
 // SIM_IMPERSONATE_ID (a systemuser the simulator knows, for CallerId), SIM_USE_WEBAPI ("true" or "false").
-// Exit 0 when every step is ok.
+// Exit 0 when every step is ok. With SIM_CONNECTION it runs ConnectionString.cs instead.
 using System.Net.Http;
 using System.ServiceModel;
 using System.Text.Json;
@@ -16,6 +16,8 @@ using Microsoft.Xrm.Sdk;
 using Microsoft.Xrm.Sdk.Messages;
 using Microsoft.Xrm.Sdk.Metadata;
 using Microsoft.Xrm.Sdk.Query;
+
+if (Environment.GetEnvironmentVariable("SIM_CONNECTION") is { } connection) return ConnectionString.Run(connection);
 
 var org = Environment.GetEnvironmentVariable("SIM_ORG") ?? throw new InvalidOperationException("SIM_ORG is not set");
 var expectedOrgId = Environment.GetEnvironmentVariable("SIM_ORG_ID") ?? throw new InvalidOperationException("SIM_ORG_ID is not set");

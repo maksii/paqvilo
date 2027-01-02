@@ -367,6 +367,41 @@ test('expression delimiters and literal action identities work with inline inter
   assert.equal(result.ids.filter((id) => id === 'FLOW-EXPR-002').length, 1);
 });
 
+// @test-kind observation: recorded 2026-12-31 on hosted flows, two runs (mirage/test/parity/cases/flow-definition/name-letter-case.json): outputs(), body(), actions() and a runAfter key name their action in any letter case
+test('an action named in another letter case is no unresolved reference', () => {
+  const after = (name, action) => ({ ...action, runAfter: { [name]: ['Succeeded'] } });
+  const flow = (actions) => review([entry('Workflows/names.json', definition(actions))]).ids;
+  assert.deepEqual(
+    flow({
+      Get_row: compose('row'),
+      Outputs: after('get_row', compose("@outputs('get_row')")),
+      Body: after('GET_ROW', compose("@body('GET_ROW')")),
+      Status: after('Get_row', compose("@actions('Get_Row')?['status']")),
+    }),
+    [],
+  );
+  assert.deepEqual(flow({ Get_row: compose('row'), Other: after('get_other', compose("@outputs('get_other')")) }), [
+    'FLOW-GRAPH-001',
+    'FLOW-EXPR-002',
+  ]);
+  // A cycle through keys in another letter case is one.
+  assert.ok(flow({ One: after('two', compose(1)), Two: after('one', compose(2)) }).includes('FLOW-GRAPH-002'));
+});
+
+// @test-kind unproven: items() with another letter case is not recorded, so its name stays exact
+test('the loop that items() names keeps its letter case', () => {
+  const each = (name) => ({
+    Each: {
+      type: 'Foreach',
+      foreach: [1],
+      runtimeConfiguration: { concurrency: { repetitions: 1 } },
+      actions: { In: compose(`@items('${name}')`) },
+    },
+  });
+  assert.deepEqual(review([entry('Workflows/loop.json', definition(each('Each')))]).ids, []);
+  assert.deepEqual(review([entry('Workflows/loop.json', definition(each('each')))]).ids, ['FLOW-EXPR-002']);
+});
+
 test('heuristic action complexity and implicit loop concurrency are hints, not platform caps', () => {
   const actions = Object.fromEntries(Array.from({ length: 51 }, (_, index) => [`Action${index}`, compose(index)]));
   actions.Each = { type: 'Foreach', foreach: "@triggerBody()?['values']", actions: {} };

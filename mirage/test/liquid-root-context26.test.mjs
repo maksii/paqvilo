@@ -5,7 +5,6 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
-import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 const portal = {
   templates: {},
@@ -30,8 +29,6 @@ test('observed scalar filters reproduce nine exact repeated native programs', as
   const observed = {
     liquidEscapeOnce: 'passthrough',
     liquidStripHtmlScriptText: 'preserve',
-    liquidFilterRegistration: 'observed',
-    liquidHtmlVoidSerialization: 'html',
   };
   for (const n of ['010', '013', '014', '015', '016', '021', '022', '023', '024']) {
     const [first, second] = evidence.captures.map(
@@ -63,12 +60,12 @@ test('text transform observations preserve the default and sanitizer contracts',
   const source = '{{ s | escape_once }}|{{ html | strip_html }}|{{ html | html_safe_escape }}';
   const input = { s: '1 &lt; 2 & 3', html: '<p>Hello</p><script>x</script><img src=x onerror=alert(1)>' };
   assert.equal(
-    await createPortalRenderer({ ...portal, observed: REFERENCE_LIQUID }).renderString(source, input),
-    '1 &lt; 2 &amp; 3|Hello|<p>Hello</p><img src="x" />',
+    await createPortalRenderer(portal).renderString(source, input),
+    '1 &lt; 2 &amp; 3|Hello|<p>Hello</p><img src="x">',
   );
   const engine = createPortalRenderer({
     ...portal,
-    observed: { ...REFERENCE_LIQUID, liquidEscapeOnce: 'passthrough', liquidStripHtmlScriptText: 'preserve' },
+    observed: { liquidEscapeOnce: 'passthrough', liquidStripHtmlScriptText: 'preserve' },
   });
-  assert.equal(await engine.renderString(source, input), '1 &lt; 2 & 3|Hellox|<p>Hello</p><img src="x" />');
+  assert.equal(await engine.renderString(source, input), '1 &lt; 2 & 3|Hellox|<p>Hello</p><img src="x">');
 });

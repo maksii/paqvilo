@@ -495,7 +495,9 @@ const OTHER_STATES = [
       open: ['x_none'],
       componentRecorded: true,
     },
-    { lists: [], lookup: ['F1/X1', 'F2/X3'], events: [], componentRecorded: true },
+    // Recorded 2027-01-01, two runs on each of two sites (replay suite portal-dataverse-query/upstream-view-join-states, cases
+    // none): a list, a subgrid and an entityview show every row that has a joined one.
+    { lists: ['F1/X1', 'F2/X3'], lookup: ['F1/X1', 'F2/X3'], events: [], componentRecorded: true },
   ],
   [
     'a table under an Account permission',
@@ -505,7 +507,7 @@ const OTHER_STATES = [
   ],
 ];
 for (const [name, table, outer, inner] of OTHER_STATES)
-  // @test-kind security+unproven: not recorded for these grids, and an inner join of a list is recorded under Contact scope only
+  // @test-kind security+unproven: not recorded for these grids, nor an inner join of a list to a table under Account scope
   test(`${name}, joined from the listed table, stays checked where it was not recorded`, async (t) => {
     await everyGrid(t, view(join(table)), outer);
     await everyGrid(t, view(join(table, 'inner')), inner);

@@ -1,6 +1,6 @@
 // The text and URLs acceptance evidence may hold: no credentials, and no query values of a live portal.
 import { stripAnsi } from './text-scanning.mjs';
-import { auditQuery } from './audit-log.mjs';
+import { auditPairs } from './audit-log.mjs';
 import { redactUrl } from './parity-evidence.mjs';
 
 export const safeUrl = (value) => {
@@ -16,7 +16,7 @@ export const failureUrl = (value, { isLive = false } = {}) => {
     const url = new URL(value);
     // Live portal URLs keep the path and parameter names only; the fragment never reaches evidence.
     if (isLive) return redactUrl(url.origin + url.pathname + url.search);
-    const query = new URLSearchParams(auditQuery(url.searchParams));
+    const query = new URLSearchParams(auditPairs(url.searchParams));
     return url.origin + url.pathname + (url.search ? '?' + query.toString() : '');
   } catch {
     return '<invalid URL>';
@@ -39,6 +39,18 @@ export const loopback = (value) => {
     throw new Error('Local simulator and browser debugging addresses must use loopback without credentials.');
   return url;
 };
+const decodedPath = (path) => {
+  try {
+    return decodeURI(path);
+  } catch {
+    return path;
+  }
+};
+/**
+ * Whether two paths are the same address, however each is spelled: a browser reports a space or a letter outside ASCII in
+ * its percent-encoded form, and a project writes it as it reads.
+ */
+export const samePath = (a, b) => a === b || (Boolean(a && b) && decodedPath(a) === decodedPath(b));
 /** The path of an absolute URL, or null. */
 export const urlPath = (value) => {
   try {

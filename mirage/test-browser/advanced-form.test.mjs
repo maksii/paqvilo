@@ -8,6 +8,7 @@ import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
+// @test-kind unproven: no recording has a field of a multistep insert step that a page's script disabled; Mirage saves it as an unanswered one
 test('advanced form validates, saves a record, and advances to a persisted edit step', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'advanced-form-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
@@ -199,7 +200,8 @@ test('advanced form validates, saves a record, and advances to a persisted edit 
     meaningfulhidden: 'backend-context',
     'parentcustomerid_account@odata.bind': '/accounts(11111111-1111-1111-1111-111111111111)',
   });
-  assert.equal(Object.hasOwn(app.store.snapshot().tables.contact[0], 'disabledcount'), false);
+  // The step saves it as an unanswered number: neither its default 99 nor a typed number.
+  assert.equal(app.store.snapshot().tables.contact[0].disabledcount, null);
   await page.getByLabel('Age', { exact: true }).fill('38');
   assert.equal(await page.getByLabel('Name', { exact: true }).inputValue(), 'Local Person');
   await page.getByRole('button', { name: 'Submit', exact: true }).click();

@@ -560,14 +560,11 @@ test('role-less multi-table relationships get the documented <lookup>_<table> na
   assert.equal(navigation('new_widget_new_owner'), 'new_OwnerId');
 });
 
-// The server-logic envelope: the runtime and the fact sheet agree on the wire format.
-test('unsupported exported server logic answers in the camelCase envelope', async () => {
+// @test-kind contract: Mirage's own reason for a server logic it does not run; the hosted envelope carries it as text
+test('a server logic without a local handler is named as the export spells it', () => {
   const answer = serverLogicUnsupported({ serverLogics: [{ name: 'Echo' }] }, 'echo', 'post');
-  assert.deepEqual(Object.keys(answer.body), ['requestId', 'success', 'serverLogicName', 'data', 'error']);
-  assert.deepEqual(
-    [answer.status, answer.body.success, answer.body.serverLogicName, answer.body.data],
-    [501, false, 'Echo', null],
-  );
+  const { code, name, method } = answer.diagnostic;
+  assert.deepEqual([answer.status, code, name, method], [501, 'SERVER_LOGIC_UNSUPPORTED', 'Echo', 'POST']);
 });
 
 // @test-kind contract: the finding is Mirage's own; it states what was recorded on 2026-12-24 (a criterion hides a button and refuses no request)

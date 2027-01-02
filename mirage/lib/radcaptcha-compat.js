@@ -24,7 +24,7 @@
     },
   };
   globalThis.initCaptchaTooltips = function () {
-    // Bootstrap 5 by its tooltip plugin, or locally by the page bundle (Mirage ships no bootstrap global).
+    // Bootstrap 5 by its tooltip class, or by the page's bundle while that class is not there yet.
     const bootstrap5 =
       globalThis.bootstrap?.Tooltip !== undefined ||
       Boolean(document.querySelector("script[src*='bootstrap.BootstrapV5.bundle']"));

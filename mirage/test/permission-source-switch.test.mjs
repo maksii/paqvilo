@@ -130,11 +130,11 @@ test('each grant source keeps its permissions after every switch', { timeout: SC
 });
 
 test(
-  'a saved state of an earlier release keeps its permissions with `configured`',
+  'a state without a list of kept rules keeps its permissions with `configured`',
   { timeout: SCENARIO_HANG_GUARD_MS },
   async (t) => {
     const { start, stateFile, seeded } = await fixture(t);
-    // Release 0.9.9 saved the permissions in force, with no list beside them.
+    // A state that a person wrote can hold the permissions in force, with no list beside them.
     for (const source of ['exported', 'combined']) {
       const file = stateFile();
       const permissions = [...seeded.permissions, ...(source === 'combined' ? [LOCAL] : [])];

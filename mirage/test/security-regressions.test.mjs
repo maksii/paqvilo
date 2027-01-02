@@ -96,7 +96,7 @@ test('HTML safe escape preserves formatting and removes malformed, encoded, and 
     sanitize(
       '<p class="note">Hello <b>world</b> &amp; <a href="/details" title="Read">details</a><img src="/photo.png" alt="Photo"></p>',
     ),
-    '<p class="note">Hello <b>world</b> &amp; <a href="/details" title="Read">details</a><img src="/photo.png" alt="Photo" /></p>',
+    '<p class="note">Hello <b>world</b> &amp; <a href="/details" title="Read">details</a><img src="/photo.png" alt="Photo"></p>',
   );
   assert.equal(
     sanitize(

@@ -2,8 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from '../yaml-lazy.mjs';
-import { nameChoices } from '../../mirage/lib/close-matches.mjs';
-import { loadCatalogue } from '../config.mjs';
+import { inheritedCatalogueSite, resolveMirageConfig } from '../config.mjs';
 import { readLocalFileSync, stripByteOrderMark } from '../local-file.mjs';
 import { portalSourceDir } from '../portal-model.mjs';
 import { ANALYSIS_LIMITS } from './inventory.mjs';
@@ -38,25 +37,22 @@ function projectLayer({ portals, solutions, codeApps, canvas }, file) {
   return { base: path.dirname(file), portals, solutions, codeApps, canvas: canvas?.sources };
 }
 
+/** The catalogue site that a project file inherits from (inheritedCatalogueSite), or null. */
+const inheritedSite = (project, file, cfg) =>
+  inheritedCatalogueSite(project, path.dirname(file), {
+    readText: readMetadata,
+    // An explicitly selected checkout applies when this is the same catalogue that selected the project.
+    options: (config) => ({
+      repo: cfg.configFile && path.relative(cfg.configFile, config) === '' ? cfg.sourceRoot : undefined,
+    }),
+  });
+
 // Keep the catalogue's personal settings and checkout anchors, without loading a runtime or following a
 // project -> catalogue -> project cycle. A linked project contributes only its own declared sources.
-function inheritedSources(project, file, cfg) {
-  if (project.catalogue !== undefined && project.extends !== undefined)
-    throw new Error('Use either catalogue or extends in a project');
-  if (project.catalogue === undefined && project.extends === undefined) return null;
-  const link = project.catalogue ?? project.extends;
-  if (typeof link !== 'string' || !link.trim() || /^(?:[a-z][a-z+.-]*:\/\/|[\\/]{2})/i.test(link.trim()))
-    throw new Error('Project catalogue must be a local file path');
-  const config = path.resolve(path.dirname(file), link);
-  // An explicitly selected checkout applies when this is the same catalogue that selected the project.
-  const repo = cfg.configFile && path.relative(cfg.configFile, config) === '' ? cfg.sourceRoot : undefined;
-  const catalogue = loadCatalogue({ config, repo }, process.env, readMetadata);
-  const name = analysisSiteName(catalogue, project.site);
-  if (typeof name !== 'string' || !Object.hasOwn(catalogue.sites, name))
-    throw new Error(
-      `Unknown site "${name}" in project catalogue ${catalogue.configFile}. ${nameChoices(name, Object.keys(catalogue.sites), 'sites')}`,
-    );
-  const { sourceDir, mirage, analysis } = catalogue.sites[name];
+function inheritedSources(inherited, file) {
+  if (!inherited) return null;
+  const { catalogue, name, site } = inherited;
+  const { sourceDir, mirage, analysis } = site;
   const layers = [];
   if (sourceDir) layers.push({ base: catalogue.sourceRoot, portals: [portalSourceDir(sourceDir)] });
   if (mirage?.project) {
@@ -82,6 +78,10 @@ function declaredPaths(layers, field, kind, select, add) {
   }
 }
 
+/** The path as written in a project portal entry, with the spellings accepted by normalizePortal. */
+export const projectPortalPath = (entry) =>
+  typeof entry === 'string' ? entry : (entry?.path ?? entry?.source ?? entry?.sourceDir);
+
 /** Each kind uses its first declared list, including an explicit empty list, anchored at the declaring file. */
 export function configuredAnalysisSources(cfg) {
   const roots = [];
@@ -101,19 +101,12 @@ export function configuredAnalysisSources(cfg) {
   let inherited;
   if (config.project) {
     const project = localProject(config.project);
-    inherited = inheritedSources(project, config.project, cfg);
+    inherited = inheritedSources(inheritedSite(project, config.project, cfg), config.project);
     layers.push(projectLayer(project, config.project), ...(inherited?.layers ?? []));
     add(config.project, 'project');
   }
   layers.push({ base, solutions: config.solutionRoots, codeApps: config.codeApps, canvas: config.canvas?.sources });
-  if (!cfg.sourceDir || cfg.analysisWholeProject)
-    declaredPaths(
-      layers,
-      'portals',
-      'portal',
-      (entry) => (typeof entry === 'string' ? entry : (entry?.path ?? entry?.source ?? entry?.sourceDir)),
-      add,
-    );
+  if (!cfg.sourceDir || cfg.analysisWholeProject) declaredPaths(layers, 'portals', 'portal', projectPortalPath, add);
   declaredPaths(
     layers,
     'solutions',
@@ -124,4 +117,43 @@ export function configuredAnalysisSources(cfg) {
   declaredPaths(layers, 'codeApps', 'code-app', (entry) => entry?.dir, add);
   declaredPaths(layers, 'canvas', 'canvas', (entry) => entry, add);
   return { sourceRoots: roots, site: inherited?.site };
+}
+
+/** What the checks of a project file take from the site that it inherits from, resolved as for a check of that site. */
+function inheritedChecks({ catalogue, name, site, environment }) {
+  const { acceptedFindings, corrections, deploymentProfiles, observed } = site.mirage ?? {};
+  const settings = resolveMirageConfig(
+    { acceptedFindings, corrections, deploymentProfiles },
+    { configDir: catalogue.configDir, sourceRoot: catalogue.sourceRoot, sourceDir: site.sourceDir ?? undefined },
+  );
+  return {
+    name,
+    environment,
+    acceptedFindings: settings.acceptedFindings,
+    corrections: settings.corrections,
+    deploymentProfiles: settings.deploymentProfiles,
+    observed,
+  };
+}
+
+/**
+ * The local project file of a configuration: `{ value, base, inherited }`, or null without one. `inherited` is what the
+ * file takes from the catalogue site that it extends, where it does not state the setting itself: `{ name, environment,
+ * acceptedFindings, corrections, deploymentProfiles, observed }`, or null.
+ */
+export function analysedProject(cfg) {
+  const file = cfg.mirageConfig?.project;
+  if (!file) return null;
+  const value = localProject(file);
+  const inherited = inheritedSite(value, file, cfg);
+  return { value, base: path.dirname(file), inherited: inherited && inheritedChecks(inherited) };
+}
+
+/** analysedProject, or null for a file that cannot be read: the checks of the project itself report that. */
+export function readableProject(cfg) {
+  try {
+    return analysedProject(cfg);
+  } catch {
+    return null;
+  }
 }

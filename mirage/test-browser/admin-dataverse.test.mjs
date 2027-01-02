@@ -444,3 +444,53 @@ test('a runtime with a Code App and no model-driven app shows the staff selector
   }
   assert.deepEqual(errors, []);
 });
+
+test('the view groups the requests of an application by query, with their share of the request limit', async (t) => {
+  const { app, page, errors } = await fixture(t, {
+    trace: { level: 'summary' },
+    dataverse: { enabled: true, serviceProtection: { requestsPer300s: 40 } },
+  });
+  const { origin, tenantId } = app.state().dataverse;
+  const made = await (
+    await fetch(`${app.url}/_sim/api/dataverse/applications`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
+      body: JSON.stringify({ displayName: 'Order sync', roles: ['System Administrator'] }),
+    })
+  ).json();
+  const signedIn = await fetch(`${origin}/${tenantId}/oauth2/v2.0/token`, {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: made.appId,
+      client_secret: made.secret,
+      scope: `${origin}/.default`,
+    }),
+  });
+  const headers = { authorization: `Bearer ${(await signedIn.json()).access_token}` };
+  const fetchXml =
+    '<fetch><entity name="systemuser"><attribute name="fullname"/><filter><condition attribute="fullname" operator="eq" value="Invented"/></filter></entity></fetch>';
+  for (const query of [
+    `$filter=fullname eq 'Invented one'`,
+    `$filter=fullname eq 'Invented two'`,
+    `fetchXml=${encodeURIComponent(fetchXml)}`,
+  ])
+    assert.equal((await fetch(`${origin}/api/data/v9.2/systemusers?${query}`, { headers })).status, 200);
+  await page.goto(app.adminUrl + '#dataverse');
+  const groups = page.locator('[data-panel="dv-requests"] table[data-table="dv-request-groups"]');
+  const row = groups.getByRole('row').filter({ hasText: '$filter=fullname eq ?' });
+  await row.waitFor();
+  assert.match(await row.innerText(), /Order sync[^]*\t2\t0\t5\.0 %\s+2 of 40/);
+  const fetched = groups
+    .getByRole('row')
+    .filter({ hasText: 'fetchXml=' })
+    .locator('.row-detail')
+    .filter({ hasText: 'fetchXml=' });
+  assert.match(await fetched.innerText(), /value="\?"/);
+  assert.ok(
+    await fetched.evaluate((element) => element.scrollWidth <= element.clientWidth),
+    'the whole query is readable',
+  );
+  assert.equal((await groups.innerText()).includes('Invented'), false);
+  assert.deepEqual(errors, []);
+});

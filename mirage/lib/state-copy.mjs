@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { CAPTURED_WEB_FILES } from './captured-web-files.mjs';
 import { DataError } from './data-error.mjs';
 import { restrictToCurrentUserAsync, VAULT_KEY_FILE } from './flow-vault.mjs';
 import { assertKnownOptions } from './known-options.mjs';
@@ -11,6 +12,7 @@ import { syncDirectory } from './record-page-file.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { keepFolder, keepOriginal } from './start-writes.mjs';
 import { claimStateFile, stateFileHolder } from './state-file-claim.mjs';
+import { stateVersionError } from './state-import.mjs';
 import { assertStateFile, stateFileSignature } from './state-storage.mjs';
 import { packJournalOf } from './transactional-files.mjs';
 
@@ -21,7 +23,7 @@ import { packJournalOf } from './transactional-files.mjs';
  */
 const DATA = ['blobs', 'azure-endpoints'];
 // Fingerprinted copies of sources and assets: what the destination folder already has stays.
-const CACHES = ['cache', 'assets'];
+const CACHES = ['cache', 'assets', CAPTURED_WEB_FILES];
 // What a storage root holds that is the state folder itself (storage-local-disk.mjs).
 const STORAGE_ROOT_CONTENT = ['objects', 'index.json', 'staging'];
 const RECORDS = '.records';
@@ -172,7 +174,11 @@ async function sourceInfo(from) {
 async function assertSource(from, { storageRoots = [] } = {}) {
   storageRootNames(from, storageRoots);
   await sourceInfo(from);
-  await assertStateFile(from);
+  try {
+    await assertStateFile(from);
+  } catch (error) {
+    throw error.code === 'StateVersion' ? stateVersionError(error.version, from, 'source') : error;
+  }
 }
 
 /** Refuses a destination that holds a state or its data, also data the source does not have: the copy would use it. */
@@ -437,7 +443,7 @@ export async function seedStateFile(seed, file, options) {
 }
 
 /**
- * Copies the state file `from`, in any format, with its record pages, file bytes, keys and caches to the new state file
+ * Copies the state file `from`, plain JSON or a journal of this version, with its record pages, file bytes, keys and caches to the new state file
  * `to`. The source is only read, and several copies may run at once. Refuses a file that is no state, a state that a
  * runtime holds, and a destination that has a state already. `storageRoots` lists each `providers.storage.<id>.root` of
  * the source's settings.

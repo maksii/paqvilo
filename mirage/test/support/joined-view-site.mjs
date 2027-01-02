@@ -12,7 +12,7 @@ import { readSolutionAssetEntries } from '../../lib/dataverse-solution-assets.mj
 export const id = (tail) => `00000000-0000-4000-8000-0000000000${tail}`;
 export const VISITOR = id('0c');
 export const WEBSITE = id('99');
-const ROLE = id('98');
+export const ROLE = id('98');
 const VISITORS_ROLE = 'c0000000-0000-4000-8000-000000000001';
 const text = { dataverseType: 'nvarchar', label: 'Name' };
 const lookup = (target) => ({ dataverseType: 'lookup', targets: [target] });
@@ -163,7 +163,7 @@ const layout = (cells) => [
  * subgrid with `associate: true` has the dialog that associates rows, with the same view.
  * `list` has more lines of the list records, `liquid` the source of more pages by name, `files` more source files. With
  * `codeComponent` the lists show an invented dataset code component in place of the grid. With `anonymous` the visitor is
- * not signed in.
+ * not signed in. `dataModel` declares the data model of the site.
  */
 export async function joinedViewSite(
   t,
@@ -177,6 +177,7 @@ export async function joinedViewSite(
     codeComponent = false,
     enhanced = false,
     anonymous = false,
+    dataModel,
     liquid = {},
     files: more = {},
   } = {},
@@ -333,6 +334,7 @@ export async function joinedViewSite(
   const app = await createSimulator({
     sourceDir: path.join(directory, 'portal'),
     solutionRoots: [path.join(directory, 'solution')],
+    dataModel,
     port: 0,
     watch: false,
     ...(observed ? { observed: { evidence: 'Invented site of joined views', ...observed } } : {}),

@@ -9,8 +9,6 @@ const ID = '00000000-0000-4000-8000-000000000002';
 /** Prints a template whose `visitor` is a text with markup of the visitor: a page address carries it encoded twice. */
 function render(source, sent) {
   const renderer = createPortalRenderer({
-    // The recorded site answers arithmetic with a text by "Parameter count mismatch." (docs/configuration.md).
-    observed: { liquidFilterErrors: 'observed' },
     templates: {},
     snippets: {},
     settings: {},

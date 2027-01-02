@@ -1331,6 +1331,8 @@ test('multistep conditions read the configured record source and otherwise use t
     const steps = options.schemas.wizard.steps;
     const contact = options.schemas.create;
     steps[1].mode = 100000000;
+    // With the permission to edit it, a second insert step on the table would take the row of the first one.
+    steps[1].metadata = { ...steps[1].metadata, adx_editexistingrecordpermitted: false };
     steps[1].nextStepId = 'check';
     steps.push({
       stepId: 'check',

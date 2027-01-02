@@ -1,5 +1,5 @@
 import { copyPlainGraph, plainDataObject } from '../state-clone.mjs';
-import { compileForm, parseRibbonCommands, dashboardPage, customPageResolution } from './solution.mjs';
+import { compileForm, parseRibbonCommands, dashboardPage, customPageResolution, isMainForm } from './solution.mjs';
 import { powerPagesProvider } from './providers.mjs';
 import { controlDescriptor } from './control-descriptors.mjs';
 import { child, parseSolutionXml, pickLabel } from '../solution-xml.mjs';
@@ -228,12 +228,7 @@ function decorateTableFields(table) {
 }
 
 function prepareTableFormsAndCommands(table, metadata, lazy, formsOf, ribbonsOf, actionsOf) {
-  const forms = (lazy ? NONE : (formsOf.get(table.entity) ?? NONE)).filter(
-    (form) =>
-      form.active !== false &&
-      (form.systemFormType === undefined || form.systemFormType === 2) &&
-      (!form.formType || form.formType === 'main'),
-  );
+  const forms = (lazy ? NONE : (formsOf.get(table.entity) ?? NONE)).filter(isMainForm);
   table.forms = forms.map((form) => compileForm(form, table.fields, metadata.lcid)).filter(Boolean);
   table.commands = (ribbonsOf.get(table.entity) ?? NONE).flatMap((document) => ribbonCommands(document, metadata.lcid));
   table.commands.push(...(actionsOf.get(table.entity) ?? NONE));
@@ -403,11 +398,17 @@ function mergeCatalogueApps(providers, imported) {
 
 function selectDefaultApp(apps, providers, selectedDefault) {
   const providerDefault = providers.find((provider) => provider?.defaultApp)?.defaultApp;
-  const defaultApp = selectedDefault
-    ? apps.find((app) => app.id?.toLowerCase() === selectedDefault.toLowerCase())
-    : (apps.find((app) => app.id === providerDefault) ?? apps[0]);
-  if (selectedDefault && !defaultApp) throw new Error(`Default application '${selectedDefault}' is not imported.`);
-  return defaultApp;
+  if (!selectedDefault) return apps.find((app) => app.id === providerDefault) ?? apps[0];
+  const wanted = selectedDefault.toLowerCase();
+  const byId = apps.find((app) => app.id?.toLowerCase() === wanted);
+  if (byId) return byId;
+  const named = apps.filter((app) => app.uniqueName?.toLowerCase() === wanted);
+  if (named.length > 1)
+    throw new Error(
+      `Default application '${selectedDefault}' names ${named.length} imported applications; set the GUID of one.`,
+    );
+  if (!named.length) throw new Error(`Default application '${selectedDefault}' is not imported.`);
+  return named[0];
 }
 
 function resolveCustomNavigation(app, item, canvasApps) {

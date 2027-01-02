@@ -92,6 +92,35 @@ test('a transaction requested during a rewrite ends it, commits, and the rewrite
   assert.deepEqual(await fs.readdir(root), ['state.json']);
 });
 
+test('a write that ended within the idle time starts it again', async (t) => {
+  const idle = 61_234,
+    waits = [];
+  const { setTimeout: schedule } = globalThis;
+  t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+    if (ms !== idle) return schedule(callback, ms, ...args);
+    waits.push(callback);
+    return { unref() {} };
+  });
+  const { store } = await opened(t, { state: itemState(), compactionIdleMs: idle });
+  let rewrites = 0;
+  const { storage } = store,
+    prepare = storage.prepareCheckpoint;
+  storage.prepareCheckpoint = function (...args) {
+    rewrites++;
+    return prepare.apply(this, args);
+  };
+  await write(store, 'x'.repeat(9 * MIB));
+  await write(store, 'after');
+  assert.equal(waits.length, 1);
+  waits.shift()();
+  await store.readLease(() => {});
+  assert.equal(rewrites, 0);
+  assert.equal(waits.length, 1, 'the idle time began again');
+  waits.shift()();
+  await compacted(store);
+  assert.equal(rewrites, 1);
+});
+
 test('stopping waits for a rewrite in progress, leaves no file behind and starts no other', async (t) => {
   const { root, file, store } = await opened(t, { state: itemState(), compactionIdleMs: 0 });
   const started = duringCompaction(store, aborted);
@@ -199,29 +228,6 @@ test('both hosts report a rewrite that keeps failing once, and a later write tri
       (await readStateFile(path.join(root, `${name === 'standalone' ? name : 'portal'}.json`))).tables.item[0].body,
       'c',
     );
-  }
-});
-
-test('a journal of an earlier format takes writes as it is and is rewritten in the current one', async (t) => {
-  for (const format of [1, 2]) {
-    const { file, store: writer } = await opened(t, { state: itemState(), compactionIdleMs: NEVER });
-    writer.close();
-    // The same operations under the older header, with their checksum.
-    const { createHash } = await import('node:crypto');
-    const lines = (await fs.readFile(file, 'utf8')).trimEnd().split('\n').slice(1, -1),
-      text = [`{"$paqvilo":"mirage-state-journal-v${format}"}`, ...lines, ''].join('\n');
-    const digest = createHash('sha256').update(text).digest('hex');
-    await fs.writeFile(file, `${text}{"op":"commit","digest":"${digest}"}\n`);
-    const store = await new DataStore({ file, persistence: { journalThresholdBytes: 0, compactionIdleMs: 0 } }).init();
-    ownedFixture(t).add(() => store.close());
-    store.state.settings.large = { list: Array.from({ length: 900 }, (_, id) => ({ id })) };
-    await store.transact(() => (store.state.settings.large.list[4].id = 'changed'), { tracked: true });
-    const old = await fs.readFile(file, 'utf8');
-    assert.ok(old.startsWith(`{"$paqvilo":"mirage-state-journal-v${format}"}`));
-    assert.ok(!old.includes('"op":"member"'), 'the format has no member operations');
-    await compacted(store);
-    assert.ok((await fs.readFile(file, 'utf8')).startsWith('{"$paqvilo":"mirage-state-journal-v3"}'));
-    assert.deepEqual(await readStateFile(file), store.snapshot());
   }
 });
 

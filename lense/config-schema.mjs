@@ -2,9 +2,12 @@
 import { nameChoices } from '../mirage/lib/close-matches.mjs';
 import { catalogueKeys, parseSetting, solutionRootPath } from '../mirage/lib/config-keys.mjs';
 import { GRAPH_ORIGIN, dataverseSettings } from '../mirage/lib/dataverse-settings.mjs';
+import { resolveDeploymentProfiles } from '../mirage/lib/deployment-profiles.mjs';
+import { expectedBranches } from '../mirage/lib/expected-branches.mjs';
 import { ownProfiles } from '../mirage/lib/startup-profiles.mjs';
 import { uuidV5 } from '../mirage/lib/uuid-v5.mjs';
-import { parseAnalysisLimits } from './analysis/limits.mjs';
+import { parseAnalysisLimits, parseFailOnRules } from './analysis/limits.mjs';
+import { worktreeSources } from './source-worktree.mjs';
 import { boolean, httpUrl, keys, object, string, validateBrowser } from './browser-settings.mjs';
 export {
   ATTACH_CHANNELS,
@@ -77,15 +80,18 @@ export function mirageSettings(value, name) {
   for (const key of MIRAGE_KEYS) {
     if (value[key] === undefined) continue;
     const label = `${name}.${key}`;
-    parseSetting(key, key === 'profiles' ? ownProfiles(value.profiles, label) : value[key], { label });
+    if (key === 'deploymentProfiles') resolveDeploymentProfiles(value[key], undefined, { parents: false });
+    else parseSetting(key, key === 'profiles' ? ownProfiles(value.profiles, label) : value[key], { label });
   }
 }
 
 function siteSettings(site, name) {
   if (site.startPath !== undefined) startPath(site.startPath, `${name}.startPath`);
   if (site.analysis !== undefined) {
-    keys(site.analysis, ['limits'], `${name}.analysis`);
+    keys(site.analysis, ['limits', 'failOnRules'], `${name}.analysis`);
     if (site.analysis.limits !== undefined) parseAnalysisLimits(site.analysis.limits, `${name}.analysis.limits`);
+    if (site.analysis.failOnRules !== undefined)
+      parseFailOnRules(site.analysis.failOnRules, `${name}.analysis.failOnRules`);
   }
   if (site.mirage != null) mirageSettings(site.mirage, `${name}.mirage`);
   if (site.scope !== undefined && !['all', 'changed'].includes(site.scope))
@@ -142,8 +148,28 @@ function validateRoute(rule, at) {
   for (const field of ['file', 'dir']) if (rule[field] !== undefined) string(rule[field], `${at}.${field}`);
 }
 
+// An environment takes no observed behaviour: the values that differ belong to its deployment profile.
+function refuseEnvironmentObserved(env, at) {
+  let under = null;
+  if (env?.observed !== undefined) under = 'observed';
+  else if (env?.mirage?.observed !== undefined) under = 'mirage.observed';
+  if (!under) return;
+  const site = at.slice(0, at.lastIndexOf('.environments.'));
+  const profile = typeof env.deploymentProfile === 'string' ? env.deploymentProfile : '<deployment profile>';
+  const select = env.deploymentProfile ? '' : ` and name that profile in ${at}.deploymentProfile`;
+  throw new Error(
+    `Unknown setting ${at}.${under}: write the values as ${site}.mirage.observed.profiles.${profile}${select}`,
+  );
+}
+
 function validateEnvironment(env, at) {
-  keys(env, ['url', 'baseline', 'scope', 'startPath', 'caution', 'deploymentProfile', 'sourceProfile'], at);
+  refuseEnvironmentObserved(env, at);
+  keys(
+    env,
+    ['url', 'baseline', 'scope', 'startPath', 'caution', 'deploymentProfile', 'sourceProfile', 'expectedBranch'],
+    at,
+  );
+  if (env.expectedBranch !== undefined) expectedBranches(env.expectedBranch, `${at}.expectedBranch`);
   if (env.sourceProfile !== undefined) identifier(env.sourceProfile, `${at}.sourceProfile`);
   httpUrl(env.url, `${at}.url`);
   if (env.caution !== undefined) boolean(env.caution, `${at}.caution`);
@@ -419,6 +445,7 @@ export function validateCatalogue(root) {
     [
       'defaultSite',
       'sourceRoot',
+      'worktreeSources',
       'portals',
       'includeCaution',
       'sites',
@@ -437,6 +464,7 @@ export function validateCatalogue(root) {
   if (root.includeCaution !== undefined) boolean(root.includeCaution, 'includeCaution');
   if (!['selected', 'all'].includes(root.portals)) throw new Error("portals must be 'selected' or 'all'");
   if (root.sourceRoot !== undefined) string(root.sourceRoot, 'sourceRoot');
+  if (root.worktreeSources !== undefined) worktreeSources(root.worktreeSources);
   keys(root.agent, ['enabled'], 'agent');
   boolean(root.agent.enabled, 'agent.enabled');
   if (root.defaultSite !== undefined) identifier(root.defaultSite, 'defaultSite');

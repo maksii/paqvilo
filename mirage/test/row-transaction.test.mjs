@@ -102,7 +102,7 @@ test('one private snapshot per paged table and transaction rolls back every row 
   assert.deepEqual(paged.primaryPositions('itemid', 'item-30'), [30]);
 });
 
-test('section comparison yields to the event loop and keeps the reusable section bookkeeping', async () => {
+test('section comparison yields to the event loop and names only the section that changed', async () => {
   const mappings = Object.fromEntries(
     Array.from({ length: 200 }, (_, i) => [
       'x_table' + i,
@@ -120,8 +120,7 @@ test('section comparison yields to the event loop and keeps the reusable section
   assert.ok(transaction.comparison.pauses >= 6);
   assert.equal(transaction.comparison.visited, 1 + 200 * 32 + 1, 'Each object of both sections is visited once.');
   assert.deepEqual(entries, [{ op: 'section', key: 'settings', value: store.state.settings }]);
-  const reusable = transaction.reusableSections();
-  assert.deepEqual([...reusable.sections.keys()], ['mappings']);
-  assert.equal(reusable.sections.get('mappings').value, mappings);
-  assert.deepEqual(reusable.sections.get('mappings').copy, mappings);
+  assert.deepEqual([...transaction.difference().sections], ['settings']);
+  assert.equal(transaction.mappingsChanged(), false);
+  assert.deepEqual(transaction.sectionBefore('settings'), { theme: 'invented' });
 });

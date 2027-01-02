@@ -14,9 +14,7 @@ const SPACE = R(2);
 const VISITOR = R(9);
 
 const OBSERVED = {
-  webApiErrorDetails: 'odata-wrapper',
   webApiCdsErrorCode: 'cdscode',
-  webApiReadResponse: 'jsonnet-indented',
   evidence: 'Invented loopback fixture for the dec17-portal round 12 recordings.',
 };
 

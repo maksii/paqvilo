@@ -214,11 +214,10 @@ function boundMergeParent(api, mapping, content) {
   return undefined;
 }
 
-// The merge's own writes: the target gains the subordinate's empty values and UpdateContent, the subordinate is
-// deactivated, and its children move to the target.
-async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) => write(api, fn)) {
+// What a merge writes, decided on the rows as they are now and authorized: the target gains the subordinate's empty values
+// and UpdateContent, the subordinate is deactivated, and its children move to the target.
+function plannedMerge(api, ctx, body, target, subordinate) {
   const { mapping } = target;
-  const idColumn = mapping.idColumn;
   const fields = api.store.fieldDefinitions(mapping.logicalName, api.metadataFields);
   const targetRow = rowOf(api, mapping, target.id);
   const subRow = rowOf(api, mapping, subordinate.id);
@@ -227,7 +226,7 @@ async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) =>
   authorize(api, ctx, mapping, 'update', subRow);
   const contentAllowed = (name) =>
     !name.startsWith('@') &&
-    name !== idColumn &&
+    name !== mapping.idColumn &&
     (Object.hasOwn(fields, name) || lookupBindNav(api, mapping, name) !== null);
   const content = Object.fromEntries(Object.entries(body.UpdateContent ?? {}).filter(([name]) => contentAllowed(name)));
   const changes = mergeChanges(api.store, mapping, targetRow, subRow, {
@@ -237,9 +236,13 @@ async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) =>
     metadataFields: api.metadataFields,
   });
   for (const child of changes.children) authorize(api, ctx, child.childMapping, 'append', child.row);
+  return changes;
+}
 
+async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) => write(api, fn)) {
+  const { mapping } = target;
   // The writes run the record pipeline (hooks, column security, audit, plug-in steps, modifiedby and version stamps);
-  // the privileges were checked above. Without an organization (a bare store) there is no pipeline to run.
+  // the privileges were checked before. Without an organization (a bare store) there is no pipeline to run.
   // The main operation's Updates: PreOperation and PostOperation only, no ConcurrencyBehavior and no nested
   // SetStateDynamicEntity for the deactivated subordinate (recorded native mergeAccount).
   const writeOptions = { skipPreValidation: true, omitConcurrencyBehavior: true, stateMessage: false };
@@ -247,8 +250,16 @@ async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) =>
     api.records?.updateInternal
       ? api.records.updateInternal(ctx, logical, id, data, { authorized: true, writeOptions })
       : api.store.updateRecordAsync(logical, id, data, ctx.identity, writeOptions);
-  await transact(() =>
-    writeMerge(
+  await transact(async () => {
+    const pair = [target, subordinate].map(({ id }) => [mapping.logicalName, id]);
+    await api.store.claimRows(pair, { readsAgain: true });
+    // Another request can hold a child. After a wait for it the rows are read, authorized and compared again.
+    const childrenOf = ({ children }) =>
+      children.map(({ childMapping, row }) => [childMapping.logicalName, row[childMapping.idColumn]]);
+    let changes = plannedMerge(api, ctx, body, target, subordinate);
+    while (await api.store.claimRows([...pair, ...childrenOf(changes)], { readsAgain: true }))
+      changes = plannedMerge(api, ctx, body, target, subordinate);
+    return writeMerge(
       api.store,
       { mapping, changes, identity: ctx.identity, awaitIo: true },
       {
@@ -258,8 +269,8 @@ async function mergeRows(api, ctx, body, target, subordinate, transact = (fn) =>
             [`${lookupNav(api, childMapping, mapping.logicalName, rel.to) ?? rel.to}@odata.bind`]: `${mapping.entitySet}(${target.id})`,
           }),
       },
-    ),
-  );
+    );
+  });
 }
 
 // InitializeFrom: the new record's data as a body; the parental lookup bind comes first.

@@ -134,7 +134,8 @@ test('lookup changes reload quick views, clearing blanks them, and quick documen
   assert.ok(Math.abs(geometry.input - geometry.control) < 1, JSON.stringify(geometry));
   assert.ok(geometry.height >= 34);
   const quick = new URL(await page.locator('#ParentDetails').getAttribute('src'), app.url);
-  assert.equal(quick.searchParams.get('entityprimarykeyname'), 'parentid');
+  // The client knows no primary key name (recorded on a hosted Bootstrap 3 site, 2026-12-31).
+  assert.equal(quick.searchParams.get('entityprimarykeyname'), '');
   // The server-rendered URL of a bound frame is answered only after the client had the chance to
   // replace it (live: that first navigation is abandoned); the client's own URL answers at once.
   const held = new URL(quick);

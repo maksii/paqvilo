@@ -11,8 +11,9 @@ import { guidKey } from './dataverse-values.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { packDirectory, validatePackDataFiles } from './pack-data-files.mjs';
 import { simulationSettings, simulationReport } from './simulation-settings.mjs';
-import { jsonChunks, stateDigest } from './state-stream.mjs';
-import { readStateFile, StateStorage } from './state-storage.mjs';
+import { stateDigest } from './state-stream.mjs';
+import { conflict, readStateFile, StateStorage } from './state-storage.mjs';
+import { compactState } from './json-text.mjs';
 import { INTERNAL_TABLES } from './organization-tables.mjs';
 import { packJournalOf, publishTransactionalFiles, recoverTransactionalFiles } from './transactional-files.mjs';
 import { cloneStateData } from './state-clone.mjs';
@@ -132,13 +133,15 @@ const metadataKeys = Object.freeze([
 const schemaTables = Object.freeze(['customapi', 'customapirequestparameter', 'customapiresponseproperty']);
 const fail = (message, code = 'InvalidPackData', status = 400) =>
   Object.assign(new DataError(message, status, code), { persistenceFailure: true });
-const hash = (value) => {
-  const output = createHash('sha256');
-  for (const chunk of jsonChunks(value)) output.update(chunk);
-  return output.digest('hex');
-};
 // Schema is compared by what it declares: the order of its members is no part of it (an import may bring another one).
 const schemaDigest = (value) => stateDigest(value, { sortKeys: true });
+// A row's version is no edit of it: a reset counts the versions from the start again, and can give the same row another one.
+const project = (item) => {
+  if (!plain(item) || !Object.hasOwn(item, 'versionnumber')) return item;
+  const columns = { ...item };
+  delete columns.versionnumber;
+  return columns;
+};
 const bytesHash = (value) => createHash('sha256').update(value).digest('hex');
 const plain = (value) => value && typeof value === 'object' && !Array.isArray(value);
 const UNSAFE_TABLE_NAMES = new Set(['__proto__', 'constructor', 'prototype']);
@@ -167,7 +170,7 @@ const schemaOf = (state) => ({
 // The schema's table mappings and the rest of it hashed apart: a preset's mappings are declared schema, every other
 // schema difference keeps the level's rule.
 const schemaHashes = (state, platformMappings) => {
-  const { mappings, ...rest } = schemaOf(state);
+  const { mappings, schemaRecords, ...rest } = schemaOf(state);
   // A mapping the runtime declared is left out as long as it is the declared one: adding it is no schema change.
   const declared = [...platformMappings]
     .filter(([table, digest]) => Object.hasOwn(mappings, table) && schemaDigest(mappings[table]) === digest)
@@ -175,10 +178,13 @@ const schemaHashes = (state, platformMappings) => {
   const compared = declared.length
     ? Object.fromEntries(Object.entries(mappings).filter(([table]) => !declared.includes(table)))
     : mappings;
-  return { mappings: schemaDigest(compared), rest: schemaDigest(rest) };
+  return {
+    mappings: schemaDigest(compared),
+    rest: schemaDigest(rest) + stateDigest(schemaRecords, { sortKeys: true, project }),
+  };
 };
 // A definition whose members are in another order is unchanged for both schema policy and DATA ownership.
-const recordHash = (table, value) => (schemaTables.includes(table) ? schemaDigest(value) : hash(value));
+const recordHash = (table, value) => stateDigest(value, { sortKeys: schemaTables.includes(table), project });
 const rowHashes = (state) =>
   new Map(Object.entries(state.tables ?? {}).map(([table, rows]) => [table, recordHash(table, rows)]));
 // The table hashes after a transaction that names its written tables (DataStore passes the row
@@ -233,7 +239,7 @@ function loadSchemaRecords(state, schemaRecords, schemaTables, authoritativeSche
 }
 
 // A preset can repeat the same custom API signature beside different business data. Keep exactly
-// those definitions, including the absence of a version in older checkpoints. The normal schema
+// those definitions, including the absence of a version, which a seeded row has until its first write. The normal schema
 // policy still checks every new, edited or removed definition.
 function retainPresetSchema(state, tables) {
   const retained = new Map();
@@ -409,7 +415,7 @@ function rowsForSave(tables, active, sourcePublication, state, baselineRows) {
     : rowHashes(state);
 }
 
-const EMPTY_TABLE = hash([]);
+const EMPTY_TABLE = stateDigest([]);
 // Without a schema change, a table that has no rows yet and one that does not exist are the same.
 function changedRows(active, sourcePublication, baselineRows, rows, schemaDiffers) {
   const absent = schemaDiffers ? undefined : EMPTY_TABLE;
@@ -447,6 +453,9 @@ async function loadCheckpoint(file, io) {
   io = fs,
   // Receives a WRITER_LOCK_RECLAIMED diagnostic for each lock of an ended writer that is reclaimed.
   diagnostic,
+  // For a persona copy: what `forCopy` of its owner's adapter returned. The copy keeps the rules of the level and its
+  // owner's tables, and neither reads nor writes a pack DATA file.
+  copyOf = null,
 } = {}) {
   settings = simulationSettings(settings);
   if (!settings) return null;
@@ -456,7 +465,11 @@ async function loadCheckpoint(file, io) {
   const descriptors = [],
     owners = new Map();
   let newTablesOwner, schemaOwner;
-  for (const pack of packs) {
+  if (copyOf) {
+    for (const [table, owner] of copyOf.owners) owners.set(table, owner);
+    ({ newTablesOwner, schemaOwner } = copyOf);
+  }
+  for (const pack of copyOf ? [] : packs) {
     const declared = validatePackDataFiles(pack.dataFiles, `Data pack ${pack.id}.dataFiles`);
     if (!declared.length) continue;
     const directory = packDirectory(pack);
@@ -504,7 +517,7 @@ async function loadCheckpoint(file, io) {
   // they need none for what their source stored. The store is { active }, as above.
   const starts = new AsyncLocalStorage();
   const initialRecords = new Map();
-  const authoritativeSchemaRecords = new Set();
+  const authoritativeSchemaRecords = new Set(copyOf?.authoritativeSchemaRecords);
   /** Whether `file` still has the content this runtime last read or wrote. */
   const holds = async (file, digest) =>
     io.readFile(file).then(
@@ -550,6 +563,33 @@ async function loadCheckpoint(file, io) {
       ids.add(identity);
     }
   };
+  /** The DATA documents (entry -> new content) that a save with these changes writes. */
+  const changedDocuments = (changed, state, schemaChanged) => {
+    const documents = new Map();
+    const documentOf = (entry) => {
+      if (!documents.has(entry)) documents.set(entry, structuredClone(entry.document));
+      return documents.get(entry);
+    };
+    for (const table of changed)
+      updateChangedTable(table, state, ownerFor, newTablesOwner, documentOf, documents, validateRows);
+    if (schemaChanged) {
+      const document = documentOf(schemaOwner),
+        original = at(document, schemaOwner.schemaPath);
+      documents.set(
+        schemaOwner,
+        put(document, schemaOwner.schemaPath, { ...original, ...cloneStateData(schemaOf(state)) }),
+      );
+    }
+    return documents;
+  };
+  /** A persona copy writes no DATA document: its rows pass the same checks and go to its own state file. */
+  const checkedCopyRows = (changed, state) => {
+    for (const table of changed) {
+      const owner = state.mappings?.[table] && ownerFor(table);
+      if (owner) validateRows(table, state.tables?.[table] ?? [], owner, state);
+    }
+    return new Map();
+  };
   return {
     schemaRecordsAuthoritative: (table) => authoritativeSchemaRecords.has(table),
     /** The declared pack DATA files, which only this runtime may change while it runs. */
@@ -567,8 +607,31 @@ async function loadCheckpoint(file, io) {
         if (publishing === settled) return content !== null && bytesHash(content) === entry.digest;
       }
     },
-    /** Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. */
-    dataOwned: (table) => owners.has(table),
+    /**
+     * Whether a declared pack DATA file owns this table: its rows are authoritative at startup, at every level. A persona
+     * copy has no such file: the preset of its context replaces the rows.
+     */
+    dataOwned: (table) => !copyOf && owners.has(table),
+    /** Refuses a state file that is not the one this runtime last read or wrote. */
+    async assertUnchanged() {
+      if (blocked) throw fail(blocked, 'PersistenceRecoveryRequired', 500);
+      if (!(await holds(runtimeFile, () => runtimeDigest))) throw conflict();
+    },
+    /**
+     * What the adapter of a persona copy starts from (`copyOf`), with a copy of `state`, the state of this runtime. The
+     * checkpoint can be older than that: DATA files edited between two runs are in it only after the next save.
+     */
+    forCopy(state) {
+      const copy = cloneStateData(state);
+      compactState(copy, state);
+      return {
+        state: copy,
+        owners: new Map(owners),
+        newTablesOwner,
+        schemaOwner,
+        authoritativeSchemaRecords: new Set(authoritativeSchemaRecords),
+      };
+    },
     retainPresetSchema,
     /** Names a mapping that the runtime itself declares (DataStore.ensurePlatformTable, declarePlatformTables). */
     platformMapping: (table, mapping) => platformMappings.set(table, schemaDigest(mapping)),
@@ -584,7 +647,7 @@ async function loadCheckpoint(file, io) {
       });
     },
     /** Whether a pack DATA file persists this table (simulation/deep): dataverse-storage-routing keeps its small bodies inline. */
-    packOwned: (table) => !memory && Boolean(ownerFor(table)),
+    packOwned: (table) => !memory && !copyOf && Boolean(ownerFor(table)),
     recordCapabilities(table) {
       const schemaTable = schemaTables.includes(table);
       const writable =
@@ -609,6 +672,14 @@ async function loadCheckpoint(file, io) {
     },
     async load(initial) {
       let state;
+      if (copyOf) {
+        if (!memory) runtimeDigest = bytesHash(await io.readFile(runtimeFile));
+        // The state of the owner holds the rows and the schema of the DATA files, with what was changed since. The store
+        // owns the copy from here on: what it replaces later is not held by this reference.
+        ({ state } = copyOf);
+        delete copyOf.state;
+        return state;
+      }
       if (!memory) {
         keepFolder(path.dirname(runtimeFile));
         await io.mkdir(path.dirname(runtimeFile), { recursive: true });
@@ -703,22 +774,7 @@ async function loadCheckpoint(file, io) {
       const changed = changedRows(active, sourcePublication, baselineRows, rows, schemaDiffers);
       const starting = starts.getStore()?.active;
       for (const table of changed) assertWritableTable(table, ownerFor, schemaOwner, schemaTables, starting);
-      const documents = new Map();
-      const documentOf = (entry) => {
-        if (!documents.has(entry)) documents.set(entry, structuredClone(entry.document));
-        return documents.get(entry);
-      };
-      for (const table of changed) {
-        updateChangedTable(table, state, ownerFor, newTablesOwner, documentOf, documents, validateRows);
-      }
-      if (schemaChanged) {
-        const document = documentOf(schemaOwner),
-          original = at(document, schemaOwner.schemaPath);
-        documents.set(
-          schemaOwner,
-          put(document, schemaOwner.schemaPath, { ...original, ...cloneStateData(schemaOf(state)) }),
-        );
-      }
+      const documents = copyOf ? checkedCopyRows(changed, state) : changedDocuments(changed, state, schemaChanged);
       const entries = [...documents].map(([entry, value]) => ({
         file: entry.file,
         value,
@@ -773,6 +829,7 @@ async function loadCheckpoint(file, io) {
       }, 0);
       reportCache = {
         ...simulationReport(settings),
+        ...(copyOf && !memory ? { recordPersistence: 'local-state' } : {}),
         schemaChanges: settings.level === 'deep' && Boolean(schemaOwner),
         controlPlanePersistence: memory ? 'memory' : 'private-local-state',
         ready: !blocked,

@@ -1314,7 +1314,6 @@ test('a custom error page carries the nonce policy and withholds the nonce from 
     },
     observed: {
       requestValidation: 'aspnet-query',
-      pageErrorPresentation: 'generic-error',
       evidence: 'Invented error presentation fixture',
     },
   });

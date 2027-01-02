@@ -428,6 +428,50 @@ test('C34: a page bound to a multistep form names it, and each step form lists i
   );
 });
 
+test('a multistep form lists with each FormXml the steps that show it', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  const wizard = '0a0b0c0d-0000-4000-8000-000000000001';
+  const steps = [
+    ['0a0b0c0d-0000-4000-8000-000000000011', 'Widget form'],
+    ['0a0b0c0d-0000-4000-8000-000000000012', 'Second form'],
+    ['0a0b0c0d-0000-4000-8000-000000000013', 'Widget form'],
+  ];
+  write(
+    fx.portal,
+    'advanced-forms/Wizard.advancedform.yml',
+    `adx_webformid: ${wizard}\nadx_name: Wizard\nadx_startstep: ${steps[0][0]}`,
+  );
+  write(
+    fx.portal,
+    'advanced-forms/Wizard.advancedformstep.yml',
+    steps
+      .map(
+        ([id, form], index) =>
+          `- adx_webformstepid: ${id}\n  adx_name: Step ${index}\n  adx_webform: ${wizard}\n  adx_type: 100000001\n  adx_targetentitylogicalname: fx_widget\n  adx_formname: ${form}${steps[index + 1] ? '\n  adx_nextstep: ' + steps[index + 1][0] : ''}`,
+      )
+      .join('\n'),
+  );
+  const first = 'Entities/fx_widget/FormXml/main/widget-form.xml';
+  write(
+    fx.solution,
+    'Entities/fx_widget/FormXml/main/second-form.xml',
+    fs
+      .readFileSync(path.join(fx.solution, first), 'utf8')
+      .replaceAll('widget-form', 'second-form')
+      .replaceAll('Widget form', 'Second form'),
+  );
+  const { report } = await inspect(fx);
+  const indexed = report.componentIndex.forms.find((row) => row.kind === 'advanced-form');
+  assert.deepEqual(
+    indexed.formLayouts.map((layout) => [layout.id, layout.stepIds]),
+    [
+      ['widget-form', [steps[0][0], steps[2][0]]],
+      ['second-form', [steps[1][0]]],
+    ],
+  );
+});
+
 test('C33: web role records named by permission rules are linked with their source file', async (t) => {
   const fx = inspectionFixture();
   t.after(fx.cleanup);

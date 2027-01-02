@@ -27,10 +27,13 @@ import {
   applyRoleGrants,
   removeRoleGrants,
   grantTablePrivileges,
+  grantsByPrivilege,
+  listsPrivilege,
   privilegeId,
   privilegeName,
   uuidV5,
 } from './dataverse-security.mjs';
+import { permissionRules } from './permission-rules.mjs';
 import { portalWebRoles } from './permissions.mjs';
 import { SYSTEM_ADMINISTRATOR_STAND_IN, denied } from './dataverse-fls.mjs';
 import { ENHANCED_AUTHORIZATION_ENABLED, ENHANCED_AUTHORIZATION_STATES } from './platform-changes.mjs';
@@ -109,8 +112,11 @@ function addDerivedOperations(context, logical, targets) {
 
 // The grants every generated role holds besides its table permissions (portal-record-filters.mjs).
 function addImplicitGrants(grants) {
+  // The name of a table can give a privilege another case than these lists: it is one privilege, so it stays one grant.
+  const names = new Map([...grants.keys()].map((name) => [name.toLowerCase(), name]));
+  const held = (name) => names.get(name.toLowerCase()) ?? name;
   for (const [name, logical, branch] of IMPLICIT_ROLE_GRANTS)
-    addGrant(grants, name, { logical, root: logical, implicit: true, branch: { branch } });
+    addGrant(grants, held(name), { logical, root: logical, implicit: true, branch: { branch } });
   for (const name of IMPLICIT_GLOBAL_PRIVILEGES)
     if (!grants.has(name)) grants.set(name, { logical: null, mask: DEPTH.Global, implicit: true, branches: new Set() });
 }
@@ -183,7 +189,6 @@ function syncDerivedRole(context) {
     store,
     organizationId,
     signatureOf,
-    markOf,
     storedGrants,
     diagnostic,
   } = context;
@@ -199,7 +204,7 @@ function syncDerivedRole(context) {
       isinherited: 1,
     });
   const signature = signatureOf(role.grants),
-    mark = markOf(marks[roleId]);
+    mark = marks[roleId];
   if (mark?.derived === signature) return;
   if (mark?.applied != null && storedGrants(roleId) !== mark.applied)
     diagnostic({
@@ -440,13 +445,12 @@ export function createPortalAuthorization({
   };
 
   const reportedReadGrants = new Set();
+  const runtimeReport = { diagnostic, reported: reportedReadGrants };
   // Security role id -> { name, grants: Map(privilege name -> { logical, mask, wildcard }) }, from the enabled table permissions.
   // A wildcard (*) permission expands to every mapped table that has privileges in the organization.
-  function derivedRoles(roles) {
+  function derivedRoles(roles, report = runtimeReport) {
     const byWebRole = new Map(roles.map(({ id, name }) => [id, { name, grants: new Map() }]));
-    const permissions = (store.portalPermissions ?? store.state.permissions ?? []).filter(
-      (rule) => rule.enabled !== false && rule.entity,
-    );
+    const permissions = (permissionRules(store) ?? []).filter((rule) => rule.enabled !== false && rule.entity);
     const everyTable = () =>
       Object.keys(store.state.mappings ?? {}).filter(
         (logical) => store.state.mappings[logical]?.dataverseOnly !== true,
@@ -472,7 +476,7 @@ export function createPortalAuthorization({
       out.set(securityRoleId(id), role);
     }
     const captured = store.observed?.enhancedReadGrants;
-    if (captured?.length) reconcileReadGrants(captured, byWebRole, diagnostic, reportedReadGrants);
+    if (captured?.length) reconcileReadGrants(captured, byWebRole, report.diagnostic, report.reported);
     return out;
   }
   // A hosted site writes its roles and record filters some minutes after a permission or web role changes. With a delay the
@@ -515,8 +519,6 @@ export function createPortalAuthorization({
       .map((row) => `${key(row.privilegeid)}:${row.privilegedepthmask}`)
       .sort()
       .join('|');
-  // Marks persisted per derived role: the permission signature it was written from and the grants written (older states: a string).
-  const markOf = (mark) => (typeof mark === 'string' ? { derived: mark, applied: null } : (mark ?? null));
 
   // ponytail: prepare() recomputes the derived roles from every table permission on each portal request (O(permissions));
   // a permission revision counter on the store would let it skip unchanged requests.
@@ -543,7 +545,7 @@ export function createPortalAuthorization({
         unusable.has(userId) ||
         [...derived].some(
           ([roleId, role]) =>
-            markOf(marks[roleId])?.derived !== signatureOf(role.grants) ||
+            marks[roleId]?.derived !== signatureOf(role.grants) ||
             !store.tableRows('role').some((row) => key(row.roleid) === roleId),
         ) ||
         !store.tableRows('systemuser').some((row) => key(row.systemuserid) === userId) ||
@@ -580,7 +582,7 @@ export function createPortalAuthorization({
     for (const roleId of Object.keys(marks))
       if (!derived.has(roleId)) {
         removeRoleGrants(store, roleId);
-        replaceRecordFilters(tables, markOf(marks[roleId])?.filters ?? [], []);
+        replaceRecordFilters(tables, marks[roleId]?.filters ?? [], []);
         delete marks[roleId];
       }
     for (const [roleId, role] of derived)
@@ -595,7 +597,6 @@ export function createPortalAuthorization({
         store,
         organizationId,
         signatureOf,
-        markOf,
         storedGrants,
         diagnostic,
       });
@@ -672,6 +673,8 @@ export function createPortalAuthorization({
   return {
     describe,
     customAccessEnabled: () => describe().state === CUSTOM_ACCESS_ENABLED_STATE,
+    /** Whether the site has the enhanced data model, which is not the same as enhanced authorization. */
+    enhancedDataModel: () => (portal()?.dataModel ?? portal()?.format) === 'enhanced',
     /** Whether the visitor's last sync failed, which denies it everything; kept in memory, so no data revision tells it. */
     mappingFailed: (identity = {}) => enhanced(identity) && unusable.has(userIdOf(identity)),
     /** The table permissions of `granted` that the mapped user's Dataverse privileges keep (data.mjs rules()). */
@@ -905,5 +908,19 @@ export function createPortalAuthorization({
       return enhanced(identity) ? this.principal(identity).user.systemuserid : null;
     },
     prepare,
+    /**
+     * Refuses table permissions that give a generated role one privilege at two depths, as prepare() would at the first
+     * request: a start calls it, so the conflict stops the start like one in a role file. Writes and reports nothing.
+     */
+    assertRoleGrants() {
+      if (describe().model !== 'enhanced') return;
+      const unreported = { diagnostic: () => {}, reported: new Set() };
+      for (const role of derivedRoles(webRoles(), unreported).values()) {
+        const grants = [...role.grants]
+          .filter(([name]) => listsPrivilege(store, name))
+          .map(([name, { mask }]) => ({ name, mask, privilegeid: privilegeId(organizationId, name, store) }));
+        grantsByPrivilege(grants, { role, nameOf: ({ name }) => name });
+      }
+    },
   };
 }

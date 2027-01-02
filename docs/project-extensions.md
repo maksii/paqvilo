@@ -129,6 +129,73 @@ Packs may contribute deterministic generators, personas, declarative backend rul
 endpoints, shell conventions and parity plans; see [the full contract](../mirage/docs/data-packs.md). Never check live
 exports, private identifiers or capture files into the public toolkit.
 
+## Keep a list of workarounds
+
+A repair of the exported portal itself needs no such list: write a [correction](../mirage/docs/corrections.md), which has its
+reason beside it, and run `paqvilo mirage corrections --check` in the project's validation. It fails when a correction is
+no longer needed. The list below is for everything else.
+
+A project sometimes works around a defect or a gap: a setting that allows a console message, a function that adds a missing
+row, a rule that stands in for a plug-in. Keep these in one list, so that somebody removes them when the reason is gone.
+A list in prose gets old without a sign, therefore keep it as data and let a test look up each place. An entry says:
+
+- **what** the workaround does,
+- **where** it is, by the name of an exported function or by the key of a setting. Do not rely on line numbers: they
+  still point somewhere after the code has moved,
+- **why** it is needed,
+- **what removes it**: the fix, release or decision after which it can go.
+
+```yaml
+# docs/workarounds.yml
+- id: legacy-widget
+  what: Allows the console error of the old widget
+  where: { file: tests/allowances.mjs, export: legacyWidgetAllowance }
+  why: The exported header still loads the widget
+  removeWhen: The header template no longer loads /legacy/widget.js
+- id: slow-start
+  what: Gives the start three minutes
+  where: { file: mirage.project.yml, setting: [startupTimeout] }
+  why: The Solutions are read from a network folder
+  removeWhen: The Solutions are part of the checkout
+```
+
+```js
+// tests/workarounds.test.mjs
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import test from 'node:test';
+import { parse } from 'yaml';
+
+const root = new URL('../', import.meta.url);
+const readYaml = async (file) => parse(await fs.readFile(new URL(file, root), 'utf8'));
+const entries = await readYaml('docs/workarounds.yml');
+
+test('each workaround has an id of its own', () => {
+  assert.equal(new Set(entries.map((entry) => entry.id)).size, entries.length);
+});
+
+for (const { id, what, where, why, removeWhen } of entries)
+  test(`the workaround ${id} is still where the list says`, async () => {
+    assert.ok(what && why && removeWhen, 'an entry needs what, why and removeWhen');
+    if (where.export) {
+      const module = await import(new URL(where.file, root));
+      assert.ok(where.export in module, `${where.file} has no export ${where.export}`);
+    } else {
+      assert.ok(where.setting?.length, 'where needs an export or a setting');
+      let value = await readYaml(where.file);
+      for (const key of where.setting) value = value?.[key];
+      assert.notEqual(value, undefined, `${where.file} has no setting ${where.setting.join('.')}`);
+    }
+  });
+```
+
+The test needs `yaml` as a development dependency of the project. When it fails, the workaround was removed or renamed:
+delete the entry or correct its place. For something that is neither exported nor a setting, export it, so that the list can
+name it. The key of a list item is its number, counted from 0.
+
+The test finds a workaround that is gone, not a reason that is gone. For an allowed browser message the
+[`sourceGuard`](public-api.md#allowances-that-end-with-their-defect) of the allowance tells you that too.
+
 ## Classic workflow handlers
 
 A trusted pack can run a classic (XAML) workflow. Export

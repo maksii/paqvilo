@@ -23,6 +23,11 @@ const MIRAGE = {
   startupTimeout: { kind: 'number', stage: 10, example: 'startupTimeout: 300000\n' },
   preStart: { kind: 'list', stage: 10, example: 'preStart:\n  - [node, scripts/prepare.mjs]\n' },
   nodeHeapMb: { kind: 'number', stage: 10, example: 'nodeHeapMb: 8192\n' },
+  dotnetBuilds: {
+    kind: 'object',
+    stage: 5,
+    example: 'dotnetBuilds:\n  orders:\n    project: Contoso.Orders.Functions/Contoso.Orders.Functions.csproj\n',
+  },
   companionServices: {
     kind: 'list',
     stage: 5,
@@ -63,6 +68,13 @@ const MIRAGE = {
     example: 'observed:\n  loginPath: /login\n',
   },
   dataModel: { kind: 'choice', choices: ['standard', 'enhanced'], stage: 3, example: 'dataModel: enhanced\n' },
+  authorizationModel: {
+    kind: 'choice',
+    choices: ['standard', 'enhanced'],
+    stage: 3,
+    example: 'authorizationModel: enhanced\n',
+  },
+  bootstrapVersion: { kind: 'choice', choices: [3, 5], stage: 3, example: 'bootstrapVersion: 5\n' },
   compat: { kind: 'object', stage: 2, example: 'compat:\n  footerSpacing: true\n' },
   head: { kind: 'object', stage: 2, example: 'head:\n  stylesheets:\n    - ./local/invented-theme.css\n' },
   render: { kind: 'object', stage: 2, example: 'render:\n  timeLimitMs: 60000\n' },
@@ -86,6 +98,15 @@ const MIRAGE = {
     stage: 3,
     example:
       'deploymentProfiles:\n  default: test\n  profiles:\n    test:\n      environmentVariables: ./profiles/test-environment-variables.json\n',
+  },
+  corrections: { kind: 'string', stage: 3, example: 'corrections: ./corrections/site.yml\n' },
+  acceptedFindings: { kind: 'string', stage: 3, example: 'acceptedFindings: ./accepted-findings.yml\n' },
+  plainValues: { kind: 'list', stage: 3, example: 'plainValues:\n  - Orders/Region\n' },
+  hostedData: {
+    kind: 'object',
+    stage: 3,
+    example:
+      'hostedData:\n  switches:\n    file: ./data/switches.json\n    tables:\n      x_featureswitch:\n        columns: [x_name, x_enabled]\n',
   },
   platform: {
     kind: 'object',
@@ -203,6 +224,14 @@ const ROOT = [
     'Folder that site sources resolve from, relative to the catalogue.',
     'sourceRoot: ../invented-checkout\n',
   ],
+  [
+    'worktreeSources',
+    'choice',
+    3,
+    'own (default) or main-checkout: in a linked Git worktree, use the sources of the main checkout for configured folders that do not exist.',
+    'worktreeSources: main-checkout\n',
+    ['own', 'main-checkout'],
+  ],
   ['defaultSite', 'string', 3, 'Site used when a command names none.', 'defaultSite: invented-portal\n'],
   [
     'portals',
@@ -319,7 +348,7 @@ const SITE = [
     'environments',
     'object',
     4,
-    'Live origins by name, each a URL or url with caution (real data), baseline, scope, startPath, deploymentProfile and sourceProfile.',
+    'Live origins by name, each a URL or url with caution (real data), baseline, scope, startPath, deploymentProfile, sourceProfile and expectedBranch.',
     'environments:\n  dev:\n    url: https://invented-portal.example.test\n    caution: false\n',
   ],
   ['startPath', 'string', 4, 'First page Lense opens.', 'startPath: /\n'],
@@ -357,20 +386,19 @@ const SITE = [
     'analysis',
     'object',
     10,
-    'Static analysis limits of this site (limits: files, directories, entries, fileBytes, archiveBytes, totalBytes, roots).',
-    'analysis:\n  limits:\n    files: 100000\n',
+    'Static analysis of this site: limits (files, directories, entries, fileBytes, archiveBytes, totalBytes, roots), and failOnRules, the rules whose findings always fail it.',
+    'analysis:\n  limits:\n    files: 100000\n  failOnRules: [DV-ENV-001]\n',
   ],
 ];
 const PROJECT = [
   ['version', 'number', 1, 'Project file version (2 accepts every current key).', 'version: 2\n'],
   [
-    'catalogue',
+    'extends',
     'string',
     1,
-    'Settings file whose site this dataverse-api or model-driven project inherits. Use catalogue or extends, not both.',
-    'catalogue: ../paqvilo.config.yml\n',
+    'Settings file whose site this dataverse-api or model-driven project inherits.',
+    'extends: ../paqvilo.config.yml\n',
   ],
-  ['extends', 'string', 1, 'Another name of catalogue. Use one of the two.', 'extends: ../paqvilo.config.yml\n'],
   ['site', 'string', 1, 'The site of the catalogue to inherit; without it, its default site.', 'site: invented-api\n'],
   ['defaultPortal', 'string', 3, 'Portal used when a command names none.', 'defaultPortal: invented-portal\n'],
   [
@@ -397,6 +425,13 @@ const PROJECT = [
   ['presets', 'list', 5, 'Legacy name of dataPacks.', 'presets:\n  - ./pack/pack.mjs\n'],
   ['lcid', 'number', 10, 'Locale id of the simulated organization.', 'lcid: 1033\n'],
   ['watch', 'boolean', 10, 'Reload when sources change.', 'watch: true\n'],
+  [
+    'worktreeSources',
+    'string',
+    10,
+    'own (default) or main-checkout: in a linked Git worktree, use the sources of the main checkout for folders that do not exist.',
+    'worktreeSources: main-checkout\n',
+  ],
   ['stateDirectory', 'string', 10, 'Folder for local runtime state.', 'stateDirectory: .paqvilo/state\n'],
 ];
 

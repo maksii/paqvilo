@@ -1,11 +1,11 @@
 import { createHash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import { organizationRecord } from './organization-context.mjs';
 // Plug-in registration through the Dataverse API. Seeds sdkmessage and
 // sdkmessagefilter, mirrors the Solution's registrations into rows, and checks writes to the registration tables with
 // the documented errors. A row runs nothing by itself: overlayRegisteredSteps decides which steps join the pipeline. Seeding is insert-or-replace
 // by id, so reseeding is idempotent and the Solution's rows win on reseed.
 import { DataError } from './data-error.mjs';
+import { isSeededRow, withRowVersion } from './dataverse-changes.mjs';
 import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { ownershipTypeName, uuidV5 } from './dataverse-security.mjs';
 import { standardTableDef } from './dataverse-standard.mjs';
@@ -288,8 +288,8 @@ const messageId = (requestName) => {
   const name = requestMessage(requestName);
   return platformMessage(name)?.id ?? KNOWN_MESSAGE_IDS.get(name) ?? localMessageId(name); // the id of a non-platform message is a guess
 };
-// The local ids an earlier release gave messages whose id is recorded now, and request names that are no message, with the
-// message that replaces each.
+// Local ids that no message has: those of the messages whose id is recorded, and of the request names that are no message,
+// each with the message it stands for. A data pack can still name one.
 const REPLACED_MESSAGES = new Map(
   [...Object.keys(PLATFORM_MESSAGES), ...REQUEST_NAMES]
     .filter((name) => localMessageId(name) !== messageId(name))
@@ -946,7 +946,7 @@ function upsert(store, logical, idColumn, rows, { fresh = false, shared = false 
   if (holdsInPlace(untrackedMember(store.state.tables, logical) ?? [], rows, shared, idOf)) return;
   store.state.tables[logical] ??= [];
   const table = store.state.tables[logical];
-  const stored = (row) => storedSeedRow(row, fresh, shared);
+  const stored = (row) => withRowVersion(store, storedSeedRow(row, fresh, shared));
   if (!table.length && shared && distinctIds(rows, shared, idOf)) {
     for (const row of rows) store.insertRow(logical, table, stored(row));
     return;
@@ -957,7 +957,7 @@ function upsert(store, logical, idColumn, rows, { fresh = false, shared = false 
   for (let i = table.length - 1; i >= 0; i--) {
     const id = idOf(table[i]);
     if (!next.has(id)) continue;
-    if (!kept.has(id) && isDeepStrictEqual(table[i], next.get(id))) kept.add(id);
+    if (!kept.has(id) && isSeededRow(table[i], next.get(id))) kept.add(id);
     else store.removeRow(logical, table, i);
   }
   for (const [id, row] of next) if (!kept.has(id)) store.insertRow(logical, table, stored(row));
@@ -981,7 +981,7 @@ function distinctIds(rows, shared, idOf) {
 // id each row is then found once, unchanged, and the upsert neither removes nor adds one.
 function holdsInPlace(table, rows, shared, idOf) {
   if (!table.length || table.length !== rows.length) return false;
-  for (let i = 0; i < rows.length; i++) if (!isDeepStrictEqual(table[i], rows[i])) return false;
+  for (let i = 0; i < rows.length; i++) if (!isSeededRow(table[i], rows[i])) return false;
   return distinctIds(rows, shared, idOf);
 }
 
@@ -997,23 +997,23 @@ function removeRows(store, logical, matches) {
   for (let i = rows.length - 1; i >= 0; i--) if (matches(rows[i])) store.removeRow(logical, rows, i);
 }
 
-// A saved state keeps no message row under a replaced id: its steps move to the message that replaces it.
-function replaceMessages(store) {
-  removeRows(store, 'sdkmessage', (row) => REPLACED_MESSAGES.has(String(row.sdkmessageid).toLowerCase()));
-  // Also without such a row: a step can come from a data pack.
-  const replaced = (step) => REPLACED_MESSAGES.has(String(idOfValue(step.sdkmessageid)).toLowerCase());
-  if (!holdsRow(store, 'sdkmessageprocessingstep', replaced)) return;
-  const steps = store.state.tables.sdkmessageprocessingstep;
-  for (const [index, step] of steps.entries()) {
-    const name = REPLACED_MESSAGES.get(String(idOfValue(step.sdkmessageid)).toLowerCase());
-    if (!name) continue;
-    const { sdkmessageid: value } = step;
-    const id = messageId(name);
-    store.mutateRow('sdkmessageprocessingstep', steps, index, {
-      sdkmessageid:
-        value !== null && typeof value === 'object' ? { ...value, id, ...(value.name ? { name } : {}) } : id,
-    });
-  }
+// Refuses a message or step row of a data pack that names an id no message has: the step would never run.
+function assertMessageIds(store) {
+  for (const [logical, label] of [
+    ['sdkmessage', 'SDK message'],
+    ['sdkmessageprocessingstep', 'plug-in step'],
+  ])
+    for (const row of untrackedMember(store.state.tables, logical) ?? []) {
+      const id = String(idOfValue(row.sdkmessageid)).toLowerCase();
+      const name = REPLACED_MESSAGES.get(id);
+      const rowName = row.name ?? row[logical + 'id'];
+      if (name)
+        throw new DataError(
+          `The ${label} '${rowName}' names the message id ${id}, which no message has. Use ${messageId(name)}, the id of the message '${name}'.`,
+          400,
+          'SdkMessageIdReplaced',
+        );
+    }
 }
 
 // The Solution's rows as a start writes them, with the columns that a person changed; a reset (`restore`) keeps none of these.
@@ -1040,7 +1040,7 @@ function seedRegistrations(api, plugins, solutionRows) {
   const org = registrationOrganization(api);
   const stepMessages = (plugins?.steps ?? []).map((step) => step.message).filter(Boolean);
   const names = [...(api.registry?.names?.() ?? []), ...stepMessages].map((name) => requestMessage(name));
-  replaceMessages(store);
+  assertMessageIds(store);
   const availability = plugins ? sourceAvailability(plugins) : (store.state.dataverse?.pluginSourceAvailability ?? {});
   if (plugins) {
     store.state.dataverse ??= {};
@@ -1079,18 +1079,18 @@ export function addStepMessages(api, plugins) {
       const row = messageRows(store, org, [requestMessage(message)], availability).find((item) =>
         same(item.sdkmessageid, id),
       );
-      store.insertRow('sdkmessage', store.state.tables.sdkmessage, row);
+      store.insertRow('sdkmessage', store.state.tables.sdkmessage, withRowVersion(store, row));
     }
     if (entity && !known('sdkmessagefilter', filterId(org, message, entity)))
       store.insertRow(
         'sdkmessagefilter',
         store.state.tables.sdkmessagefilter,
-        filterRow(org, availability, message, entity, true),
+        withRowVersion(store, filterRow(org, availability, message, entity, true)),
       );
   }
 }
 
-// A plug-in type that an earlier release or a data pack wrote has no export key yet (keepTypeExportKey).
+// A plug-in type that a data pack brings has no export key yet (keepTypeExportKey).
 function addTypeExportKeys(store) {
   // Only read while every type has its key: the table is taken from the state for a type that gets one.
   const types = untrackedMember(store.state.tables, 'plugintype') ?? [];
@@ -2116,7 +2116,7 @@ export function solutionPluginExtension(plugins) {
       for (const row of rows[logical] ?? []) {
         const existing = present.get(String(row[idColumn]).toLowerCase());
         if (!existing) counts.added += 1;
-        else if (!isDeepStrictEqual(existing, row)) counts.changed += 1;
+        else if (!isSeededRow(existing, row)) counts.changed += 1;
       }
       seeded[key] = [...next];
       changes[logical] = counts;

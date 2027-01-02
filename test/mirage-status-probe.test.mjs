@@ -46,22 +46,28 @@ async function heldRuntime(t) {
   return { paths, server, answer, refuse, own, held };
 }
 
-// @test-kind compatibility: older hosts return the running instance alongside the status in a summary.
-test('a legacy status fallback binds Lense to the instance that answered the launch probe', async (t) => {
+test('the status answer binds Lense to the instance that gave it', async (t) => {
   const { paths, server, held } = await heldRuntime(t);
   const status = mirageStatus(paths, { probeTimeout: null });
   await once(server, 'asked');
-  const summary = once(server, 'asked');
-  held.pop().writeHead(404).end();
-  await summary;
   const response = held.pop();
-  assert.equal(response.req.url, '/_sim/api/state?summary=1');
+  assert.equal(response.req.url, '/_sim/api/status');
   response
     .writeHead(200, { 'content-type': 'application/json' })
-    .end(JSON.stringify({ status: { site: 'demo' }, instance: { id: 'first' } }));
+    .end(JSON.stringify({ site: 'demo', instance: { id: 'first' } }));
   const [session] = await status;
   const target = mirageTarget({ siteName: 'demo', sourceDir: paths.discoveryRoot, envName: 'test' }, session);
   assert.equal(target.mirageSession.instanceId, 'first');
+});
+
+test('a host without the status route is asked nothing else and is listed as not ready', async (t) => {
+  const { paths, server, held } = await heldRuntime(t);
+  const asked = [];
+  server.on('request', (request) => asked.push(request.url));
+  server.on('asked', () => held.pop().writeHead(404).end());
+  const [session] = await mirageStatus(paths, { probeTimeout: null });
+  assert.deepEqual([session.ready, session.probe, session.runtime], [false, 'refused', null]);
+  assert.deepEqual(asked, ['/_sim/api/status']);
 });
 
 test('a probe limit lists a runtime that has not answered as not ready', async (t) => {

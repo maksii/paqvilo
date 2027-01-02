@@ -211,7 +211,7 @@ test('a reset or an import that cannot be saved keeps every byte of the state it
   assert.equal((await contents(current)).note, b64('another body'));
 });
 
-test('an export without the bytes, as earlier releases made it, imports and says how many are missing', async (t) => {
+test('a state without the bytes, as a copied state file is, imports and says how many are missing', async (t) => {
   const first = await runtime(t);
   await fill(first);
   const keysOnly = JSON.stringify(first.app.store.snapshot());

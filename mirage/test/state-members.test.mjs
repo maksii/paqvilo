@@ -173,3 +173,36 @@ test('changes are made against what the file holds, not against what a transacti
   ]);
   assert.deepEqual(file.changes('unknown', { a: 1 }, { a: 1 }), [{ op: 'section', key: 'unknown', value: { a: 1 } }]);
 });
+
+test('what a transaction left alone is compared with the file once, and a member it changed every time', () => {
+  const live = { large: { list: Array.from({ length: 400 }, (_, n) => ({ name: `Row ${n}` })) }, other: { value: 1 } },
+    file = new FileSections({ part: json(live), tables: {}, mappings: {} });
+  let reads = 0;
+  Object.defineProperty(live.large.list[0], 'name', {
+    enumerable: true,
+    configurable: true,
+    get: () => (reads++, 'Row 0'),
+  });
+  const commit = (began) => {
+    const entries = file.changes('part', began, live);
+    file.apply(entries);
+    return entries;
+  };
+  let began = { ...live, other: json(live.other) };
+  live.other.value = 2;
+  assert.deepEqual(commit(began), [{ op: 'member', key: 'part', path: ['other'], value: { value: 2 } }]);
+  assert.ok(reads > 0, 'the first commit finds out that the file holds the large member');
+  reads = 0;
+  began = { ...live, other: json(live.other) };
+  live.other.value = 3;
+  assert.equal(commit(began).length, 1);
+  assert.equal(reads, 0, 'the large member is the object it was found equal to');
+  // A transaction that took it began on a copy, so the live object is compared again, although it is the same one.
+  began = { ...live, large: json(live.large) };
+  live.large.list[1].name = 'Changed';
+  assert.deepEqual(commit(began), [
+    { op: 'member', key: 'part', path: ['large', 'list', 1], value: { name: 'Changed' } },
+  ]);
+  live.large.list[1].name = 'Row 1';
+  assert.equal(commit({ ...live, large: json({ list: [] }) }).length, 1, 'also back to what it was at first');
+});

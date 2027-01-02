@@ -128,7 +128,7 @@ test('the runtime import leaves single-feature packages unloaded until the featu
   assert.equal(richTextIsEmpty(markup), false);
   assert.equal(
     createFilters().html_safe_escape(markup),
-    '<p>Note <a href="https://example.test/a">link</a> <img alt="i" /><strong class="c" style="color:red">bold</strong></p>',
+    '<p>Note <a href="https://example.test/a">link</a> <img alt="i"><strong class="c" style="color:red">bold</strong></p>',
   );
 
   const { PNG } = require('pngjs');

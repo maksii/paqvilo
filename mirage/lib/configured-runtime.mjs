@@ -4,11 +4,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCatalogue, loadConfig } from '../../lense/config.mjs';
 import { assertSigningKeyFiles } from './auth-token.mjs';
+import { withPortalServices } from './companion-options.mjs';
 import { configuredSettingKeys, runtimeOptions, startupPresetChoice } from './config-keys.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
+import { CORRECTION_SWITCH, withCorrectionSwitch } from './corrections-settings.mjs';
+import { environmentBranch } from './expected-branches.mjs';
 import { loadProjectConfig, projectOrigin, projectSummary } from './project-config.mjs';
 import { resolveSolutionRoots } from './solution-roots.mjs';
 import { selectedPluginSettings } from './source-state.mjs';
+import { mergeProviders } from './startup-profiles.mjs';
 
 const POWER_PAGES = 'power-pages';
 const filePath = (value) => (value instanceof URL ? fileURLToPath(value) : value);
@@ -20,6 +24,16 @@ export function withoutUndefined(options) {
   for (const name of Object.keys(kept)) if (kept[name] === undefined) delete kept[name];
   return kept;
 }
+
+const isPlainMap = (value) =>
+  value !== null && typeof value === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(value));
+/** The same for the nested options that merge with the configuration. */
+const withoutUndefinedBelow = (value) =>
+  isPlainMap(value)
+    ? Object.fromEntries(
+        Object.entries(withoutUndefined(value)).map(([name, item]) => [name, withoutUndefinedBelow(item)]),
+      )
+    : value;
 
 // The selectors that have an effect only beside others.
 const COMPANIONS = {
@@ -115,6 +129,8 @@ export async function resolveRuntimeSelection(selectors, { allowMissingSolutions
   const selected = selectedPortal(project, { cfg, ...selectors });
   // A standalone project keeps its portals for later use; their exports need not exist.
   const sourceDir = kind === POWER_PAGES ? (selected?.sourceDir ?? cfg?.sourceDir) : undefined;
+  // A standalone runtime uses the settings of the project itself, with those that it inherits.
+  const declared = kind === POWER_PAGES ? selected : project;
   const { roots, order } = await selectedSolutions({ cfg, project, selected, sourceDir }, kind);
   return {
     cfg,
@@ -124,7 +140,8 @@ export async function resolveRuntimeSelection(selectors, { allowMissingSolutions
     solutionRoots: roots,
     solutionOrder: order,
     origin: referenceOrigin({ cfg, project, selected, env, projectFile }),
-    profileConfig: resolveDeploymentProfiles(cfg?.mirageConfig.deploymentProfiles ?? selected?.deploymentProfiles),
+    profileConfig: resolveDeploymentProfiles(cfg?.mirageConfig.deploymentProfiles ?? declared?.deploymentProfiles),
+    corrections: cfg?.mirageConfig.corrections ?? declared?.corrections,
   };
 }
 
@@ -140,16 +157,47 @@ function startupProfileOf(profile, { cfg }, kind) {
   throw new Error(`Unknown startup profile ${JSON.stringify(profile)} of site '${cfg.siteName}'. ${known}`);
 }
 
-const merged = (configured, given) =>
-  given && typeof given === 'object' && !Array.isArray(given) ? { ...configured, ...given } : given;
+const isMap = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+const merged = (configured, given) => (isMap(given) ? { ...configured, ...given } : given);
 
-/** Fields a caller sets beside a profile change only those fields, as `--dataverse-port` does beside `--profile`. */
-function overProfile(options, settings) {
-  return Object.fromEntries(
-    ['dataverse', 'environmentVariables']
-      .filter((name) => settings[name] !== undefined)
-      .map((name) => [name, merged(options[name], settings[name])]),
-  );
+/**
+ * Dataverse settings of a caller change only the fields they name, and `tds` its own, so that a pinned port keeps the
+ * applications. Without a profile they also switch the API on, unless they say otherwise.
+ */
+function overDataverse(configured, settings, startupProfile) {
+  if (!isMap(settings) || !isMap(configured)) return settings;
+  const given = withoutUndefinedBelow(settings);
+  return {
+    ...configured,
+    ...(startupProfile ? {} : { enabled: true }),
+    ...given,
+    ...(isMap(given.tds) && { tds: merged(configured.tds, given.tds) }),
+  };
+}
+
+/** `providers` with only `azureEndpoints`, such as a pinned port, change those endpoints. Any other value replaces. */
+function overProviders(configured, settings) {
+  if (!isMap(settings) || !isMap(configured) || !Object.keys(settings).length) return settings;
+  const given = withoutUndefinedBelow(settings);
+  const endpointsOnly = Object.keys(given).every((name) => name === 'azureEndpoints');
+  return endpointsOnly ? mergeProviders(configured, given) : settings;
+}
+
+/** The nested options of a caller that change fields of the configuration instead of replacing the setting. */
+function overConfigured(configured, settings, startupProfile) {
+  const { corrections, dataverse, providers, environmentVariables } = settings;
+  return {
+    // One of the words of the switch chooses among the configured corrections; files replace them.
+    ...(CORRECTION_SWITCH.includes(corrections) && {
+      corrections: withCorrectionSwitch(configured.corrections, corrections),
+    }),
+    ...(dataverse !== undefined && { dataverse: overDataverse(configured.dataverse, dataverse, startupProfile) }),
+    ...(providers !== undefined && { providers: overProviders(configured.providers, providers) }),
+    ...(startupProfile &&
+      environmentVariables !== undefined && {
+        environmentVariables: merged(configured.environmentVariables, withoutUndefinedBelow(environmentVariables)),
+      }),
+  };
 }
 
 // Azure settings on a profile can be partial. Keep true/false switches and omitted fields as written.
@@ -192,6 +240,7 @@ function sourceOptions(selection, startupProfile, kind) {
       solutionOrder,
     };
   return {
+    ...environmentBranch(cfg),
     sourceDir: selection.sourceDir,
     origin: selection.origin,
     solutionRoots: selection.solutionRoots,
@@ -251,7 +300,7 @@ export function configuredRuntimeOptions(selection, options = {}, { configuredPr
     args: { runtime: kind, ...(startupProfile && { profile }) },
   });
   freeConfiguredPorts(configured, settings);
-  return {
+  const resolved = {
     ...configured,
     configuredSettings: configuredSettingKeys({ project, portal, catalogue }),
     ...projectRootOption(selection, kind),
@@ -265,9 +314,10 @@ export function configuredRuntimeOptions(selection, options = {}, { configuredPr
       ? { startupProfile: { ...configured.startupProfile, providers: undefined } }
       : {}),
     ...settings,
-    ...(startupProfile ? overProfile(configured, settings) : {}),
+    ...overConfigured(configured, settings, startupProfile),
     ...selectedPluginSettings(catalogue),
   };
+  return kind === POWER_PAGES ? withPortalServices(resolved, resolved.projectRoot) : resolved;
 }
 
 /**

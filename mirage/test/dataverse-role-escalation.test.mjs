@@ -514,7 +514,7 @@ describe('a shared link', () => {
   });
 });
 
-test('a link row of an earlier version gives no access until GenerateSharedLink renews it', async (t) => {
+test('a link row that the organization did not issue gives no access, also after GenerateSharedLink', async (t) => {
   const state = emptyState();
   const [teamid, noteid] = ['55555555-5555-4555-8555-555555555551', '55555555-5555-4555-8555-555555555552'];
   state.tables.x_note = [{ x_noteid: noteid, x_name: 'Invented note' }];
@@ -533,11 +533,12 @@ test('a link row of an earlier version gives no access until GenerateSharedLink 
   t.after(() => org.close());
   const redeem = (RecordUrlWithSharedLink) =>
     org.call('basic', 'POST', 'GrantAccessUsingSharedLink', { RecordUrlWithSharedLink });
-  assert.equal((await redeem(`https://org.example.test/main.aspx?sharedlink=${teamid}`)).status, 400);
+  const foreign = `https://org.example.test/main.aspx?sharedlink=${teamid}`;
+  assert.equal((await redeem(foreign)).status, 400);
   const { Response } = await org.must('admin', 'POST', 'GenerateSharedLink', {
     Target: { '@odata.type': `${ACTION}x_note`, x_noteid: noteid },
     SharedRights: 'ReadAccess',
   });
-  assert.equal(org.table('team').filter((row) => row.sharelinkqualifier != null).length, 1, 'the same link row');
+  assert.equal((await redeem(foreign)).status, 400);
   succeeded(await redeem(Response));
 });

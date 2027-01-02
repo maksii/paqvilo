@@ -3,6 +3,7 @@
 import { PLATFORM_OPERATIONS, platformOperationCsdl, platformCsdl } from './dataverse-operation-contracts.mjs';
 import { entryMessageActive, entryParameters, runEntryMessage } from './plugin-platform-messages.mjs';
 import { requestMessage } from './dataverse-sdk-message-catalogue.mjs';
+import { DataError } from './data-error.mjs';
 
 const NAME = /^[A-Za-z_]\w*$/;
 const KINDS = new Set(['function', 'action']);
@@ -41,6 +42,23 @@ function declarationOf(op) {
   return [complex, `${head}\n${body}\n</${tag}>`].filter(Boolean).join('\n');
 }
 
+/** Runs a message again after a wait for a row (store.startAgainAfterWait), then with its target as it is now. */
+function startedAgain(store, op, context, run) {
+  if (!store.startAgainAfterWait) return run(context);
+  const { target } = context;
+  return store.startAgainAfterWait(
+    (attempt) => {
+      if (!attempt || !target?.row) return run(context);
+      const { mapping, id } = target;
+      const row = store.get(mapping.logicalName, id, context.identity, { skipPluginRead: true });
+      if (!row && !op.acceptsTargetReference)
+        throw new DataError(`${mapping.logicalName} With Id = ${id} Does Not Exist`, 404, 'NotFound', { id });
+      return run({ ...context, target: { ...target, row } });
+    },
+    { strict: true },
+  );
+}
+
 // A registered operation's message runs its plug-in pipeline around the operation (Web API actions and functions, and the
 // SOAP requests relayed to them): Target is the bound row, the other inputs the request's values, the outputs the
 // response's properties. An operation that runs its own pipeline (ownPipeline: Merge) and custom APIs (their own steps)
@@ -74,7 +92,7 @@ async function runOperationMessage(store, op, context) {
     inputs,
     context,
     main: async () => {
-      response = await op.handle(context);
+      response = await startedAgain(store, op, context, (current) => op.handle(current));
       const body = response?.body;
       if (!body || typeof body !== 'object' || Buffer.isBuffer(body)) return {};
       // An operation with structured outputs gives its steps the SDK's typed values (op.pluginOutputs); the HTTP body
@@ -120,10 +138,12 @@ export function createOperationRegistry({ store } = {}) {
       entity,
       handle: store
         ? (context) =>
-            !op.ownPipeline &&
-            entryMessageActive(store, requestMessage(op.name), context.target?.mapping?.logicalName, context)
-              ? runOperationMessage(store, op, context)
-              : op.handle(context)
+            startedAgain(store, op, context, (current) =>
+              !op.ownPipeline &&
+              entryMessageActive(store, requestMessage(op.name), current.target?.mapping?.logicalName, current)
+                ? runOperationMessage(store, op, current)
+                : op.handle(current),
+            )
         : op.handle,
       // The operation's own handler (or its synchronous sdk variant), without the entry pipeline: a plug-in's SDK Execute
       // runs that pipeline itself (plugin-platform-messages.mjs executeOperationSdkMessage).

@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, existsSync } from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
@@ -26,7 +26,7 @@ import {
   parseMirageOptions,
 } from './cli-options.mjs';
 export { MIRAGE_COMMAND_OPTIONS };
-import { nodeHeapOption, setupLaunchFlags } from './lib/launch-settings.mjs';
+import { atSourceRoot, nodeHeapOption, setupLaunchFlags } from './lib/launch-settings.mjs';
 import {
   failureCode,
   helpText,
@@ -35,10 +35,15 @@ import {
   reportResult,
   stateReport,
 } from '../lense/cli-contract.mjs';
-import { findingSummary, plural, sortFindings, summaryLines } from '../lense/findings.mjs';
+import { atLeast, findingSummary, openFindings, plural, sortFindings, summaryLines } from '../lense/findings.mjs';
+import { mainCheckoutFinding } from '../lense/source-worktree.mjs';
+import { samePath } from '../lense/local-file.mjs';
+import { acceptedText } from './lib/accepted-findings.mjs';
 import { printableText } from '../lense/printable.mjs';
 import { failedMirageCommand } from './cli-output.mjs';
-import { unknownPortal, unknownSite } from './lib/close-matches.mjs';
+import { unknownPortal, unknownProfile, unknownSite } from './lib/close-matches.mjs';
+import { configuredFacts, declaredFacts, describesPortalSource, refuseCommandFacts } from './lib/platform-facts.mjs';
+import { observedProfilesText, platformFactsText } from './admin/observed-text.mjs';
 
 // A command this entry does not run: a toolkit Mirage command (init, dev, trace, ...) runs through paqvilo mirage.
 const unknownCommandError = (command) =>
@@ -55,8 +60,10 @@ const unknownCommandError = (command) =>
 // answer without it (test/mirage-command-loading.test.mjs).
 let holdShutdownSignals, registerRuntimeShutdown, shutdownRequest, lockHost;
 let assertPortalSource, SolutionFileCache, shareSolutionParses, assertSigningKeyFiles;
-let catalogueStateFile, sourceBinding, selectedPluginSettings, additionalPortalOptions, portalEntryOptions;
-let readJsonOption, RUNNING, OWN_STATE_FOLDER;
+let catalogueStateFile, sourceBinding, selectedPluginSettings;
+let additionalPortalOptions, portalEntryOptions, sharedPortalOptions;
+let environmentBranch, sourceBranchFindings, acceptInspection, acceptPreflight, reportAcceptance;
+let readJsonOption, RUNNING, OWN_STATE_FOLDER, assertOwnState;
 // These modules are part of this command line, as when it imported them with itself: one that does not load is a
 // broken installation and ends the process with the loader's error, not a command refused for what it was given.
 const brokenInstallation = new WeakSet();
@@ -71,12 +78,17 @@ const importCommandRuntime = async () => {
   ({ lockHost } = await import('../lense/process-identity.mjs'));
   ({ assertPortalSource } = await import('./lib/source-dialect.mjs'));
   ({ SolutionFileCache, shareSolutionParses } = await import('./lib/solution-cache.mjs'));
+  ({ environmentBranch } = await import('./lib/expected-branches.mjs'));
+  ({ sourceBranchFindings } = await import('./lib/source-branches.mjs'));
+  ({ acceptInspection, acceptPreflight, reportAcceptance } = await import('./lib/accepted-report.mjs'));
   ({ assertSigningKeyFiles } = await import('./lib/auth-token.mjs'));
   ({ catalogueStateFile, sourceBinding, selectedPluginSettings } = await import('./lib/source-state.mjs'));
-  ({ additionalPortalOptions, portalEntryOptions } = await import('./lib/shared-organization.mjs'));
+  ({ additionalPortalOptions, portalEntryOptions, sharedPortalOptions } =
+    await import('./lib/shared-organization.mjs'));
   ({ readJsonOption } = await import('./lib/path-options.mjs'));
   ({ RUNNING } = await import('./lib/running-summary.mjs'));
   ({ OWN_STATE_FOLDER } = await import('./lib/state-file-claim.mjs'));
+  ({ assertOwnState } = await import('./lib/site-input-files.mjs'));
 };
 
 // Loaded on first use: the server's module graph takes seconds to load, and data, verify and help never start it.
@@ -97,17 +109,28 @@ const adminEntryOf = (simulator) => new URL('/_sim/', simulator.adminUrl).href;
 // while project-config also loads the Solution importer and registers providers for pack discovery.
 let resolveSolutionRoots;
 let loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary;
-let resolveDeploymentProfiles, deploymentProfilesSummary;
+let resolveDeploymentProfiles, deploymentProfilesSummary, requestedProfile;
+let observedConfig, observedForProfile, observedProfilesReport;
 let runtimeOptions, configuredSettingKeys, startupPresetChoice, replacedPresetMode, commandLinePreset;
-let settingsWithoutEffect;
+let launchChoices, settingsWithoutEffect, platformFactsReport, undeclaredFactFindings;
 const loadCommandSettings = async () => {
   ({ resolveSolutionRoots } = await import('./lib/solution-roots.mjs'));
   ({ loadProjectConfig, projectOrigin, projectPort, projectStateFile, projectSummary } =
     await import('./lib/project-settings.mjs'));
-  ({ resolveDeploymentProfiles, deploymentProfilesSummary } = await import('./lib/deployment-profiles.mjs'));
-  ({ runtimeOptions, configuredSettingKeys, startupPresetChoice, replacedPresetMode, commandLinePreset } =
-    await import('./lib/config-keys.mjs'));
+  ({ observedConfig, observedForProfile } = await import('./lib/project-settings.mjs'));
+  ({ observedProfilesReport } = await import('./lib/observed-profiles.mjs'));
+  ({ resolveDeploymentProfiles, deploymentProfilesSummary, requestedProfile } =
+    await import('./lib/deployment-profiles.mjs'));
+  ({
+    launchChoices,
+    runtimeOptions,
+    configuredSettingKeys,
+    startupPresetChoice,
+    replacedPresetMode,
+    commandLinePreset,
+  } = await import('./lib/config-keys.mjs'));
   ({ settingsWithoutEffect } = await import('./lib/settings-without-effect.mjs'));
+  ({ platformFactsReport, undeclaredFactFindings } = await import('./lib/portal-facts.mjs'));
 };
 const valueOptions = new Set([
   'source',
@@ -138,6 +161,7 @@ const valueOptions = new Set([
   'project',
   'portal',
   'deployment-profile',
+  'corrections',
   'pack',
   'pack-module',
   'profile',
@@ -147,6 +171,8 @@ const valueOptions = new Set([
   'count',
   'scenario',
   'data-model',
+  'authorization-model',
+  'bootstrap-version',
   'node-heap',
 ]);
 
@@ -167,6 +193,14 @@ const OPTION_HELP = Object.freeze({
     'Dependency order, then the listed order (derived, default), or only the listed order (explicit).',
   ],
   'data-model': ['standard|enhanced', 'Data model of a YAML source (a .powerpages-site export defaults to enhanced).'],
+  'authorization-model': [
+    'standard|enhanced',
+    'Authorization model of a source that does not record it (default: standard).',
+  ],
+  'bootstrap-version': [
+    '3|5',
+    'Bootstrap version of a source without the site setting Site/BootstrapV5Enabled (default: 3).',
+  ],
   runtime: ['power-pages|model-driven|dataverse-api', 'Runtime kind.'],
   simulation: ['dry-run|simulation|deep', 'Simulation level.'],
   port: ['PORT', "Listening port (default: the project file's port, else the site's mirage.port, else 8787)."],
@@ -194,7 +228,14 @@ const OPTION_HELP = Object.freeze({
     'Replace the rules of the applied data preset by those of the loaded pack, local edits included.',
   ],
   'apply-configuration': ['', "Apply the selected data preset's configuration."],
-  'deployment-profile': ['NAME', 'Legacy exported Pages deployment profile.'],
+  'deployment-profile': [
+    'ID',
+    "Deployment profile of this run (inspect and preflight: one of the site's deploymentProfiles). Without configured ones: the name of a Pages deployment profile in the export.",
+  ],
+  corrections: [
+    'all|faithful|none',
+    'Local corrections to apply: every one (default), all but those that repair a defect of the hosted site, or none.',
+  ],
   'pack-module': ['PATH', 'Trusted data pack module (repeatable).'],
   path: ['/PAGE/', 'Portal-relative page path (default /).'],
   output: ['FILE', 'Rendered page file.'],
@@ -212,7 +253,18 @@ const OPTION_HELP = Object.freeze({
   ],
   'start-token': ['TOKEN', 'Set by the toolkit command that starts and records this runtime.'],
   scenario: ['FILE', 'Scenario JSON { id, requires: [...] } that scopes blocking.'],
-  strict: ['', 'Block on every unsatisfied requirement.'],
+  strict: [
+    '',
+    'Block on every unsatisfied requirement in scope. Findings (diagnostics) never block; --fail-on makes them fail the command.',
+  ],
+  'fail-on': [
+    'none|error|warning|hint',
+    'inspect and preflight: exit 1 when a finding of this severity or a more severe one is reported (default: none).',
+  ],
+  'fail-on-rule': [
+    'CODE[,CODE]',
+    'preflight: also exit 1 on any finding with one of these codes, whatever --fail-on is. Analysis rules belong to analyze and doctor.',
+  ],
   summary: ['', 'preflight: print only the counts, the blocking requirements and the errors.'],
   pack: ['PACK_ID', 'Data pack whose rows generate merges into the state (generate only).'],
   'dataverse-enabled': ['', 'Enable the local Dataverse API.'],
@@ -248,7 +300,7 @@ const COMMAND_HELP = Object.freeze({
       'paqvilo mirage inspect --project mirage.project.yml --json',
       'paqvilo mirage inspect --source PATH --json',
     ],
-    exit: 'failure 1.',
+    exit: 'failure 1, also a source that cannot be read, or a finding of the --fail-on severity.',
   },
   render: {
     purpose: 'Render one portal page to a file.',
@@ -274,12 +326,14 @@ const COMMAND_HELP = Object.freeze({
   preflight: {
     purpose: 'Report the runtime requirements a configuration satisfies and which of them block.',
     usage: [
-      'paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...]) [--runtime KIND] [--preset ID] [--profile ID] [--state FILE] [--scenario FILE] [--strict] [--summary] [--json]',
+      'paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...]) [--runtime KIND] [--preset ID] [--profile ID] [--deployment-profile ID] [--state FILE] [--scenario FILE] [--strict] [--fail-on SEVERITY] [--fail-on-rule CODE[,CODE]] [--summary] [--json]',
     ],
-    exit: '0 nothing blocking in scope; 1 blocking requirement(s); 2 invocation or configuration error.',
+    exit: '0 nothing blocking in scope; 1 blocking requirement(s), or a finding of the --fail-on severity or with a --fail-on-rule code; 2 invocation or configuration error.',
   },
 });
 function profileHelp(command, action) {
+  if (command === 'preflight')
+    return 'Catalogue startup profile (mirage.profiles). --deployment-profile selects a deployment profile.';
   if (command !== 'data') return 'Catalogue startup profile.';
   if (action === 'generate') return 'Generation profile (default deep).';
   if (action === 'scaffold') return 'Scaffold profile (smoke or dev, default smoke).';
@@ -354,6 +408,28 @@ const sourceOptionsFor = (args, cwd) => ({
   'source-profile': args['source-profile'],
 });
 
+/**
+ * The refusal of a state of an earlier release, with the command that clears it: it selects what this start selected. A
+ * start by `mirage dev` runs in the folder of the catalogue, and the command is for the folder where `dev` was given.
+ */
+async function withResetCommand(error, args, siteSettings, cwd) {
+  if (error?.code !== 'StateVersion' || !error.earlier || !error.file) return error;
+  const { stateVersionError } = await import('./lib/state-import.mjs');
+  const { START_FOLDER_ENV } = await import('../lense/start-channel.mjs');
+  const folder = (process.env.MIRAGE_SETUP_RUNTIME && process.env[START_FOLDER_ENV]) || cwd;
+  return stateVersionError(error.version, error.file, 'own', { ...resetSelection(args, siteSettings), cwd: folder });
+}
+
+function resetSelection(args, siteSettings) {
+  // A site that links the project selects it too, with the settings of both.
+  const linked = args.site && samePath(siteSettings?.mirageConfig?.project, args.project);
+  if (args.project && !linked) return { extra: ['--project', args.project] };
+  // Such a start reads no catalogue.
+  if (args.source && !args.site) return {};
+  const named = ['site', 'env', 'repo', 'source-profile'].filter((name) => args[name] !== undefined);
+  return { config: args.config, extra: named.flatMap((name) => [`--${name}`, args[name]]) };
+}
+
 function groupReport(simulator, cfg, members, state) {
   if (!members.length) return {};
   const describe = (sim, id, sourceDir) => ({
@@ -403,10 +479,19 @@ function setupSourceSelection(cfg, args) {
     sourceProfile: cfg.sourceSelection?.name,
     explicitSourceProfile: args['source-profile'],
     implicitSite: cfg.implicitSite,
+    implicitEnv: cfg.environmentChoice?.implicit,
     customOrigin: Boolean(cfg.customOrigin),
     explicitSource: args.source,
     explicitRepo: args.repo,
   };
+}
+
+/** What the restart comparison of Setup reads of the command line: the environment, and an origin given beside it. */
+function startedSelection(args) {
+  const { customOrigin } = process.env.MIRAGE_SETUP_RUNTIME
+    ? launchSources(args)
+    : { customOrigin: Boolean(args.origin) };
+  return { ...(args.env ? { env: args.env } : {}), ...(customOrigin ? { customOrigin } : {}) };
 }
 
 function setupCommand(args) {
@@ -424,6 +509,7 @@ function setupOptions(args, project, cfg) {
       site: args.site ?? cfg?.siteName,
       ...setupSourceSelection(cfg, args),
       ...setupCommand(args),
+      startedSelection: startedSelection(args),
     };
   if (project) return { project: project.configFile, ...setupCommand(args) };
 }
@@ -443,13 +529,64 @@ function startedSources(cfg, roots, simulator) {
   };
 }
 
+/** The start options that preflight and inspect take from their command line: which local corrections apply. */
+const correctionArgs = ({ corrections }) => (corrections === undefined ? {} : { corrections });
+
+/** The start options of preflight for its --deployment-profile, over the resolved `options` of the configuration. */
+function selectedProfileOptions(options, args) {
+  const { pin, deploymentProfile } = requestedProfile(options.deploymentProfiles, args['deployment-profile']);
+  if (pin) return { selectedProfile: pin.profile };
+  if (deploymentProfile === undefined) return {};
+  if (!options.sourceDir)
+    throw new Error('--deployment-profile needs configured deploymentProfiles: a standalone runtime has no export.');
+  return { deploymentProfile };
+}
+
+/** A portal of a project or catalogue site as inspect reads it: with the profile of --deployment-profile, if given. */
+function withRequestedProfile(source, args) {
+  const { pin, ...exported } = requestedProfile(source.deploymentProfiles, args['deployment-profile']);
+  return { ...source, ...exported, ...(pin ? { profilePin: pin } : {}) };
+}
+
+const PROFILE_HINT =
+  ' --profile selects a startup profile (mirage.profiles); --deployment-profile selects a deployment profile (mirage.deploymentProfiles).';
+
+/** What inspect reports of the corrections of loaded sources, and the finding for each that no longer fits them. */
+async function inspectedCorrections(activeProfiles, portal, dataverse) {
+  const { evaluateConfiguredRoles } = await import('./lib/corrections-roles.mjs');
+  evaluateConfiguredRoles(activeProfiles, dataverse);
+  const { correctionFindings, correctionsReport } = await import('./lib/corrections-report.mjs');
+  const corrections = correctionsReport(activeProfiles, portal);
+  return { report: corrections.configured ? { corrections } : {}, findings: correctionFindings(corrections) };
+}
+
+/** The declared variables and connections of loaded sources that a configured profile leaves without a value. */
+async function inspectedBindings(loaded, { environmentVariables, pluginAssemblySources }) {
+  const { undefinedBindings } = await import('./lib/undefined-bindings.mjs');
+  return undefinedBindings({
+    source: loaded,
+    active: loaded.activeProfiles,
+    solutionData: loaded.solutionData,
+    steps: loaded.metadata?.plugins?.steps,
+    assemblies: loaded.metadata?.plugins?.assemblies,
+    sources: pluginAssemblySources,
+    layers: loaded.layers,
+    portal: loaded.portal,
+    environmentVariables,
+  });
+}
+
 /** The files an inspected project was read from. */
 const projectFiles = ({ configFile, localFile }) => ({ configFile, ...(localFile ? { localFile } : {}) });
 
 /** The selected Solution roots a started runtime found empty and its configuration warnings, for its start report. */
 function sourceWarnings(simulator) {
-  const { emptySolutionRoots, warnings } = simulator[RUNNING]?.() ?? {};
-  return { ...(emptySolutionRoots ? { emptySolutionRoots } : {}), ...(warnings ? { warnings } : {}) };
+  const { emptySolutionRoots, corrections, warnings } = simulator[RUNNING]?.() ?? {};
+  return {
+    ...(emptySolutionRoots ? { emptySolutionRoots } : {}),
+    ...(corrections ? { corrections } : {}),
+    ...(warnings ? { warnings } : {}),
+  };
 }
 
 async function inspectedSources(cfg, roots, order) {
@@ -483,11 +620,17 @@ async function assertSiteSigningKeys(cfg, siteMirage, members, { sourceDir, solu
     await assertSigningKeyFiles(implicitGrant, sources, `sites.${site}.mirage.implicitGrant`);
 }
 
+function assertStartupProfile({ profile }, mirage) {
+  if (profile !== undefined && !Object.hasOwn(mirage?.profiles ?? {}, profile))
+    throw unknownProfile(profile, mirage?.profiles, PROFILE_HINT);
+}
+
 /**
  * The runtime options, solution roots, startup-preset catalogue and selected catalogue site (one that the command line
  * leaves out included) that preflight checks, resolved as serve resolves them.
  */
-async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
+async function preflightScope(args, { cwd, project, profileMirage, siteSettings, runtime }) {
+  const profileArgs = { ...(args.profile ? { profile: args.profile } : {}), ...correctionArgs(args) };
   let options;
   let presetCatalogue = profileMirage;
   let site;
@@ -495,19 +638,22 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
     if (args.source || args.portal)
       throw new Error('Standalone runtimes select a project or solution roots without a portal or source.');
     options = {
-      ...runtimeOptions({ project, catalogue: profileMirage }),
+      ...runtimeOptions({ project, catalogue: profileMirage, args: profileArgs }),
       ...selectedPluginSettings(profileMirage),
+      ...environmentBranch(siteSettings),
       solutionRoots: project?.solutionRoots ?? args['solution-root'] ?? profileMirage?.solutionRoots ?? [],
       solutionOrder: project?.solutionOrder ?? args['solution-order'] ?? profileMirage?.solutionOrder,
     };
   } else if (project) {
     const portal = project.portals.find((p) => p.id === (args.portal ?? project.defaultPortal));
+    if (profileMirage) assertStartupProfile(args, profileMirage);
     options = {
-      ...runtimeOptions({ project, portal }),
+      ...runtimeOptions({ project, portal, catalogue: profileMirage, args: profileArgs }),
+      ...environmentBranch(siteSettings),
       sourceDir: portal.sourceDir,
       solutionRoots: portal.solutionRoots,
       solutionOrder: project.solutionOrder,
-      dataModel: portal.dataModel ?? undefined,
+      ...declaredFacts(portal),
       deploymentProfile: portal.deploymentProfile ?? undefined,
     };
   } else {
@@ -522,20 +668,33 @@ async function preflightScope(args, { cwd, project, profileMirage, runtime }) {
       explicitOrder: args['solution-order'],
       catalogue: siteMirage,
     });
+    assertStartupProfile(args, siteMirage);
     options = {
-      ...runtimeOptions({ catalogue: siteMirage, args: args.profile ? { profile: args.profile } : {} }),
+      ...runtimeOptions({ catalogue: siteMirage, args: profileArgs }),
       ...selectedPluginSettings(siteMirage),
+      ...environmentBranch(cfg),
       sourceDir,
       solutionRoots: roots.roots,
       solutionOrder: roots.order,
-      dataModel: args['data-model'] ?? siteMirage?.dataModel ?? undefined,
+      ...configuredFacts({ args, catalogue: siteMirage }),
     };
     presetCatalogue = siteMirage;
     const members = await additionalPortalOptions(cfg, args, cwd);
     await assertSiteSigningKeys(cfg, siteMirage, members, options);
   }
-  return { options, presetCatalogue, site };
+  return { options: { ...options, ...selectedProfileOptions(options, args) }, presetCatalogue, site };
 }
+
+/** What the accepted findings of a report are about, for one portal of a project, a catalogue site or a runtime. */
+const acceptanceScope = ({ project, portal, cfg, catalogue = cfg?.mirageConfig }, profile, profileConfig) => ({
+  catalogue,
+  portal,
+  project,
+  site: cfg?.siteName ?? project?.inheritedSite?.name ?? portal?.id,
+  environment: cfg?.envName ?? project?.inheritedSite?.environment,
+  profile: profile ?? null,
+  profileConfig,
+});
 
 /** The scenario of preflight, named as the invocation spelled it in the report; null without --scenario. */
 async function readScenario(args, givenScenario) {
@@ -554,6 +713,7 @@ async function readScenario(args, givenScenario) {
 // Shown at every severity: findings about the saved state against the loaded packs (lib/pack-state.mjs), and settings
 // that change nothing (lib/observed-settings.mjs, lib/config-evidence.mjs, lib/settings-without-effect.mjs).
 const LISTED_CODES = new Set([
+  'MAIN_CHECKOUT_SOURCE',
   'DATASET_DRIFT',
   'DATASET_VERSION_UNAVAILABLE',
   'PACK_RULES_DRIFT',
@@ -561,7 +721,8 @@ const LISTED_CODES = new Set([
   'PACK_RULES_UNAVAILABLE',
   'PRESET_DRIFT',
   'PRESET_VERSION_UNAVAILABLE',
-  'OBSERVED_VALUE_FORMER_DEFAULT',
+  'DATA_MODEL_NOT_DECLARED',
+  'PERMISSION_ROLES_FROM_PARENT_LINK',
   'OBSERVED_VALUE_REDUNDANT',
   'CONFIG_EVIDENCE_UNUSED',
   'PRESET_MODE_REPLACED_BY_PROFILE',
@@ -585,7 +746,8 @@ function preflightFindings({ requirements, diagnostics }) {
         severity: row.blocking ? 'error' : 'warning',
         code: `${row.kind}-${row.status}`,
         message: `${row.status} ${row.id}${note(row.message)}`,
-        shown: `${row.blocking ? 'BLOCKING ' : ''}${row.status} ${row.id}${note(row.message)}`,
+        shown: `${row.blocking ? 'BLOCKING ' : ''}${row.status} ${row.id}${note(row.message)}${acceptedNote(row)}`,
+        ...(row.accepted ? { accepted: row.accepted } : {}),
       })),
     ...diagnostics
       .filter(
@@ -596,13 +758,74 @@ function preflightFindings({ requirements, diagnostics }) {
         severity: item.severity,
         code: item.code,
         message: item.message,
-        shown: `${item.severity} ${item.code}${note(item.message)}`,
+        shown: `${item.severity} ${item.code}${note(item.message)}${acceptedNote(item)}`,
+        ...(item.accepted ? { accepted: item.accepted } : {}),
       })),
   ]);
 }
 
 // What --summary leaves out of the document: counts take their place.
 const PREFLIGHT_LISTS = new Set(['requirements', 'modules', 'diagnostics', 'sources']);
+
+const preflightFacts = ({ sources, corrections, failOn, failOnRules }) => [
+  ...(sources.portal ? [`Platform facts: ${platformFactsText(sources.portal.platformFacts)}`] : []),
+  ...(sources.deploymentProfile ? [`Deployment profile: ${sources.deploymentProfile}`] : []),
+  ...(sources.observedProfiles
+    ? [`Observed settings per deployment profile: ${observedProfilesText(sources.observedProfiles)}`]
+    : []),
+  ...(corrections ? [corrections.line] : []),
+  ...(failOn ? [`Findings of severity ${failOn.severity} or higher (--fail-on): ${failOn.findings}.`] : []),
+  ...(failOnRules ? [`Findings with a code of --fail-on-rule: ${countsText(failOnRules)}.`] : []),
+];
+const countsText = (counts) =>
+  Object.entries(counts)
+    .map(([code, number]) => `${code} ${number}`)
+    .join(', ');
+
+/** What --fail-on found: `{ severity, findings }`, the number that fail the command; null without the option. */
+function failOnResult(severity, findings) {
+  if (severity === undefined) return null;
+  return { severity, findings: severity === 'none' ? 0 : atLeast(openFindings(findings), severity).length };
+}
+
+/** The codes of --fail-on-rule. An analysis rule is refused: preflight does not run the analysis and would always pass. */
+async function findingCodes(values) {
+  const [{ parseFailOnRuleOptions }, { analysisRules }] = await Promise.all([
+    import('../lense/analysis/limits.mjs'),
+    import('../lense/analysis/index.mjs'),
+  ]);
+  const codes = parseFailOnRuleOptions(values);
+  const rule = codes.find((code) => analysisRules.some(({ id }) => id === code));
+  if (rule) throw new Error(`--fail-on-rule ${rule} is an analysis rule. Use it with paqvilo analyze or lense doctor.`);
+  return codes;
+}
+
+/** The open findings of each code of --fail-on-rule, as `{ code: number }`; null without the option. */
+function failOnRuleResult(codes, findings) {
+  if (!codes?.length) return null;
+  const open = openFindings(findings);
+  return Object.fromEntries(codes.map((code) => [code, open.filter((finding) => finding.code === code).length]));
+}
+
+/** Whether a stale, expired or refused entry of the accepted findings fails the command: with --strict, --fail-on or --fail-on-rule. */
+const gatesAcceptance = (args) =>
+  args.strict === true || !['none', undefined].includes(args['fail-on']) || Boolean(args['fail-on-rule']?.length);
+const acceptedNote = ({ accepted }) => (accepted ? acceptedText(accepted) : '');
+
+/** Every finding of an inspect report: of its portals, of their Solutions and of the configuration. */
+const reportedFindings = ({ diagnostics = [], solutionDiagnostics = [], portals = [] }) => [
+  ...diagnostics,
+  ...solutionDiagnostics,
+  ...portals.flatMap((portal) => portal.diagnostics ?? []),
+];
+
+/** The observed settings per deployment profile of an inspect report; no entry for a source without any. */
+function inspectedObserved(observed, deploymentProfiles, { profile = null } = {}) {
+  const settings = observedConfig(observed, 'observed', { deploymentProfiles });
+  const inForce = observedForProfile(settings, deploymentProfiles, profile);
+  const report = observedProfilesReport(settings, inForce, profile);
+  return report ? { observedProfiles: report } : {};
+}
 
 const preflightHeading = ({ runtime, summary }) =>
   `Preflight (${runtime.kind}): ${plural(summary.total, 'requirement')}, ${summary.satisfied} satisfied, ${summary.blocking} blocking.`;
@@ -622,9 +845,21 @@ function printPreflight(report, { json, summary, ok }, out) {
       findingSummary: findingSummary(findings),
     };
     if (json) print(short);
-    else out(printableText([preflightHeading(report), ...summaryLines(short.findingSummary)].join('\n')));
+    else
+      out(
+        printableText(
+          [preflightHeading(report), ...summaryLines(short.findingSummary), ...preflightFacts(report)].join('\n'),
+        ),
+      );
   } else if (json) print({ ...report, diagnostics: sortFindings(report.diagnostics) });
-  else out(printableText([preflightHeading(report), ...findings.map((finding) => `  ${finding.shown}`)].join('\n')));
+  else
+    out(
+      printableText(
+        [preflightHeading(report), ...findings.map((finding) => `  ${finding.shown}`), ...preflightFacts(report)].join(
+          '\n',
+        ),
+      ),
+    );
 }
 
 /** The state file a start with these arguments uses, as serve finds it. */
@@ -641,6 +876,21 @@ function preflightStateFile(args, { stateDir, project, siteSettings, runtime, ro
   if (siteSettings?.sourceSelection || siteSettings?.site?.organization)
     return catalogueStateFile(simulator, siteSettings, roots);
   return path.join(simulator, args.site ?? siteSettings?.siteName ?? 'default', 'state.json');
+}
+
+/**
+ * Gives a preflight of a catalogue site the project file that a start of the site runs, and answers the portal source of
+ * the site: the project is entered there. A site that cannot be resolved is refused further on.
+ */
+async function takeLinkedProject(args, cwd) {
+  if (args.project || describesPortalSource(args) || !['default', undefined].includes(args['source-profile']))
+    return undefined;
+  const cfg = await selectedSite(args, cwd).catch(() => null);
+  if (!cfg?.mirageConfig?.project) return undefined;
+  args.project = cfg.mirageConfig.project;
+  args.site ??= cfg.siteName;
+  if (Object.hasOwn(cfg.site?.environments ?? {}, cfg.envName)) args.env ??= cfg.envName;
+  return cfg.sourceDir;
 }
 
 /** The catalogue site serve selects for these arguments: --site, or the default site without --source. null when none. */
@@ -696,6 +946,7 @@ async function configurationCheckFor(command, args, cwd, site) {
  * change nothing, and for a start (`mirage`: the resolved settings of the site) one that the selected profile replaces.
  */
 const configurationFindings = async ({ catalogue, project, mirage, cwd }, args) => [
+  ...(catalogue?.mainCheckoutSources ?? []).map(mainCheckoutFinding),
   ...(await settingsWithoutEffect({ catalogue, project, cwd })),
   ...replacedPresetMode(args, { project, catalogue: mirage }),
 ];
@@ -710,13 +961,40 @@ const inspectedConfiguration = async ({ catalogue, project, mirage, cwd }) => [
   ...(await configurationFindings({ catalogue, project, cwd })),
 ];
 
+/** What a start would do with each configured preStart command; no entry without any. Nothing runs here. */
+async function inspectedPreStart(args, settings, cwd) {
+  const { preStart } = launchChoices(args, settings);
+  if (!preStart.length) return {};
+  const { preStartReport } = await import('../lense/pre-start-steps.mjs');
+  // A `{ sourceRoot }` input starts at the checkout that a start would select.
+  const { catalogueOptions, loadCatalogue } = await import('../lense/config.mjs');
+  const followsCheckout = preStart.some((step) => step.inputs?.some((item) => typeof item !== 'string'));
+  const steps = followsCheckout
+    ? atSourceRoot(preStart, loadCatalogue({ ...catalogueOptions(args), cwd }).sourceRoot)
+    : preStart;
+  return { preStart: await preStartReport(steps) };
+}
+
+/** What a start runs before the runtime, and the .NET SDK that the configuration needs, if it needs one. */
+async function inspectedLaunch(args, settings, cwd) {
+  const { dotnetSdkReadiness } = await import('./lib/dotnet-sdk-readiness.mjs');
+  const dotnetSdk = await dotnetSdkReadiness(settings);
+  return { ...(await inspectedPreStart(args, settings, cwd)), ...(dotnetSdk ? { dotnetSdk } : {}) };
+}
+
 /**
  * The options of the configuration that preflight and inspect check, resolved as serve resolves them, with the
  * catalogue settings of the site they are of, and that site's configuration.
  */
 async function checkedScope(args, context) {
   const { cwd, project, profileMirage, runtime, simulation } = context;
-  const { options, presetCatalogue, site } = await preflightScope(args, { cwd, project, profileMirage, runtime });
+  const { options, presetCatalogue, site } = await preflightScope(args, {
+    cwd,
+    project,
+    profileMirage,
+    siteSettings: context.siteSettings,
+    runtime,
+  });
   const siteSettings = site === undefined ? context.siteSettings : site;
   const startup = startupPresetChoice(args, { project, catalogue: presetCatalogue });
   const checked = {
@@ -733,9 +1011,13 @@ async function checkedScope(args, context) {
   return { options: checked, catalogue: presetCatalogue, site };
 }
 
+const ofPortal = (findings, portal) => (portal ? findings.map((finding) => ({ ...finding, portal })) : findings);
+
 /**
  * Refuses, before inspect prints, the settings and startup preset that preflight and serve refuse, and a default persona
- * of a startup profile that no selected portal declares. Answers the warnings about the other default personas.
+ * of a startup profile that no selected portal declares. Answers the warnings about the other default personas, about
+ * the rules that the startup preset declares and about its rows that a dataset file has too, with `flows(portal)`: whether
+ * each activated cloud flow could run as exported.
  */
 async function checkInspected(args, context) {
   const { checkConfiguration } = await import('./lib/preflight.mjs');
@@ -745,18 +1027,173 @@ async function checkInspected(args, context) {
       ? project.portals.map(({ id }) => id).filter((id) => !args.portal || id === args.portal)
       : [null];
   const found = [];
+  const links = [];
+  const readState = sharedStateReader();
+  const rules = new Map();
+  const flows = new Map();
   for (const portal of portals) {
     const selection = portal ? { ...args, portal } : args;
-    const scope = await checkedScope(selection, context);
-    const loaded = await checkConfiguration(scope.options);
-    if (runtime.kind === 'power-pages')
-      found.push(...(await missingStartupPersonas(selection, context, scope, loaded)));
+    const checked = await checkedScope(selection, context);
+    const shared = await sharedSources(checked, selection, context.cwd);
+    const grantChecks = Object.keys(checked.catalogue?.profiles ?? {}).length ? new Map() : null;
+    const loaded = await checkConfiguration(checked.options, { readState, ...shared, grantChecks });
+    let starting;
+    const startPacks = () => (starting ??= packsOfStart(selection, context, checked, loaded));
+    const scope = { ...checked, readState, startPacks };
+    const judged = await judgedProfiles(selection, context, { checked, readState, grantChecks, flows: loaded.flows });
+    flows.set(portal, judged.flows);
+    links.push(...ofPortal(judged.refused, portal));
+    for (const finding of await startupRuleFindings(scope)) rules.set(finding.message, finding);
+    for (const finding of await startupCollisions(selection, context, scope)) rules.set(finding.message, finding);
+    if (runtime.kind === 'power-pages') {
+      found.push(...(await missingStartupPersonas(selection, context, scope)));
+      links.push(...ofPortal(await replacedLinks(selection, context, scope, loaded), portal));
+    }
   }
-  return startupPersonaFindings(found, portals.length, project?.defaultPortal);
+  return {
+    warnings: [
+      ...(await startupPersonaFindings(found, portals.length, project?.defaultPortal)),
+      ...links,
+      ...rules.values(),
+    ],
+    // The fields `flowReadiness` and `draftFlowReadiness` of a report.
+    flows: (portal = null) => flows.get(portal) ?? { flowReadiness: [], draftFlowReadiness: [] },
+  };
 }
 
-/** The packs and preset library a start of the checked portal loads: a project's packs and the catalogue site's. */
-async function startPacks(args, { project }, { options, catalogue }, loaded) {
+/**
+ * The cloud flows as each startup profile of the site starts them (lib/flow-profiles.mjs), or as the start without a profile
+ * does for a site that has none. Answers `refused` too, the findings about profiles whose start is refused. Profiles that
+ * differ only in what no flow depends on are checked once.
+ */
+async function judgedProfiles(args, context, { checked: base, readState, grantChecks, flows }) {
+  const names = Object.keys(base.catalogue?.profiles ?? {});
+  if (!names.length || !(flows.flowReadiness.length || flows.draftFlowReadiness.length)) return { flows, refused: [] };
+  const [{ checkConfiguration }, { flowsOfProfiles }] = await Promise.all([
+    import('./lib/preflight.mjs'),
+    import('./lib/flow-profiles.mjs'),
+  ]);
+  const checks = new Map();
+  const reports = [];
+  const refused = [];
+  for (const profile of names) {
+    const selection = { ...args, profile };
+    try {
+      const scope = await checkedScope(selection, context);
+      const { options } = scope;
+      const shared = await sharedSources(scope, selection, context.cwd);
+      const { datasets, operations } = options.startupProfile ?? {};
+      const key = JSON.stringify([{ ...options, startupProfile: { datasets, operations } }, shared]);
+      if (!checks.has(key))
+        checks.set(key, (await checkConfiguration(options, { readState, ...shared, grantChecks })).flows);
+      reports.push({ profile, flows: checks.get(key) });
+    } catch (error) {
+      refused.push({
+        code: 'STARTUP_PROFILE_REFUSED',
+        severity: 'warning',
+        profile,
+        message: `A start with the profile ${profile} is refused, so flowReadiness leaves it out: ${error.message}`,
+      });
+    }
+  }
+  return { flows: flowsOfProfiles(reports), refused };
+}
+
+/** The saved state as one check reads it: once per file, so that all its findings are about one revision. */
+function sharedStateReader() {
+  const reads = new Map();
+  const sections = ['personaCatalog', 'presets', 'mappings', 'provenance', 'tables'];
+  return (file) => {
+    if (!reads.has(file))
+      reads.set(
+        file,
+        import('./lib/state-storage.mjs').then(({ readStateFile }) => readStateFile(file, { sections })),
+      );
+    return reads.get(file);
+  };
+}
+
+/**
+ * The PERMISSION_ROLE_LINKS_REPLACED findings as far as they tell without building data: the rows that the state of the
+ * site holds, else those that a startup preset declares. A preset that generates its rows, and a dataset before its first
+ * start, are reported by the start: a report runs no factory of a pack.
+ */
+async function replacedLinks(args, context, { options, catalogue, readState }, loaded) {
+  const table = 'adx_entitypermission_webrole';
+  const { replacedPermissionRoleFindings, permissionRoleSources } = await import('./lib/site-tables.mjs');
+  // One empty link row would replace every link of the export: without any (or on the enhanced model) nothing is read.
+  if (!replacedPermissionRoleFindings(loaded.portal, [{}], []).length) return [];
+  const { stateFile } = options;
+  if (stateFile && context.simulation?.level !== 'dry-run' && existsSync(stateFile)) {
+    const state = await readState(stateFile);
+    const from = permissionRoleSources(state.provenance);
+    return replacedPermissionRoleFindings(loaded.portal, state.tables?.[table], from);
+  }
+  const profiles = [undefined, ...Object.keys(catalogue?.profiles ?? {})];
+  const presets = new Set(
+    profiles.map((profile) => startupPresetChoice({ ...args, profile }, { ...context, catalogue }).preset),
+  );
+  presets.delete('empty-local');
+  if (!presets.size) return [];
+  const [{ presetBody }, { runWithPackRegistries }] = await Promise.all([
+    import('./lib/pack-rules.mjs'),
+    import('./lib/extensions.mjs'),
+  ]);
+  return runWithPackRegistries(loaded.packs.registries, async () => {
+    const library = await loaded.presets();
+    return [...presets].flatMap((preset) => {
+      const body = presetBody({ presets: {} }, [library], preset, { declaredOnly: true });
+      return replacedPermissionRoleFindings(loaded.portal, body?.tables?.[table], [`the preset '${preset}'`]);
+    });
+  });
+}
+
+/** What preflight reports about the rules that the startup preset declares (lib/platform-columns.mjs ruleFindings). */
+async function startupRuleFindings({ options: { preset }, startPacks }) {
+  if (!preset) return [];
+  const { presetRules } = await import('./lib/pack-rules.mjs');
+  const { ruleFindings } = await import('./lib/platform-columns.mjs');
+  const { sources, presets } = await startPacks();
+  const { pack, rules } = presetRules({}, [presets()], preset);
+  return ruleFindings(rules, { packOf: () => pack, schema: sources.solutionData.schema });
+}
+
+/**
+ * What a dataset file of a start shares with its preset and its other datasets (lib/dataset-collisions.mjs,
+ * dataset-lost-columns.mjs). Inspect selects no startup profile, so the datasets of every one are checked.
+ */
+async function startupCollisions(args, context, { options, catalogue, startPacks, readState }) {
+  const isFile = ({ file }) => file;
+  const own = {
+    preset: options.preset,
+    presetMode: options.presetMode,
+    datasets: options.startupProfile?.datasets ?? [],
+  };
+  const profiles = Object.entries(catalogue?.profiles ?? {}).map(([profile, { datasets = [] }]) => {
+    const { preset, presetMode } = startupPresetChoice({ ...args, profile }, { ...context, catalogue });
+    return { preset, presetMode, datasets };
+  });
+  if (![own, ...profiles].some(({ datasets }) => datasets.some(isFile))) return [];
+  const [{ collisionFindings }, { lostColumnFindings }] = await Promise.all([
+    import('./lib/dataset-collisions.mjs'),
+    import('./lib/dataset-lost-columns.mjs'),
+  ]);
+  const { packs, presets } = await startPacks();
+  const { stateFile } = options;
+  const state = stateFile && existsSync(stateFile) ? await readState(stateFile) : null;
+  const start = { state, libraries: [presets()] };
+  const collisions = own.preset && own.datasets.some(isFile) ? collisionFindings({ ...start, ...own }) : [];
+  const lost = [own, ...profiles].flatMap(({ preset, presetMode = 'always', datasets }) =>
+    lostColumnFindings({ ...start, preset, datasets, packs, kept: !preset || presetMode !== 'always' }),
+  );
+  return [...collisions, ...lost];
+}
+
+/**
+ * The packs and preset library a start of the checked portal loads: a project's packs and the catalogue site's. The
+ * check has the library already unless the catalogue adds a pack, so a pack lists its presets once.
+ */
+async function packsOfStart(args, { project }, { options, catalogue }, loaded) {
   if (!project) return loaded;
   const { discoverPacks, presetLibrary } = await import('./lib/preset-registry.mjs');
   const { portal, sources } = loaded;
@@ -765,6 +1202,7 @@ async function startPacks(args, { project }, { options, catalogue }, loaded) {
     portal,
     explicit: [...(catalogue?.dataPacks ?? []), ...options.dataPacks],
   });
+  if (packs.length === loaded.packs.length && packs.every((pack, index) => pack === loaded.packs[index])) return loaded;
   let library;
   const presets = () => (library ??= presetLibrary({ portal, metadata: sources.solutionData, packs }));
   return { ...loaded, packs, presets };
@@ -774,7 +1212,7 @@ async function startPacks(args, { project }, { options, catalogue }, loaded) {
  * The startup profiles of the site whose defaultPersona no persona catalogue of the checked portal's start declares, as
  * far as the sources tell offline (lib/startup-persona.mjs).
  */
-async function missingStartupPersonas(args, context, scope, loaded) {
+async function missingStartupPersonas(args, context, scope) {
   const { options, catalogue, site } = scope;
   const profiles = Object.entries(catalogue?.profiles ?? {}).filter(([, profile]) => profile.defaultPersona);
   if (!profiles.length) return [];
@@ -782,7 +1220,7 @@ async function missingStartupPersonas(args, context, scope, loaded) {
     import('./lib/startup-persona.mjs'),
     import('./lib/extensions.mjs'),
   ]);
-  const { packs, portal, sources, presets } = await startPacks(args, context, scope, loaded);
+  const { packs, portal, sources, presets } = await scope.startPacks();
   const missingPersona = startupPersonaLookup({
     packs,
     portal,
@@ -790,6 +1228,7 @@ async function missingStartupPersonas(args, context, scope, loaded) {
     presets,
     stateFile: options.stateFile,
     simulation: context.simulation,
+    readState: scope.readState,
   });
   const found = [];
   for (const [profile, { defaultPersona: key, datasets }] of profiles) {
@@ -798,8 +1237,8 @@ async function missingStartupPersonas(args, context, scope, loaded) {
       missingPersona(key, { preset, presetMode, datasets }),
     );
     if (!missing) continue;
-    const shared = await sharedPersonaSources(site, { ...args, profile }, context.cwd);
-    const unread = [...missing.unread, ...shared];
+    const shared = await sharedSources({ options, site }, { ...args, profile }, context.cwd);
+    const unread = [...missing.unread, ...shared.unread];
     found.push({ profile, key, portal: args.portal, personas: missing.personas, unread });
   }
   return found;
@@ -843,13 +1282,29 @@ async function startupPersonaFindings(found, portals, defaultPortal) {
   });
 }
 
-/** What other sites of a shared organization add to the personas of its state under the same profile. */
-async function sharedPersonaSources(site, args, cwd) {
+/**
+ * What the other sites of a shared organization add to its state under the same profile: their options as `siblings`, for the
+ * tables of their portals, and as `unread` what a check of one site does not read.
+ */
+async function sharedSources({ options, site }, args, cwd) {
   const members = await additionalPortalOptions(site, args, cwd);
-  return members.some((member) => member.startupProfile?.datasets?.length)
-    ? ['other sites of its shared organization add datasets']
-    : [];
+  return {
+    siblings: members.map((member) => sharedPortalOptions(options, member)),
+    unread: members.some((member) => member.startupProfile?.datasets?.length)
+      ? ['other sites of its shared organization add datasets']
+      : [],
+  };
 }
+
+/** The section of an inspection that compares the deployment profiles of a portal; nothing without profiles. */
+async function inspectedProfiles(config, portal, inputs) {
+  const { profileComparisonSummary } = await import('./lib/profile-comparison.mjs');
+  const profileComparison = await profileComparisonSummary(config, { sourceDir: portal.sourceDir, ...inputs });
+  return profileComparison ? { profileComparison } : {};
+}
+/** The finding for each profile that the comparison had to leave out, among those that --fail-on counts. */
+const profilesNotCompared = ({ profileComparison }) =>
+  profileComparison?.findings.filter(({ code }) => code === 'PROFILE_NOT_COMPARED') ?? [];
 
 /** One portal and its Solutions as a project portal is loaded: what inspect reports for --source and a catalogue site. */
 async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...source }) {
@@ -860,7 +1315,10 @@ async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...sou
     explicitOrder: args['solution-order'],
     catalogue: siteMirage,
   });
-  const { pluginAssemblyBuilds, pluginAssemblySources } = runtimeOptions({ catalogue: siteMirage });
+  const { corrections, pluginAssemblyBuilds, pluginAssemblySources } = runtimeOptions({
+    catalogue: siteMirage,
+    args: correctionArgs(args),
+  });
   const {
     portals: [loaded],
   } = await bootstrapProject({
@@ -870,14 +1328,14 @@ async function loadInspectedPortal(sourceDir, { config, siteMirage, args, ...sou
     analysisLimits: siteMirage?.analysisLimits,
     solutionRoots: roots,
     solutionOrder: order,
-    portals: [{ ...source, sourceDir }],
+    portals: [withRequestedProfile({ ...source, corrections, sourceDir }, args)],
   });
-  return { ...loaded, sources: await inspectedSources(config, roots, order) };
+  return { ...loaded, roots, order, sources: await inspectedSources(config, roots, order) };
 }
 
 /**
  * The metadata findings of a loaded portal that inspect reports, with the verdict on each plug-in step that preflight
- * gives it, the table permissions below an inactive one, the FetchXML of its sources that the portal does not run as
+ * gives it, the plug-in assemblies that can call out over HTTP, the table permissions below an inactive one, the FetchXML of its sources that the portal does not run as
  * written, and the visitor text that it prints without encoding. `settings` selects the configuration (lib/plugin-step-report.mjs hostInputs).
  */
 async function inspectedMetadata({ portal, metadata, solutionData }, args, runtime, settings) {
@@ -891,10 +1349,21 @@ async function inspectedMetadata({ portal, metadata, solutionData }, args, runti
   const { portalFetchTopFindings } = await import('./lib/portal-fetch-top.mjs');
   const { portalVisitorTextFindings } = await import('./lib/portal-visitor-text.mjs');
   const { inactiveParentFindings } = await import('./lib/permissions.mjs');
+  const { pluginHttpHints } = await import('./lib/plugin-http-hint.mjs');
+  const { ruleSwitchesWithoutEffect } = await import('./lib/rule-switches-without-effect.mjs');
   const limits = settings.analysisLimits ?? settings.catalogue?.analysisLimits;
   return [
+    ...(await ruleSwitchesWithoutEffect({
+      sources: { metadata, solutionData },
+      portal,
+      runtime,
+      args,
+      settings,
+      catalogue: settings.catalogue ?? settings.profileCatalogue,
+    })),
     ...withStepsNotRun(sourceFindings(metadata.diagnostics), operations),
     ...diagnostics,
+    ...pluginHttpHints(metadata.plugins),
     ...inactiveParentFindings(portal, solutionData),
     ...portalFetchTopFindings(portal, limits),
     ...portalVisitorTextFindings(portal, limits),
@@ -909,6 +1378,7 @@ async function runPreflight(args, context) {
   const { preflight, standalonePreflight } = await import('./lib/preflight.mjs');
   const parses = await shareStoredParses(args, context);
   let report;
+  let entriesFail;
   try {
     const { options, catalogue: mirage, site } = await checkedScope(args, context);
     const scenario = await readScenario(args, givenScenario);
@@ -921,10 +1391,23 @@ async function runPreflight(args, context) {
       scenario,
       strict: args.strict === true,
     });
+    const { project } = context;
+    const portal = project?.portals?.find(({ id }) => id === (args.portal ?? project.defaultPortal));
+    const cfg = site ?? context.siteSettings;
+    const subject = { project, portal, cfg, catalogue: mirage ?? undefined };
+    const acceptance = await reportAcceptance('preflight', [
+      acceptanceScope(subject, report.sources.deploymentProfile, options.deploymentProfiles),
+    ]);
+    entriesFail = acceptPreflight(report, acceptance, { gated: gatesAcceptance(args) });
   } finally {
     parses.close();
   }
-  const exitCode = preflightExitCode(report);
+  const failOn = failOnResult(args['fail-on'], report.diagnostics);
+  if (failOn) report.failOn = failOn;
+  const failOnRules = failOnRuleResult(args['fail-on-rule'], report.diagnostics);
+  if (failOnRules) report.failOnRules = failOnRules;
+  const rulesFail = Object.values(failOnRules ?? {}).some((number) => number > 0);
+  const exitCode = preflightExitCode(report) || Number(entriesFail || failOn?.findings > 0 || rulesFail);
   printPreflight(report, { json: args.json, summary: args.summary, ok: exitCode === 0 }, out);
   return exitCode;
 }
@@ -945,16 +1428,30 @@ export async function runMirageCommand( // NOSONAR: the command dispatch of the 
   const printReport = (report, ok) => out(JSON.stringify(reportResult(report, ok), null, 2));
   // The report of both inspect forms (paqvilo mirage inspect and paqvilo lense mirage inspect). A source that could not
   // be read (an "invalid..." finding) makes the command fail; its report is still printed.
-  const printInspection = (report, findings = []) => {
-    const errors = inspectionErrors(findings);
-    exitCode = errors.length ? 1 : 0;
+  const printInspection = async (inspected, findings = [], scopes = [{}]) => {
+    const acceptance = await reportAcceptance('inspect', scopes);
+    const gated = gatesAcceptance(args);
+    const { report, problems } = acceptInspection(inspected, acceptance, { gated });
+    const errors = [...inspectionErrors(findings), ...(gated ? problems : [])];
+    const failOn = failOnResult(args['fail-on'], reportedFindings(report));
+    exitCode = errors.length || failOn?.findings ? 1 : 0;
     printReport(
-      { command: 'mirage', action: 'inspect', offline: true, writesFiles: [], errors, ...report },
+      {
+        command: 'mirage',
+        action: 'inspect',
+        offline: true,
+        writesFiles: [],
+        errors,
+        ...report,
+        ...(failOn && { failOn }),
+      },
       exitCode === 0,
     );
   };
   let exitCode = 0;
   let phase = 'arguments';
+  // The catalogue site of the command, once it is read.
+  let siteSettings;
   // Start-up progress goes to the start-up log (stderr) and, when a toolkit command started this runtime and waits for
   // it, to that command (lense/start-channel.mjs).
   const announceStartup = processEntry ? (await import('../lense/start-channel.mjs')).startChannelReporter() : () => {};
@@ -1071,8 +1568,8 @@ Also accepted: setup (the same as paqvilo setup)
   paqvilo mirage serve --project mirage.project.yml --port 8787
   paqvilo mirage serve --project mirage.project.yml --portal PORTAL_ID
   paqvilo mirage inspect --source PATH --json
-  paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...]) [--runtime KIND] [--preset ID] [--scenario FILE] [--strict] [--json]
-    exit 0: nothing blocking in scope; 1: blocking requirement(s); 2: invocation or configuration error
+  paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...]) [--runtime KIND] [--preset ID] [--scenario FILE] [--strict] [--fail-on SEVERITY] [--fail-on-rule CODE[,CODE]] [--json]
+    exit 0: nothing blocking in scope; 1: blocking requirement(s) or a finding of the --fail-on severity; 2: invocation or configuration error
   paqvilo mirage render --source PATH --path /PAGE/ --output .paqvilo/page.html
   paqvilo mirage capture-stylesheets --site SITE --env ENV --cdp http://127.0.0.1:PORT --stylesheet /styles/theme.css
   paqvilo mirage capture-snippet-composition --site SITE --env ENV --cdp http://127.0.0.1:PORT --path /PAGE/ --parent-snippet NAME --child-snippet NAME
@@ -1082,7 +1579,7 @@ Options (each command accepts its own subset; paqvilo mirage COMMAND --help list
 ${mirageOptionLines(Object.keys(OPTION_HELP))}
 Solution roots (--solution-root, else the catalogue site's mirage solutionRoots, else unpacked solution repositories discovered next to the portal repository) are layered definition-before-extension, and otherwise in the listed order; --solution-order explicit (or solutionOrder: explicit in the catalogue site or project file) keeps only the listed order.
 Admin: /_sim/. New workspaces use local data/page modes; saved modes persist.
-Default state and evidence paths are under .paqvilo. Map deploymentProfiles in config and pin locally in /_sim/ → Environment; legacy exported Pages profiles use --deployment-profile.
+Default state and evidence paths are under .paqvilo. Map deploymentProfiles in config and pin locally in /_sim/ → Environment; --deployment-profile reads inspect and preflight with another one, and names an exported Pages profile for a site without mapped ones.
 Presets (registry; a portal lists only packs that match it): ${Object.entries(
       Object.keys(builtinPresets).reduce((groups, id) => {
         const pack = presetDescriptor(builtinPresets, id)?.pack ?? 'generic';
@@ -1115,6 +1612,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
     if (command === 'preflight' && args.project && (args.config || args.site))
       throw new Error('Use either --project or --config/--site, not both.');
     assertValueChoices(args);
+    if (args['fail-on-rule']) args['fail-on-rule'] = await findingCodes(args['fail-on-rule']);
     if (isCapture && !args.cdp) throw new Error(`${command} requires --cdp for the intended connected browser.`);
     nodeHeapOption(args['node-heap']);
     if (command === 'serve' && !processEntry) throw new Error('mirage serve runs as its own process.');
@@ -1140,10 +1638,14 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       // A project names its own packs: there --site is only checked, as serve checks it.
       const site = await catalogueSiteMirage(args, cwd, args.project);
       const siteMirage = args.project ? undefined : site;
-      const { projectConfig, ...resolved } =
+      const { projectConfig, configured, ...resolved } =
         positionals[1] === 'scaffold' || args['materialize-persona-memberships']
           ? await resolveDataSource(args, cwd)
           : await resolveGenerationSource(args, cwd, siteMirage?.mirageConfig);
+      await assertDataOutput(args, [site, configured], projectConfig, [
+        resolved.source,
+        ...(resolved['solution-root'] ?? []),
+      ]);
       printReport(
         await data.runDataCommand(
           positionals.slice(1),
@@ -1153,11 +1655,13 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       );
     } else {
       phase = 'configuration';
+      const enteredAt = command === 'preflight' ? await takeLinkedProject(args, cwd) : undefined;
       // Preflight reports a missing Solution folder as a blocking requirement.
       const project = args.project
         ? await loadProjectConfig(args.project, { allowMissingSolutions: command === 'preflight' })
         : null;
-      const siteSettings = effectiveSelection(
+      if (enteredAt) args.portal ??= project.portals?.find(({ sourceDir }) => sourceDir === enteredAt)?.id;
+      siteSettings = effectiveSelection(
         (await catalogueSiteMirage(args, cwd, project)) ?? (await folderStandaloneSite(args, cwd, project)),
         args,
       );
@@ -1171,8 +1675,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
       if (project && args.source) throw new Error('Use either --project or --source, not both.');
       if (project && args['solution-root']?.length)
         throw new Error('--solution-root is supplied by the project configuration.');
-      if (project && args['data-model'])
-        throw new Error("--data-model is supplied by the project configuration (the portal's dataModel).");
+      if (project) refuseCommandFacts(args);
       if (project && args.portal && !project.portals.some((p) => p.id === args.portal))
         throw unknownPortal(project, args.portal);
       if (args.profile && runtime.kind !== 'power-pages')
@@ -1204,13 +1707,32 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         const order = project?.solutionOrder ?? args['solution-order'] ?? profileMirage?.solutionOrder;
         if (command === 'inspect') {
           parses = await shareStoredParses(args, context);
-          await checkInspected(args, context);
+          const { warnings, flows } = await checkInspected(args, context);
           // The same Dataverse API validation as serve's startup (lib/standalone-runtime.mjs).
           const { standaloneDataverseSettings } = await import('./lib/dataverse-settings.mjs');
           standaloneDataverseSettings(runtime.kind, runtimeOptions({ project, catalogue: profileMirage }).dataverse);
           const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
           const { loadOrganizationSources } = await import('./lib/solution-runtime-source.mjs');
+          const { activeDeploymentProfile } = await import('./lib/organization-host.mjs');
+          const { withCorrectedVariables } = await import('./lib/deployment-profiles.mjs');
+          const { resolveCorrections } = await import('./lib/corrections-settings.mjs');
+          const selection = runtimeOptions({ project, catalogue: profileMirage, args: correctionArgs(args) });
+          const projectFile = project?.configFile ?? siteSettings?.configFile;
+          const loadedProfile = await activeDeploymentProfile({
+            deploymentProfiles: selection.deploymentProfiles,
+            corrections: selection.corrections,
+            projectRoot: projectFile ? path.dirname(projectFile) : cwd,
+            pin: requestedProfile(selection.deploymentProfiles, args['deployment-profile']).pin ?? null,
+          });
           const source = await loadOrganizationSources({
+            profiles: loadedProfile,
+            observed: observedForProfile(
+              observedConfig(selection.observed, 'observed', {
+                deploymentProfiles: selection.deploymentProfiles ?? {},
+              }),
+              loadedProfile?.config,
+              loadedProfile?.profile,
+            ),
             analysisLimits: project?.analysisLimits ?? profileMirage?.analysisLimits,
             solutionRoots: roots,
             solutionOrder: order,
@@ -1221,23 +1743,29 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             pluginAssemblySources: runtimeOptions({ project, catalogue: profileMirage }).pluginAssemblySources,
           });
           const { hostInputs, resolvedOperations, withStepsNotRun } = await import('./lib/plugin-step-report.mjs');
-          const projectRoot = project?.configFile ?? siteSettings?.configFile;
-          const steps = await resolvedOperations({
-            ...hostInputs(args, {
-              project,
-              catalogue: profileMirage,
-              projectRoot: projectRoot ? path.dirname(projectRoot) : cwd,
-            }),
-            sources: source,
-            runtime,
-          });
-          printInspection({
+          const { ruleSwitchesWithoutEffect } = await import('./lib/rule-switches-without-effect.mjs');
+          const corrections = await inspectedCorrections(
+            withCorrectedVariables(loadedProfile, source.solutionData.environmentVariables),
+            null,
+            selection.dataverse,
+          );
+          const stepSettings = {
+            project,
+            catalogue: profileMirage,
+            projectRoot: projectFile ? path.dirname(projectFile) : cwd,
+          };
+          const steps = await resolvedOperations({ ...hostInputs(args, stepSettings), sources: source, runtime });
+          const { deploymentProfiles } = runtimeOptions({ project, catalogue: profileMirage });
+          const profile = args['deployment-profile'] ?? deploymentProfiles?.default;
+          const report = {
             ...(project ? projectFiles(project) : {}),
             runtime,
             simulation,
             startupPreset: { name: choice.preset, mode: choice.presetMode, from: choice.from },
+            ...(await inspectedLaunch(args, { project, catalogue: profileMirage }, cwd)),
             portals: [],
             ...(await inspectedSources(siteSettings, roots, order)),
+            ...corrections.report,
             solutions: roots,
             applications: source.metadata.modelDrivenApps,
             modelDriven: project?.modelDriven ?? profileMirage?.modelDriven ?? { trustedExtensions: false },
@@ -1246,18 +1774,56 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               controls: source.clientResources.pcf.controls.map(({ name, controlType }) => ({ name, controlType })),
             },
             entities: Object.keys(source.metadata.entities),
+            ...flows(),
             diagnostics: [
               ...(await inspectedConfiguration({ catalogue: siteSettings, project, mirage: profileMirage, cwd })),
               ...withStepsNotRun(steps.sourceFindings(source.metadata.diagnostics), steps.operations),
               ...steps.diagnostics,
+              ...(await ruleSwitchesWithoutEffect({
+                sources: source,
+                runtime,
+                args,
+                settings: stepSettings,
+                catalogue: profileMirage,
+              })),
               ...source.solutionData.diagnostics,
               ...source.clientResources.diagnostics,
+              ...corrections.findings,
+              ...(await inspectedBindings(
+                {
+                  deploymentProfiles: loadedProfile?.config,
+                  corrections: resolveCorrections(selection.corrections, projectFile ? path.dirname(projectFile) : cwd),
+                  activeProfiles:
+                    loadedProfile && withCorrectedVariables(loadedProfile, source.solutionData.environmentVariables),
+                  solutionData: source.solutionData,
+                  metadata: source.metadata,
+                  layers: source.scan.layers,
+                },
+                selection,
+              )),
+              ...(await sourceBranchFindings(
+                {
+                  ...project,
+                  ...profileMirage,
+                  ...environmentBranch(siteSettings),
+                  solutionRoots: roots,
+                  deploymentProfiles,
+                },
+                profile,
+              )),
+              ...warnings,
             ],
-          });
+          };
+          await printInspection(
+            report,
+            [],
+            [acceptanceScope({ project, cfg: siteSettings }, profile, deploymentProfiles)],
+          );
         } else {
           const stateFile = path.resolve(
             args.state ?? standaloneStateFile(stateDir, project, siteSettings, roots, runtime),
           );
+          await assertOwnState(stateFile, { configFile: siteSettings?.configFile }, profileMirage, project);
           let stop;
           const standaloneProjectRoot = () => {
             if (project) return path.dirname(project.configFile);
@@ -1364,15 +1930,49 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
         }
       } else if (project && command === 'inspect') {
         parses = await shareStoredParses(args, context);
-        const personaWarnings = await checkInspected(args, context);
+        const { warnings, flows } = await checkInspected(args, context);
         const { bootstrapProject } = await import('./lib/project-config.mjs');
-        const selected = args.portal ? project.portals.filter((p) => p.id === args.portal) : project.portals;
-        const bootstrapped = await bootstrapProject({ ...project, portals: selected });
+        const { PortalSourceCache } = await import('./lib/portal-source-cache.mjs');
+        // The settings of a portal as its runtime resolves them, with those of the catalogue site that links the project.
+        const selected = (args.portal ? project.portals.filter((p) => p.id === args.portal) : project.portals).map(
+          (portal) => {
+            const settings = { project, portal, catalogue: profileMirage, args: correctionArgs(args) };
+            const { corrections, deploymentProfiles, observed } = runtimeOptions(settings);
+            return {
+              ...portal,
+              ...configuredFacts({ portal, catalogue: profileMirage }),
+              corrections,
+              deploymentProfiles,
+              observed,
+              sourceCache: new PortalSourceCache(),
+            };
+          },
+        );
+        const bootstrapped = await bootstrapProject({
+          ...project,
+          portals: selected.map((portal) => withRequestedProfile(portal, args)),
+        });
         // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
         for (const { portal } of bootstrapped.portals) assertPortalSource(portal);
         const choice = startupPresetChoice(args, { project, catalogue: profileMirage });
         const metadataFindings = new Map();
-        for (const loaded of bootstrapped.portals)
+        const corrections = new Map();
+        const bindings = new Map();
+        for (const loaded of bootstrapped.portals) {
+          bindings.set(loaded.id, await inspectedBindings(loaded, project));
+          corrections.set(
+            loaded.id,
+            await inspectedCorrections(
+              loaded.activeProfiles,
+              loaded.portal,
+              runtimeOptions({
+                project,
+                portal: project.portals.find(({ id }) => id === loaded.id),
+                catalogue: profileMirage,
+                args: correctionArgs(args),
+              }).dataverse,
+            ),
+          );
           metadataFindings.set(
             loaded.id,
             await inspectedMetadata(loaded, args, runtime, {
@@ -1380,13 +1980,46 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               portal: selected.find((item) => item.id === loaded.id),
               projectRoot: path.dirname(project.configFile),
               analysisLimits: profileMirage?.analysisLimits,
+              profileCatalogue: profileMirage,
             }),
           );
-        const findings = bootstrapped.portals.flatMap(({ id, portal }) => [
+        }
+        const comparisons = new Map();
+        for (const { id, portal, deploymentProfiles } of bootstrapped.portals) {
+          const item = selected.find((candidate) => candidate.id === id);
+          comparisons.set(
+            id,
+            await inspectedProfiles(deploymentProfiles, portal, {
+              facts: configuredFacts({ portal: item }),
+              sourceCache: item.sourceCache,
+              solutionRoots: item.solutionRoots,
+              solutionOrder: project.solutionOrder,
+              analysisLimits: project.analysisLimits,
+              corrections: item.corrections,
+            }),
+          );
+        }
+        const branches = new Map();
+        for (const { id, deploymentProfiles, activeProfiles } of bootstrapped.portals) {
+          const item = {
+            ...project,
+            ...selected.find((candidate) => candidate.id === id),
+            ...environmentBranch(siteSettings),
+            deploymentProfiles,
+          };
+          branches.set(id, await sourceBranchFindings(item, activeProfiles.profile));
+        }
+        const findingsOf = ({ id, portal }) => [
           ...portal.diagnostics,
+          ...undeclaredFactFindings(portal),
           ...metadataFindings.get(id),
-        ]);
-        printInspection(
+          ...corrections.get(id).findings,
+          ...bindings.get(id),
+          ...branches.get(id),
+          ...profilesNotCompared(comparisons.get(id)),
+        ];
+        const findings = bootstrapped.portals.flatMap(findingsOf);
+        await printInspection(
           {
             ...projectFiles(project),
             version: project.version,
@@ -1394,6 +2027,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             lcid: project.lcid,
             solutionOrder: project.solutionOrder,
             startupPreset: { name: choice.preset, mode: choice.presetMode, from: choice.from },
+            ...(await inspectedLaunch(args, { project, catalogue: profileMirage }, cwd)),
             portals: bootstrapped.portals.map(
               ({
                 id,
@@ -1415,9 +2049,19 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
                 layout: portal.source?.dialect ?? null,
                 dataModel: portal.dataModel,
                 dataModelSource: portal.dataModelSource,
+                platformFacts: platformFactsReport(portal),
                 profileSelection: deploymentProfilesSummary(deploymentProfiles, activeProfiles),
+                ...inspectedObserved(
+                  selected.find((item) => item.id === id).observed,
+                  deploymentProfiles,
+                  activeProfiles,
+                ),
+                ...comparisons.get(id),
+                profileChanges: portal.profileChanges,
+                ...corrections.get(id).report,
                 serverLogics: (portal.serverLogics ?? []).map((item) => item.name),
                 cloudFlows: (portal.cloudFlows ?? []).map((item) => item.name),
+                ...flows(id),
                 solutionData: solutionData.stats,
                 pages: portal.pages.map((page) => ({
                   id: page.id,
@@ -1432,7 +2076,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
                 lists: portal.lists.length,
                 liquidSyntax: createPortalRenderer(portal).inspectCapabilities(),
                 solutionMetadata: metadata.summary,
-                diagnostics: [...portal.diagnostics, ...metadataFindings.get(id)],
+                diagnostics: findingsOf({ id, portal }),
               }),
             ),
             solutions: project.solutions,
@@ -1442,11 +2086,18 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             // Findings of the project file itself (an unknown key of a version-1 project is ignored and reported).
             diagnostics: [
               ...(await inspectedConfiguration({ catalogue: siteSettings, project, mirage: profileMirage, cwd })),
-              ...personaWarnings,
+              ...warnings,
             ],
             solutionDiagnostics: bootstrapped.solutionData.diagnostics,
           },
           findings,
+          bootstrapped.portals.map(({ id, deploymentProfiles, activeProfiles }) =>
+            acceptanceScope(
+              { project, portal: project.portals.find((item) => item.id === id), cfg: siteSettings },
+              activeProfiles.profile,
+              deploymentProfiles,
+            ),
+          ),
         );
       } else if (project && command === 'serve' && !args.portal) {
         const port = servePort(project);
@@ -1473,6 +2124,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             const stateFile = args.state
               ? portalStateFile(args.state, project, portal)
               : projectStateFile(project, portal.id, path.join(stateDir, 'simulator/projects'));
+            await assertOwnState(stateFile, profileMirage, project, ...project.portals);
             const startup = startupPresetChoice(args, { project, catalogue: profileMirage });
             const simulator = await createSimulator({
               // The catalogue site that --config --site names (lense start --project passes them) applies under the project.
@@ -1622,50 +2274,84 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           siteMirage = cfg.mirageConfig ?? null;
         }
         const deploymentProfile = args['deployment-profile'] ?? configuredPortal?.deploymentProfile;
-        // The data model of a YAML source: --data-model, else the project portal's or catalogue
-        // site's dataModel, else the source's default (lib/importer.mjs).
-        const dataModel =
-          args['data-model'] ?? (project ? configuredPortal?.dataModel : siteMirage?.dataModel) ?? undefined;
+        // What a YAML source does not record: the options, else the project portal's or catalogue site's settings,
+        // else the source's default (lib/platform-facts.mjs).
+        const facts = configuredFacts({ args, portal: configuredPortal, catalogue: siteMirage });
         if (command === 'inspect') {
           parses = await shareStoredParses(args, context);
-          const personaWarnings = await checkInspected(args, context);
+          const { warnings, flows } = await checkInspected(args, context);
           const profileConfig = resolveDeploymentProfiles(siteMirage?.deploymentProfiles);
+          const { PortalSourceCache } = await import('./lib/portal-source-cache.mjs');
           const loaded = await loadInspectedPortal(sourceDir, {
             config: selectedConfig,
             siteMirage,
             args,
-            deploymentProfile,
             deploymentProfiles: profileConfig,
-            dataModel,
+            sourceCache: new PortalSourceCache(),
+            ...facts,
             observed: siteMirage?.observed,
           });
           // A source with zero recognised pages is not a portal: fail loudly, naming its layout.
           const { portal, metadata, solutionData, activeProfiles, sources } = loaded;
           assertPortalSource(portal);
+          const corrections = await inspectedCorrections(
+            activeProfiles,
+            portal,
+            runtimeOptions({ catalogue: siteMirage, args: correctionArgs(args) }).dataverse,
+          );
           const metadataFindings = await inspectedMetadata(loaded, args, runtime, {
             catalogue: siteMirage,
             projectRoot: sourceConfigFile ? path.dirname(path.resolve(sourceConfigFile)) : cwd,
           });
+          const compared = await inspectedProfiles(profileConfig, portal, {
+            facts,
+            sourceCache: loaded.sourceCache,
+            solutionRoots: loaded.roots,
+            solutionOrder: loaded.order,
+            analysisLimits: siteMirage?.analysisLimits,
+            corrections: runtimeOptions({ catalogue: siteMirage, args: correctionArgs(args) }).corrections,
+          });
           const diagnostics = [
             ...portal.diagnostics,
+            ...undeclaredFactFindings(portal),
+            ...profilesNotCompared(compared),
             ...metadataFindings,
+            ...corrections.findings,
+            ...(await inspectedBindings(loaded, runtimeOptions({ catalogue: siteMirage }))),
             ...solutionData.diagnostics,
-            ...personaWarnings,
+            ...warnings,
             ...(await inspectedConfiguration({ catalogue: selectedConfig, mirage: siteMirage, cwd })),
+            ...(await sourceBranchFindings(
+              {
+                ...siteMirage,
+                ...environmentBranch(selectedConfig),
+                sourceDir: portal.sourceDir,
+                solutionRoots: loaded.roots,
+                deploymentProfiles: profileConfig,
+              },
+              activeProfiles.profile,
+            )),
           ];
           const choice = startupPresetChoice(args, { project, catalogue: siteMirage });
-          printInspection(
+          await printInspection(
             {
               sourceDir: portal.sourceDir,
               ...sources,
               startupPreset: { name: choice.preset, mode: choice.presetMode, from: choice.from },
+              ...(await inspectedLaunch(args, { project, catalogue: siteMirage }, cwd)),
               profileSelection: deploymentProfilesSummary(profileConfig, activeProfiles),
+              ...inspectedObserved(siteMirage?.observed, profileConfig, activeProfiles),
+              ...compared,
+              profileChanges: portal.profileChanges,
+              ...corrections.report,
               format: portal.format,
               layout: portal.source?.dialect ?? null,
               dataModel: portal.dataModel,
               dataModelSource: portal.dataModelSource,
+              platformFacts: platformFactsReport(portal),
               serverLogics: (portal.serverLogics ?? []).map((item) => item.name),
               cloudFlows: (portal.cloudFlows ?? []).map((item) => item.name),
+              ...flows(),
               pages: portal.pages.map((p) => ({
                 id: p.id,
                 name: p.name,
@@ -1684,6 +2370,13 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
               diagnostics,
             },
             diagnostics,
+            [
+              acceptanceScope(
+                { cfg: selectedConfig, catalogue: siteMirage ?? undefined },
+                activeProfiles.profile,
+                profileConfig,
+              ),
+            ],
           );
         } else if (
           command === 'serve' ||
@@ -1730,12 +2423,26 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
           if (processEntry && command === 'serve') verifyChildBinding(args, selectedConfig, solutionRoots);
           if (!args.state && (selectedConfig?.sourceSelection || selectedConfig?.site?.organization))
             stateFile = catalogueStateFile(path.join(stateDir, 'simulator'), selectedConfig, solutionRoots);
+          const configuration = [
+            { configFile: selectedConfig?.configFile ?? sourceConfigFile },
+            siteMirage,
+            project,
+            configuredPortal,
+          ];
+          const configured = await assertOwnState(stateFile, ...configuration);
           if (command === 'render' && args.output) {
-            const { assertReportOutput } = await import('./lib/report-output.mjs');
+            const [{ assertKeepsInputs, assertReportOutput }, { siteInputFiles }] = await Promise.all([
+              import('./lib/report-output.mjs'),
+              import('./lib/site-input-files.mjs'),
+            ]);
             await assertReportOutput(args.output, {
               sourceRoots: [sourceDir, ...solutionRoots, siteMirage?.selectedPluginRoot],
               inputFiles: [sourceConfigFile, project?.configFile, stateFile],
             });
+            await assertKeepsInputs(args.output, [
+              ...(args['pack-module'] ?? []),
+              ...(configured ?? (await siteInputFiles(...configuration))),
+            ]);
           }
           const powerPagesProjectRoot = () => {
             if (args.config) return path.dirname(path.resolve(args.config));
@@ -1787,7 +2494,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
             solutionRoots,
             solutionOrder: resolvedRoots.order,
             deploymentProfile,
-            dataModel,
+            ...facts,
             watch: command === 'serve' && !args['no-watch'] && project?.watch !== false,
             ...(command === 'serve' ? { onShutdown: shutdown.onShutdown } : {}),
             // A source with zero recognised pages is refused, naming its layout.
@@ -1950,7 +2657,7 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
   } catch (error) {
     if (brokenInstallation.has(error)) throw error;
     heldSignals?.release();
-    invocationError(error);
+    invocationError(await withResetCommand(error, args, siteSettings, cwd));
     exitCode = command === 'preflight' ? 2 : 1;
   } finally {
     parses?.close();
@@ -1965,6 +2672,23 @@ Mirage setup: paqvilo mirage setup is an alias of paqvilo setup (local configura
 async function discardUnpublished(discovery, close) {
   await close().catch(() => {});
   await fs.rm(discovery, { force: true }).catch(() => {});
+}
+
+/** Refuses a data command whose state would replace a file that configures the site, such as a dataset file, or a source. */
+async function assertDataOutput(args, sites, project, sourceRoots) {
+  const output = args.out ?? args.state;
+  if (!output) return;
+  const [{ assertKeepsInputs, assertKeepsSources }, { siteInputFiles }] = await Promise.all([
+    import('./lib/report-output.mjs'),
+    import('./lib/site-input-files.mjs'),
+  ]);
+  const settings = sites.flatMap((site) => [{ configFile: site?.configFile }, site?.mirageConfig]);
+  await assertKeepsInputs(output, [
+    args.project,
+    ...(args['pack-module'] ?? []),
+    ...(await siteInputFiles(...settings, project, ...(project?.portals ?? []))),
+  ]);
+  await assertKeepsSources(output, sourceRoots);
 }
 
 /** Portal source and solution roots for data commands, resolved like serve. */
@@ -2018,7 +2742,8 @@ async function folderStandaloneSite(args, cwd, project) {
  */
 async function catalogueSiteMirage(args, cwd, project) {
   if (!args.site && !((args.config || args['source-profile']) && !project && !args.source)) return undefined;
-  const { catalogueOptions, loadCatalogue, resolveMirageConfig } = await import('../lense/config.mjs');
+  const { catalogueOptions, loadCatalogue, resolveMirageConfig, sourceEnvironment } =
+    await import('../lense/config.mjs');
   const catalogue = loadCatalogue({ ...catalogueOptions(args), cwd });
   const name =
     args.site ??
@@ -2033,10 +2758,15 @@ async function catalogueSiteMirage(args, cwd, project) {
     const { standaloneCatalogueConfiguration } = await import('../lense/standalone-mirage.mjs');
     return standaloneCatalogueConfiguration(catalogue, name, args);
   }
+  const envName = sourceEnvironment(name, selected, catalogue.settings, { site: args.site, env: args.env });
+  const expectedBranch = selected.environments?.[envName]?.expectedBranch;
   return {
     configFile: catalogue.configFile,
     configDir: catalogue.configDir,
     sourceRoot: catalogue.sourceRoot,
+    siteName: name,
+    ...(envName ? { envName } : {}),
+    ...(expectedBranch === undefined ? {} : { expectedBranch }),
     mirageConfig: resolveMirageConfig(selected.mirage, {
       analysis: selected.analysis,
       configDir: catalogue.configDir,
@@ -2050,8 +2780,7 @@ async function catalogueSiteMirage(args, cwd, project) {
 async function projectDataSource(options, loaded) {
   if (options.source) throw new Error('Use either --project or --source, not both.');
   if (options['solution-root']?.length) throw new Error('--solution-root is supplied by the project configuration.');
-  if (options['data-model'])
-    throw new Error("--data-model is supplied by the project configuration (the portal's dataModel).");
+  refuseCommandFacts(options);
   const project = loaded ?? (await loadProjectConfig(options.project));
   const portalId = options.portal ?? project.defaultPortal;
   const portal = project.portals.find((candidate) => candidate.id === portalId);
@@ -2059,7 +2788,7 @@ async function projectDataSource(options, loaded) {
   return {
     projectConfig: project,
     source: portal.sourceDir,
-    dataModel: portal.dataModel ?? undefined,
+    facts: declaredFacts(portal),
     'solution-root': portal.solutionRoots,
     solutionOrder: project.solutionOrder,
     lcid: project.lcid,
@@ -2084,10 +2813,12 @@ async function catalogueDataSource(options, cwd) {
   const solutionRoots = { cli: 'explicit', catalogue: 'catalogue', discovered: 'discovered' }[roots.source];
   return {
     source,
+    configured: cfg,
+    hostedData: cfg?.mirageConfig.hostedData,
     'solution-root': roots.roots,
     solutionOrder: roots.order,
     lcid: cfg?.mirageConfig.dataverse?.localeId,
-    dataModel: options['data-model'] ?? cfg?.mirageConfig.dataModel,
+    facts: configuredFacts({ args: options, catalogue: cfg?.mirageConfig }),
     ...(cfg?.sourceSelection ? await inspectedSources(cfg, roots.roots, roots.order) : {}),
     resolution: options.source
       ? { kind: 'source', solutionRoots }

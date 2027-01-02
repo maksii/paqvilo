@@ -1,3 +1,4 @@
+import { SERVICE_MARKERS } from './access-facts.mjs';
 import { portalField as field } from './portal-field.mjs';
 import { normalizePortalPath } from './portal-path.mjs';
 import { localizedPortalPage } from './portal-languages.mjs';
@@ -13,7 +14,6 @@ const list = (value) => {
   if (value == null) return [];
   return [value];
 };
-const SERVICE_MARKERS = new Set(['Access Denied', 'Page Not Found']);
 
 const active = (record) => Number(field(record, 'statecode', 0)) !== 1;
 
@@ -44,13 +44,16 @@ function readPageRule({ record, root }, { roles, anonymousRoles, matchesRoles })
   const roleIds = list(associated).map(normalize).filter(Boolean);
   const knownRoleIds = roleIds.filter((id) => roles.has(id));
   const missingRoleIds = roleIds.filter((id) => !roles.has(id));
-  const unresolved = ![1, 2].includes(scope) || ![1, 2].includes(right) || !knownRoleIds.length;
+  const readable = [1, 2].includes(scope) && [1, 2].includes(right);
+  const unresolved = !readable || !knownRoleIds.length;
   if (unresolved)
     diagnostics.push({
       code: 'PAGE_RULE_UNRESOLVED',
       ruleId: record.id,
       pageId: root,
-      message: 'Rule scope, right or associated role is missing from the export',
+      message: roleIds.length
+        ? 'Rule scope, right or associated role is missing from the export'
+        : 'The rule names no web role, so nobody has its right: a Restrict Read rule lets nobody in',
     });
   else if (missingRoleIds.length)
     diagnostics.push({
@@ -72,6 +75,7 @@ function readPageRule({ record, root }, { roles, anonymousRoles, matchesRoles })
     root,
     scope,
     right,
+    readable,
     unresolved,
     publishingStates: list(field(record, 'accesscontrolrule_publishingstate', []))
       .map(normalize)
@@ -106,7 +110,12 @@ function collectPageRules(visitor, { asset, scopePages, ancestors, diagnostics }
   return rules;
 }
 
-function pageRuleDecision(rules, scopePages, stateId, diagnostics) {
+// Enhanced data model (recorded 2027-01-01 and 02 on a hosted site, two runs, a visitor who is not an administrator): a
+// Restrict Read rule without roles lets nobody in and changes nothing that another rule of the page decides. With the
+// standard data model only an administrator was recorded, so there such a rule still closes the page to everyone else.
+const closesBesideOthers = (rule, enhanced) => rule.right !== 1 && (enhanced ? !rule.readable : rule.unresolved);
+
+function pageRuleDecision(rules, { scopePages, stateId, diagnostics, enhanced }) {
   const grants = rules.filter((r) => r.right === 1 && !r.unresolved);
   const stateGrants = stateId ? grants.filter((r) => r.publishingStates.includes(stateId)) : [];
   if ((stateGrants.length ? stateGrants : grants.filter((r) => !r.publishingStates.length)).some((r) => r.matches))
@@ -122,7 +131,7 @@ function pageRuleDecision(rules, scopePages, stateId, diagnostics) {
         diagnostics,
       };
   }
-  if (rules.some((r) => r.unresolved && r.right !== 1))
+  if (rules.some((r) => closesBesideOthers(r, enhanced)))
     return {
       allowed: false,
       status: 403,
@@ -386,7 +395,8 @@ function decideAccess(portal, target, visitor) {
     });
   const rules = collectPageRules(visitor, { asset, scopePages, ancestors, diagnostics });
   // Grant Change rules tied to the content's publishing state take precedence.
-  const decision = pageRuleDecision(rules, scopePages, stateId, diagnostics) ?? {
+  const enhanced = portal.format === 'enhanced';
+  const decision = pageRuleDecision(rules, { scopePages, stateId, diagnostics, enhanced }) ?? {
     allowed: true,
     status: 200,
     reason: 'public-or-role',

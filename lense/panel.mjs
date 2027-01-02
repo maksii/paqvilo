@@ -1155,12 +1155,9 @@ export function enablePanel(context, session, opts = {}) {
   };
   const annotateRuntime = (report, roots) => annotateRuntimeSources(report, { sourceDir: cfg.sourceDir, roots });
   const mirageUrl = (route) => new URL(route, cfg.origin).href;
-  /** GET a Mirage admin route, preferring the documented /_sim alias over /__sim. */
-  const mirageGet = async (route, timeout, request = context.request) => {
-    const options = { timeout, failOnStatusCode: false, maxRedirects: 0 };
-    const response = await mirageReply(request.get(mirageUrl(`/_sim/api${route}`), options));
-    return response.status === 404 ? mirageReply(request.get(mirageUrl(`/__sim/api${route}`), options)) : response;
-  };
+  /** GET a Mirage admin route. */
+  const mirageGet = (route, timeout, request = context.request) =>
+    mirageReply(request.get(mirageUrl(`/_sim/api${route}`), { timeout, failOnStatusCode: false, maxRedirects: 0 }));
   /**
    * This browser's Mirage sign-in session. The request goes through the page's own browser
    * context, whose cookie jar (HttpOnly cookies included) is the one the page uses.
@@ -1232,38 +1229,10 @@ export function enablePanel(context, session, opts = {}) {
       callbackPaths: providers.map((item) => item.callbackPath).filter((item) => typeof item === 'string'),
     };
   };
-  /** The current status shape, or the summary state of Mirages without /status. */
+  /** The status of this Mirage, or null when it does not answer with one. */
   const readMirageStatus = async () => {
-    let response = await mirageGet('/status', MIRAGE_READ_GUARD_MS);
-    if (response.status === 404) response = await mirageGet('/state?summary=1', MIRAGE_READ_GUARD_MS);
-    if (!response.ok) return null;
-    const data = response.data;
-    if (!data?.status) return data && typeof data === 'object' ? data : null;
-    return {
-      csrf: data.csrf,
-      instance: data.instance ?? data.status.instance,
-      site: data.status.site,
-      format: data.status.format,
-      sourceDir: data.status.sourceDir,
-      solutionRoots: Array.isArray(data.status.solutionMetadata?.roots) ? data.status.solutionMetadata.roots : [],
-      sourceFingerprint: data.status.sourceFingerprint ?? null,
-      revision: data.status.revision ?? null,
-      pageCount: data.status.pageCount ?? null,
-      diagnostics: { total: Array.isArray(data.diagnostics) ? data.diagnostics.length : 0 },
-      identity: data.status.effectiveIdentity ?? null,
-      permissionMode: data.config?.permissionMode ?? null,
-      permissionSource: data.config?.permissionSource ?? null,
-      signInPath: data.status.bootstrap?.signInPath?.path ?? null,
-      presets: data.status.availablePresets ?? [],
-      startupPreset: data.status.startupPreset,
-      lastAppliedPreset: data.status.lastAppliedPreset,
-      presetRevision: data.status.presetRevision,
-      simulation: data.status.simulation,
-      hasStateFile: data.status.hasStateFile,
-      manualPresetApplication: data.status.manualPresetApplication,
-      linkedPresetConfiguration: data.status.linkedPresetConfiguration,
-      scenarios: [],
-    };
+    const { ok, data } = await mirageGet('/status', MIRAGE_READ_GUARD_MS);
+    return ok && data && typeof data === 'object' ? data : null;
   };
   let lastMirageStatus = null;
   /** Older runtimes used name for a table's logical name. */

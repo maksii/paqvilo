@@ -14,7 +14,7 @@ async function inputs(t, saved) {
     files: {
       'portal/website.yml': 'adx_websiteid: site\nadx_name: Invented',
       'portal/web-pages/home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /',
-      'state.json': JSON.stringify({ version: 1, tables: {}, ...saved }),
+      'state.json': JSON.stringify({ tables: {}, ...saved }),
     },
   });
   return { sourceDir: path.join(root, 'portal'), stateFile: path.join(root, 'state.json') };
@@ -37,8 +37,7 @@ test('a saved-only preset and its diagnostics use one state revision per preflig
     const state = await load.apply(this, args);
     if (this.file === options.stateFile) {
       reads++;
-      if (reads === 1)
-        await fs.writeFile(options.stateFile, JSON.stringify({ version: 1, tables: {}, plugins: [rule] }));
+      if (reads === 1) await fs.writeFile(options.stateFile, JSON.stringify({ tables: {}, plugins: [rule] }));
     }
     return state;
   });

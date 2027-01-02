@@ -72,6 +72,10 @@ const NO_REQUIRED_ARGUMENT = new Set([
   'loadConfig',
   'loadDevTargets',
   'resolveCatalogue',
+  'checkCorrections',
+  'buildPlugins',
+  'buildDotnetProjects',
+  'findDotnetSdk',
   // Classes and factories whose options are all optional.
   'DataError',
   'DataStore',

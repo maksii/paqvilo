@@ -96,6 +96,43 @@ test('a trigger for added rows only never runs with select columns, and one find
   );
 });
 
+// @test-kind observation: recorded 2027-01-01 in a hosted environment, two runs each: the flow turns on, its subscription fails with this text, and no created, changed or deleted row starts a run
+test('a trigger that names what its table does not have never runs, whatever its change type is', async (t) => {
+  const event = 'To use FilteringAttributes, your trigger must include an Update event';
+  const filtered = (filter, name) =>
+    `Exception parsing ${filter} submitted for attribute filterexpression of callback registration. Target entity: x_row. Exception: Microsoft.OData.ODataException: Could not find a property named '${name}' on type 'CallbackRegistration.x_row'.`;
+  const lost = "x_lost eq 'go'",
+    related = "x_Parent/x_name eq 'go'";
+  for (const [trigger, message] of [
+    [{ message: 2, filter: lost }, filtered(lost, 'x_lost')],
+    [{ message: 2, columns: 'x_lost' }, event],
+    [{ message: 5, columns: 'x_lost' }, event],
+    [{ message: 7, columns: 'X_Note' }, 'The following filtering attributes are not valid in entity x_row: X_Note'],
+    [{ message: 7, filter: related }, filtered(related, 'x_Parent')],
+  ]) {
+    const label = JSON.stringify(trigger);
+    const host = await rowTriggerHost(t, trigger);
+    const id = await host.create({ x_name: 'Invented', x_note: 'go' });
+    await updates(host, id, [{ x_note: 'go' }]);
+    await host.api('DELETE', `x_rows(${id})`);
+    assert.deepEqual([await host.starts(), host.runs()], [[], []], label);
+    assert.deepEqual(
+      host.notes.map(({ code, error }) => [code, error]),
+      [['FLOW_TRIGGER_SUBSCRIPTION_FAILED', { code: '0x80040203', message }]],
+      label,
+    );
+  }
+});
+
+// @test-kind observation: recorded 2027-01-01 in a hosted environment, two runs: filter rows find a column in any letter case
+test('filter rows name a column in any letter case', async (t) => {
+  const host = await rowTriggerHost(t, { message: 7, filter: "startswith(X_Name,'Inv')" }),
+    id = await host.create({ x_name: 'Invented' });
+  await host.api('PATCH', `x_rows(${id})`, { x_note: 'new' });
+  await host.api('DELETE', `x_rows(${id})`);
+  assert.deepEqual(messages(await host.starts()), ['Create', 'Update', 'Delete']);
+});
+
 test('filter rows have no effect on deleted rows, and one finding says so', async (t) => {
   const host = await rowTriggerHost(t, { message: 2, filter: "x_note eq 'go'" });
   for (const x_note of ['go', 'other']) {
@@ -125,18 +162,25 @@ test('the outputs of an added or modified row are the row without its empty colu
     assert.equal(others.length, 0);
     return outputs.body;
   };
-  const created = await bodyOf();
+  // The trigger body has the version of the row as RowVersion only.
+  const version = async () => {
+    const row = JSON.parse((await host.api('GET', `x_rows(${id})`)).text);
+    return /"(\d+)"/.exec(row['@odata.etag'])[1];
+  };
+  const created = await bodyOf(),
+    createdVersion = await version();
   await host.api('PATCH', `x_rows(${id})`, { x_name: 'Changed' });
   const updated = await bodyOf();
-  for (const [body, SdkMessage, x_name] of [
-    [created, 'Create', 'Invented'],
-    [updated, 'Update', 'Changed'],
+  for (const [body, SdkMessage, x_name, rowVersion] of [
+    [created, 'Create', 'Invented', createdVersion],
+    [updated, 'Update', 'Changed', await version()],
   ]) {
     const { x_rowid, x_count, ItemInternalId, _createdby_type, _statecode_label, _statuscode_label } = body;
     assert.deepEqual([body.SdkMessage, body.x_name, x_rowid, x_count, ItemInternalId], [SdkMessage, x_name, id, 1, id]);
     assert.deepEqual([_createdby_type, _statecode_label, _statuscode_label], ['systemusers', 'Active', 'Active']);
     assert.equal(body['_createdby_value@Microsoft.Dynamics.CRM.lookuplogicalname'], 'systemuser');
-    assert.equal(body.RowVersion, String(body.versionnumber));
+    assert.equal(body.RowVersion, rowVersion);
+    assert.equal(Object.hasOwn(body, 'versionnumber'), false);
     assert.deepEqual(
       Object.keys(body).filter((name) => body[name] === null || name.startsWith('x_note')),
       [],
@@ -276,4 +320,89 @@ test('rows written while the flow is off start no run after it is on again', asy
     await host.create({ x_name: 'Later' });
     assert.deepEqual(messages(await host.starts()), ['Create']);
   }
+});
+
+const writingSteps = {
+  20: () => ({ target: { x_count: 20 } }),
+  40: ({ record, organizationService }) =>
+    organizationService(null).update('x_row', record.x_rowid, { x_note: 'set after the insert' }),
+};
+
+// @test-kind observation: recorded 2027-01-01 on a hosted flow in two runs (mirage/test/parity/cases/flow-definition/connector-rows.json): the trigger body has the columns that a PreOperation and a PostOperation plug-in step wrote, and modifiedby is the user who created the row
+test('the trigger body has the columns that synchronous plug-in steps wrote', async (t) => {
+  const host = await rowTriggerHost(t, { message: 1, steps: writingSteps }),
+    id = await host.create({ x_name: 'Invented' }),
+    [{ outputs }, ...others] = await host.starts();
+  assert.equal(others.length, 0);
+  const { x_name, x_count, x_note, _createdby_value, _modifiedby_value } = outputs.body;
+  assert.deepEqual([x_name, x_count, x_note], ['Invented', 20, 'set after the insert']);
+  assert.equal(_modifiedby_value, _createdby_value);
+  const stored = host.store.tableRows('x_row').find((row) => row.x_rowid === id);
+  assert.equal(stored.x_note, 'set after the insert');
+});
+
+// @test-kind unproven: the recorded flows filter on a column that no step wrote; the filter rows are assumed to read the row of the trigger body
+test('the filter rows of a trigger read the columns that synchronous plug-in steps wrote', async (t) => {
+  const filtered = async (filter) => {
+    const host = await rowTriggerHost(t, { message: 1, steps: writingSteps, filter });
+    await host.create({ x_name: 'Invented' });
+    return messages(await host.starts());
+  };
+  assert.deepEqual(await filtered("x_note eq 'set after the insert'"), ['Create']);
+  assert.deepEqual(await filtered("x_note eq 'other'"), []);
+});
+
+// @test-kind contract: the rules of a data pack stand for synchronous plug-in steps (mirage/docs/operations.md), so a flow sees what they write
+test('the trigger body has the columns that data pack rules set', async (t) => {
+  const rule = (stage, set) => ({
+    id: `rule-${stage}`,
+    name: `Invented rule ${stage}`,
+    entity: 'x_row',
+    operations: ['create'],
+    stage,
+    enabled: true,
+    set,
+  });
+  const host = await rowTriggerHost(t, { message: 1, rules: [rule('pre', { x_note: 'set by a rule' })] });
+  await host.create({ x_name: 'Invented' });
+  assert.equal((await host.starts())[0].outputs.body.x_note, 'set by a rule');
+});
+
+test('the trigger body has values and the table of each lookup, no other annotation', async (t) => {
+  const host = await rowTriggerHost(t, { message: 1 }),
+    parent = await host.create({ x_name: 'Parent' });
+  await host.starts();
+  await host.create({ x_name: 'Invented', 'x_Parent@odata.bind': `/x_rows(${parent})` });
+  const [{ outputs }] = await host.starts();
+  assert.deepEqual([outputs.body._x_parent_value, outputs.body._x_parent_type], [parent, 'x_rows']);
+  assert.deepEqual(
+    Object.keys(outputs.body).filter((name) => name.includes('@') && !name.endsWith('.lookuplogicalname')),
+    [],
+  );
+});
+
+// @test-kind observation: recorded 2027-01-01 in a hosted environment, two runs each: added, modified and deleted rows with a select column or a filter column that the table does not have; the flow is on, its subscription fails with 0x80040203 and no change starts a run, while valid filter rows start one for each change
+test('a trigger that names a column the table does not have never runs, and one finding tells why', async (t) => {
+  const changes = async (host) => {
+    const id = await host.create({ x_name: 'Invented', x_note: 'go' });
+    await host.api('PATCH', `x_rows(${id})`, { x_note: 'go on' });
+    await host.api('DELETE', `x_rows(${id})`);
+    return messages(await host.starts());
+  };
+  for (const [parameters, text] of [
+    [
+      { filter: "x_missing eq 'go'" },
+      "Exception parsing x_missing eq 'go' submitted for attribute filterexpression of callback registration. Target entity: x_row. Exception: Microsoft.OData.ODataException: Could not find a property named 'x_missing' on type 'CallbackRegistration.x_row'.",
+    ],
+    [{ columns: 'x_missing' }, 'The following filtering attributes are not valid in entity x_row: x_missing'],
+  ]) {
+    const host = await rowTriggerHost(t, { message: 7, ...parameters });
+    assert.deepEqual([await changes(host), await changes(host), host.runs()], [[], [], []], text);
+    assert.deepEqual(
+      host.notes.map(({ code, error }) => [code, error]),
+      [['FLOW_TRIGGER_SUBSCRIPTION_FAILED', { code: '0x80040203', message: text }]],
+    );
+  }
+  const control = await rowTriggerHost(t, { message: 7, filter: "startswith(x_note,'go')" });
+  assert.deepEqual(await changes(control), ['Create', 'Update', 'Delete']);
 });

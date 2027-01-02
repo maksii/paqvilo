@@ -57,7 +57,7 @@ async function client(t) {
   ownedFixture(t).add(() => new Promise((resolve) => server.close(resolve)));
   const local = `http://127.0.0.1:${server.address().port}/`;
   const hosts = Object.fromEntries([...ORG, ...OTHERS].map((url) => [url, local]));
-  return async (urls, { settings = {}, httpRewrites = hosts, hosted, method = 'GetAsync' } = {}) => {
+  return async (urls, { settings = {}, httpRewrites = hosts, method = 'GetAsync' } = {}) => {
     const findings = [];
     received.length = 0;
     const raw = await runExportedServerLogic({
@@ -66,7 +66,6 @@ async function client(t) {
       store: { state: emptyState() },
       input: JSON.stringify({ method, urls }),
       timeout: 120_000,
-      hosted,
       services: { httpRewrites, diagnostic: (entry) => findings.push(entry) },
     });
     return { texts: JSON.parse(raw), findings, received: [...received] };
@@ -83,23 +82,22 @@ test('a domain list restricts only together with AllowNetworkingToAllDomains fal
     ['the list alone', list, urls],
     ['the list and false', { ...list, ...off }, ORG],
     ['false without a list', off, []],
-  ])
-    for (const hosted of [true, false]) {
-      const { texts, findings, received } = await get(urls, { settings, hosted });
-      const refused = urls.filter((url) => !allowed.includes(url));
-      assert.deepEqual(
-        urls.filter((_, index) => JSON.parse(texts[index]).StatusCode === 200),
-        allowed,
-        label,
-      );
-      assert.equal(received.length, allowed.length, `${label}: a refused call sends nothing`);
-      assert.deepEqual(
-        findings.map(({ code, name, host }) => [code, name, host]),
-        refused.map((url) => ['SERVER_LOGIC_HTTP_DOMAIN_BLOCKED', 'x_logic', new URL(url).hostname]),
-        label,
-      );
-      if (hosted) for (const url of refused) assert.equal(texts[urls.indexOf(url)], notAllowed(url));
-    }
+  ]) {
+    const { texts, findings, received } = await get(urls, { settings });
+    const refused = urls.filter((url) => !allowed.includes(url));
+    assert.deepEqual(
+      urls.filter((_, index) => JSON.parse(texts[index]).StatusCode === 200),
+      allowed,
+      label,
+    );
+    assert.equal(received.length, allowed.length, `${label}: a refused call sends nothing`);
+    assert.deepEqual(
+      findings.map(({ code, name, host }) => [code, name, host]),
+      refused.map((url) => ['SERVER_LOGIC_HTTP_DOMAIN_BLOCKED', 'x_logic', new URL(url).hostname]),
+      label,
+    );
+    for (const url of refused) assert.equal(texts[urls.indexOf(url)], notAllowed(url));
+  }
 });
 
 // @test-kind unproven: a list beside the value true, and a list alone for a method other than GetAsync, were not recorded and keep the stricter answer

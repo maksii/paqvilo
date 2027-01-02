@@ -103,6 +103,14 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
+/* The query is what tells these rows apart: it is shown whole. */
+.ui-table[data-table='dv-request-groups'] .row-detail {
+  display: block;
+  min-width: 260px;
+  max-height: 160px;
+  overflow: auto;
+  white-space: normal;
+}
 .table-wrap td .lazy-detail {
   margin-top: 0;
   min-width: 110px;

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { importPortal } from '../lib/importer.mjs';
 import { buildSiteTables } from '../lib/site-tables.mjs';
 import { loadProjectConfig, bootstrapProject } from '../lib/project-config.mjs';
-import { serverLogicName } from '../lib/server-logic.mjs';
+import { hostedLogicName } from '../lib/server-logic.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -242,11 +242,10 @@ test('component types 24, 26, 27, 31, 33, 34 and 35 import from an unpacked Solu
 });
 
 test('server logic paths are recognised by name', () => {
-  assert.equal(serverLogicName('/_api/serverlogics/order-summary'), 'order-summary');
-  assert.equal(serverLogicName('/_api/serverlogics/order%20summary/'), 'order summary');
-  assert.equal(serverLogicName('/_api/serverlogics'), null);
-  assert.equal(serverLogicName('/_api/serverlogics/a/b'), null);
-  assert.equal(serverLogicName('/_api/contacts'), null);
+  assert.equal(hostedLogicName('/_api/serverlogics/order-summary'), 'order-summary');
+  assert.equal(hostedLogicName('/_api/serverlogics/order%20summary'), 'order summary');
+  assert.equal(hostedLogicName('/_api/serverlogics'), null);
+  assert.equal(hostedLogicName('/_api/contacts'), null);
 });
 
 test('serve treats a code site like any export, and discovered server logic enforces roles and verification before simulation', async (t) => {

@@ -6,7 +6,8 @@
     position: absolute;
     top: 50%;
     right: 0.3em;
-    transform: translateY(-50%);
+    height: 20px;
+    margin-top: -10px;
   }
   [data-paqvilo-dialog-overlay] {
     background-color: rgba(0, 0, 0, 0.3);

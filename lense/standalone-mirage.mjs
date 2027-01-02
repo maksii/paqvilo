@@ -2,6 +2,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import {
   browserSettings,
+  launchedEnvironment,
   readEnvSettings,
   resolveMirageConfig,
   loadCatalogue,
@@ -11,6 +12,7 @@ import {
 import { nameChoices, unknownSite } from '../mirage/lib/close-matches.mjs';
 import { assertSourceProfileFlags } from '../mirage/tool-options.mjs';
 import { runtimeSettings } from '../mirage/lib/runtime-config.mjs';
+import { openingRuntimeLine, readyLine } from './dev-messages.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from './startup-progress.mjs';
 import { guardShutdownSignals, onShutdownSignals } from './signal-forwarding.mjs';
 import { companionLogLines } from './mirage-identity.mjs';
@@ -110,6 +112,7 @@ export function standaloneCatalogueConfiguration(catalogue, name, args = {}, { r
     }),
     ...(selected.sourceProfiles ? { site, envName } : {}),
     selectedEnv: envName,
+    environmentChoice: launchedEnvironment(name, selected, catalogue.settings, { site: args.site, ...args }),
     ...(sourceSelection ? { sourceSelection } : {}),
     catalogueScope: { configFile: catalogue.configFile, siteName: name },
     configDir: catalogue.configDir,
@@ -169,7 +172,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
     if (session.adminUrl) console.log(`admin       ${session.adminUrl}`);
     for (const line of runningLines(session.runtime?.running)) console.log(`running     ${line}`);
     for (const line of companionLogLines(session.runtime?.startupPreset)) console.log(`service     ${line}`);
-    console.log(`Opening ${session.url}${destination}. Close the dedicated browser or press Ctrl+C to stop.`);
+    console.log(openingRuntimeLine(session.url + destination));
     const loaded = await waitForStartupPage(
       page,
       session.url + destination,
@@ -179,6 +182,7 @@ export async function developStandalone(cfg, args, session, { open = openBrowser
         modelDriven: cfg.runtime.kind === 'model-driven',
       }),
     );
+    if (loaded) console.log(readyLine('mirage', session.url));
     // A closed page ends the session, whatever the browser still shows; the finally block then closes the browser.
     if (!loaded && page.isClosed()) {
       console.log('browser closed before start-up finished');

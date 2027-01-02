@@ -1012,10 +1012,13 @@ function lifecycleOperations(api, tools) {
       version: ctx.version,
       caller: ctx.caller,
     });
+    // The import is committed: only the promotion starts again when it had to wait for a row.
     let id;
-    await write(() => {
-      id = promote(api, archive.solution.uniqueName);
-    });
+    await store.startAgainAfterWait(() =>
+      write(() => {
+        id = promote(api, archive.solution.uniqueName);
+      }),
+    );
     return id;
   };
   const all = () => everyComponent(api);

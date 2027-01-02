@@ -47,8 +47,9 @@ export function refusedPersona(key, { catalogs, contacts, personas }) {
 const keysOf = (catalog) => (catalog?.personas ?? []).map((persona) => persona.key);
 
 /** The persona sections of the state a start restores, or null: it starts from a new state. */
-async function savedState({ stateFile, simulation }) {
+async function savedState({ stateFile, simulation, readState }) {
   if (!stateFile || simulationSettings(simulation)?.level === 'dry-run' || !existsSync(stateFile)) return null;
+  if (readState) return readState(stateFile);
   const { readStateFile } = await import('./state-storage.mjs');
   return readStateFile(stateFile, { sections: ['personaCatalog', 'presets', 'mappings', 'provenance'] });
 }

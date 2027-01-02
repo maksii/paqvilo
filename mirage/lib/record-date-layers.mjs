@@ -51,6 +51,20 @@ export function fixedColumns(context, table, names) {
 
 export const sourceOf = (entry) => Number(entry.cells[0]);
 
+/**
+ * The `values` of a row as its pack wrote them, and the pack: `[values, pack]`. A date that was right on a later day, or that
+ * something changed since, is a `$time`, so that it is the same when the row is prepared again.
+ */
+export function sourceRow(values, record, entry, sources) {
+  const row = { ...values };
+  record.columns.forEach((column, index) => {
+    if (row[column] == null) return;
+    const [text, own] = splitOrigin(entry.cells[index + 1]);
+    row[column] = typeof text === 'string' && own === null ? text : { $time: row[column] };
+  });
+  return [row, sources[sourceOf(entry)].pack];
+}
+
 /** The values of an `asOf` entry on the day of its source, by column. `fixed` is the one of the record, or a newer one. */
 export function freshValues(record, entry, { date, day }, fixed, columns, calendar) {
   const still = fixed[sourceOf(entry)];

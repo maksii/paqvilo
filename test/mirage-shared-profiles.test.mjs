@@ -118,6 +118,34 @@ test('a default companion of a sibling affects reuse even when the starting site
   await assert.rejects(fetch(origin));
 });
 
+test('a changed platform fact or setting of a sibling affects reuse without a startup profile', async (t) => {
+  const { config, catalogue, start, run, command } = await setup(t);
+  for (const { mirage } of Object.values(catalogue.sites)) delete mirage.profiles;
+  const sibling = catalogue.sites.two.mirage;
+  const write = (settings) => {
+    catalogue.sites.two.mirage = { ...sibling, ...settings };
+    return fs.writeFile(config, JSON.stringify(catalogue));
+  };
+  const args = ['--config', config, '--site', 'one', '--portals', 'selected'];
+  const observed = { loginPath: '/SignIn', evidence: 'first' };
+  await write({ bootstrapVersion: 3, observed });
+  const launched = await start(args);
+  for (const settings of [
+    { bootstrapVersion: 5, observed },
+    { bootstrapVersion: 3, observed: { loginPath: '/Account/Login' } },
+  ]) {
+    await write(settings);
+    const stale = await run(['mirage', 'start', ...args, '--json']);
+    assert.notEqual(stale.status, 0, JSON.stringify(settings));
+    assert.match(stale.stdout + stale.stderr, /with different settings/);
+  }
+  // An evidence text changes nothing that runs.
+  await write({ bootstrapVersion: 3, observed: { ...observed, evidence: 'second' } });
+  const reused = await start(args);
+  assert.deepEqual([reused.started, reused.pid], [false, launched.pid]);
+  await command('stop', '--site', 'one');
+});
+
 test('the same startup profile selects sibling slices and services, including a restart through the other portal', async (t) => {
   const { directory, config, catalogue, start, run, command } = await setup(t);
   catalogue.organizations.local.dataverse.enabled = false;

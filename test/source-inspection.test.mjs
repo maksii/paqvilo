@@ -890,6 +890,11 @@ test('live inspection reads the deployment profile of the selected live environm
     fx.work,
   );
   const of = (extra) => inspectionSources({ sourceDir: fx.portal, mirageConfig: { deploymentProfiles }, ...extra });
+  const observed = { loginPath: '/SignIn', profiles: { beta: { loginPath: '/Account/Login' } } };
+  const loginPath = async (extra) =>
+    (await of({ mirageConfig: { deploymentProfiles, observed }, ...extra })).observed.loginPath;
+  assert.equal(await loginPath({ envName: 'beta' }), '/Account/Login', 'observed settings follow the same profile');
+  assert.equal(await loginPath({ envName: 'beta', mirage: true }), '/SignIn');
   const live = await of({ envName: 'beta' });
   assert.equal(live.deploymentProfile, 'beta');
   assert.equal(path.basename(live.deploymentProfileFile ?? ''), 'beta.yml');
@@ -902,6 +907,33 @@ test('live inspection reads the deployment profile of the selected live environm
   const unmatched = await of({ envName: 'gamma' });
   assert.equal(unmatched.deploymentProfile, 'alpha', 'no profile for the environment: the configured default, stated');
   assert.ok(unmatched.diagnostics.some((row) => row.code === 'INSPECT_PROFILE_NOT_FOR_ENVIRONMENT'));
+});
+
+// @test-kind contract: a linked project uses the catalogue site's deployment profiles first, as the runtime does
+test('inspection keeps catalogue Pages files and inherited observations when the site links a project', async (t) => {
+  const fx = inspectionFixture();
+  t.after(fx.cleanup);
+  fs.writeFileSync(path.join(fx.work, 'base.yml'), '{}');
+  const deploymentProfiles = resolveDeploymentProfiles(
+    { default: 'base', profiles: { base: { pages: 'base.yml' }, qa: { extends: 'base' } } },
+    fx.work,
+  );
+  const observed = { loginPath: '/site', profiles: { base: { loginPath: '/base' }, qa: { searchPage: 'summary' } } };
+  const mirageConfig = { project: fx.project, deploymentProfiles, observed };
+  const inspect = (mirage) => inspectionSources({ sourceDir: fx.portal, envName: 'qa', mirage, mirageConfig });
+  const live = await inspect(false);
+  assert.equal(live.selection.rule, 'project');
+  assert.equal(live.deploymentProfile, 'qa');
+  assert.equal(live.deploymentProfileFile, path.join(fx.work, 'base.yml'));
+  assert.equal(live.observed.loginPath, '/base');
+  assert.equal(live.observed.searchPage, 'summary');
+
+  fs.appendFileSync(fx.project, 'deploymentProfiles: { default: other, profiles: { other: {} } }\n');
+  const local = await inspect(true);
+  assert.equal(local.selection.rule, 'project');
+  assert.equal(local.deploymentProfile, 'base');
+  assert.equal(local.observed.loginPath, '/base');
+  assert.equal(local.observed.searchPage, undefined);
 });
 
 // @test-kind contract: an environment that names the export's Pages profile it is uploaded with is compared with the export and that profile only, never with a Mirage profile holding local-only patches
@@ -928,6 +960,14 @@ test("a live environment's own export deployment profile is its baseline; a Mira
     return [...index.sources.values()].find((row) => row.kind === 'contentsnippet' && row.fieldPath?.[0] === 'value')
       ?.text;
   };
+  // Without a file of the export, the profile that the configuration declares is the one the environment names.
+  for (const spelled of ['gamma', 'Gamma', 'gamma.deployment.yml']) {
+    const declared = cfg({ environmentDeploymentProfile: spelled, envName: 'uat' });
+    declared.mirageConfig = {
+      deploymentProfiles: resolveDeploymentProfiles({ profiles: { gamma: { pages: 'beta-local.json' } } }, fx.work),
+    };
+    assert.equal((await inspectionSources(declared)).deploymentProfile, 'gamma', spelled);
+  }
   const live = await inspectionSources(cfg({ environmentDeploymentProfile: 'beta' }));
   assert.equal(live.deploymentProfile, 'beta');
   assert.equal(live.deploymentProfileFile, null, 'the profile is read from the export, not from a Mirage mapping');

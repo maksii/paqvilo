@@ -49,7 +49,10 @@ function resourceFile(value, label, base) {
   return file;
 }
 
-/** Checks `localResources`: `{ url, file, contentType }` maps one URL, `{ standIn }` answers a well-known service quietly. */
+/**
+ * Checks `localResources`: `{ url, file, contentType }` maps one URL, `{ standIn }` answers a well-known service quietly,
+ * `{ standIn: none }` answers none.
+ */
 export function localResourceSettings(value, label = 'localResources', base = undefined) {
   if (value == null) return [];
   if (!Array.isArray(value) || value.length > MAX_ENTRIES)
@@ -58,8 +61,10 @@ export function localResourceSettings(value, label = 'localResources', base = un
     const field = `${label}[${index}]`;
     const keys = isPlainObject(entry) ? Object.keys(entry) : [];
     if (keys.length === 1 && keys[0] === 'standIn') {
-      if (!Object.hasOwn(STAND_INS, entry.standIn))
-        throw new Error(`${field}.standIn must be ${Object.keys(STAND_INS).join(' or ')}`);
+      if (entry.standIn !== 'none' && !Object.hasOwn(STAND_INS, entry.standIn))
+        throw new Error(`${field}.standIn must be ${Object.keys(STAND_INS).join(' or ')}, or none`);
+      if (entry.standIn === 'none' && value.some((other) => other?.standIn && other.standIn !== 'none'))
+        throw new Error(`${field}.standIn none cannot be listed with another stand-in`);
       return { standIn: entry.standIn };
     }
     if (!keys.length || keys.some((key) => !['url', 'file', 'contentType'].includes(key)))

@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { combinedLaunchSettings } from './launch-settings.mjs';
+import { atSourceRoot, combinedLaunchSettings } from './launch-settings.mjs';
 import { PORTAL_ENTRY_OPTIONS } from './runtime-option-names.mjs';
 import { OWN_ORIGIN } from './runtime-origin.mjs';
 import { mergeProviders } from './startup-profiles.mjs';
@@ -48,9 +48,12 @@ export function sharedOrganizationHost() {
     companionPortals: [],
     datasetLayers: [],
     portals: [],
+    sourceFolders: [],
     permissionViews: [],
     profiles: [],
     refreshers: [],
+    // What the portals after the first do when its corrections of the Solutions changed.
+    solutionReaders: [],
     attach: (fn) => scopes.run({}, fn),
     // Server callbacks need an explicit scope even when a host invokes them from a different async resource.
     bind(fn) {
@@ -143,12 +146,11 @@ export async function additionalPortalOptions(cfg, args, cwd) {
             }
           : {};
         return {
-          ...runtimeOptions({ catalogue, args: selection }),
+          ...runtimeOptions({ catalogue, args: { ...selection, corrections: args.corrections } }),
           setup: { config: cfg.configFile, site },
           configuredSettings: configuredSettingKeys({ catalogue }),
           sourceDir: member.sourceDir,
           origin: /^https:\/\//i.test(member.origin) ? member.origin : null,
-          dataModel: catalogue.dataModel,
           port: catalogue.port ?? 0,
         };
       }),
@@ -157,6 +159,11 @@ export async function additionalPortalOptions(cfg, args, cwd) {
 
 /** The launch settings (launchChoices) of a start, combined over the sites of its shared organization. */
 export async function launchSettingsOf(cfg, args, project = null) {
+  const settings = await combinedSettingsOf(cfg, args, project);
+  return { ...settings, preStart: atSourceRoot(settings.preStart, cfg.sourceRoot) };
+}
+
+async function combinedSettingsOf(cfg, args, project) {
   const { launchChoices } = await import('./config-keys.mjs');
   const own = launchChoices(args, { project, catalogue: cfg.mirageConfig });
   const members = project ? null : cfg.site?.organization?.portals;
@@ -307,4 +314,12 @@ export function sharedProfileBindings(providers) {
     }
   }
   return { environmentVariables: Object.fromEntries(variables), connectionReferences: [...references.values()] };
+}
+
+/** The variables of an organization reach the settings of all its portals, so each correction of one is checked with them. */
+export function checkSharedVariableCorrections(profiles, portals) {
+  for (const provide of profiles) {
+    const { corrections } = provide();
+    for (const portal of portals) corrections?.checkVariables(corrections, portal().settingEnvironmentVariables);
+  }
 }

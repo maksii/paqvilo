@@ -199,12 +199,14 @@ test('bootstrap accepts the distributable dependency snapshot and rejects stale 
   fs.copyFileSync(path.join(state, 'paqvilo-lock.json'), path.join(packed, 'paqvilo-lock.json'));
   fs.cpSync(path.join(state, 'node_modules'), path.join(packed, 'node_modules'), { recursive: true });
   assert.equal(dependencyReadiness(packed).ready, true);
-  fs.renameSync(path.join(packed, 'paqvilo-lock.json'), path.join(packed, 'npm-shrinkwrap.json'));
-  assert.equal(dependencyReadiness(packed).ready, true, 'older installed packages retain their legacy lock fallback');
   withNpmInstallLock(packed, () => {
     assert.deepEqual(JSON.parse(fs.readFileSync(path.join(packed, 'package-lock.json'), 'utf8')), lock);
   });
   assert.equal(fs.existsSync(path.join(packed, 'package-lock.json')), false);
+  fs.renameSync(path.join(packed, 'paqvilo-lock.json'), path.join(packed, 'npm-shrinkwrap.json'));
+  const unlocked = dependencyReadiness(packed);
+  assert.deepEqual([unlocked.ready, unlocked.canInstall], [false, false], 'only paqvilo-lock.json is the snapshot');
+  withNpmInstallLock(packed, () => assert.equal(fs.existsSync(path.join(packed, 'package-lock.json')), false));
 });
 
 test('setup selects only the project whose dependency fails to load, preserving linked installs', (t) => {

@@ -139,17 +139,13 @@ async function simulator(t, { images = false, fullImage = false, applicationUser
 }
 
 test('portal image reads project saved bytes, survive restart and distinguish thumbnails from unavailable full images', async (t) => {
-  // The image of the saved row is read from the answer of the write.
-  const observed = { webApiWriteHeaders: 'local' };
-  const { app, call, restart } = await simulator(t, { images: true, observed });
+  const { app, call, restart } = await simulator(t, { images: true });
   const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jJ1sAAAAASUVORK5CYII=';
   const route = `x_items(${ITEM})`;
   const saved = await call('PATCH', route, JSON.stringify({ x_image: image }), {
     'content-type': 'application/json',
-    prefer: 'return=representation',
   });
-  assert.equal(saved.status, 200);
-  assert.equal((await saved.json()).x_image, image, 'write representations must not expose internal file IDs');
+  assert.equal(saved.status, 204);
   assert.notEqual(app.store.tableRows('x_item')[0].x_image, image, 'storage keeps the file ID');
   const checkReads = async () => {
     assert.equal((await (await call('GET', `${route}?$select=x_image`)).json()).x_image, image);
@@ -445,39 +441,9 @@ test('a file column keeps a backslash or slash in the file name and refuses a do
   assert.deepEqual([await slash.text(), slash.headers.get('x-ms-file-name')], ['slash', 'dir/kept.txt']);
 });
 
-// @test-kind contract: portal range reads expose a stable validator and cannot mix file versions
-test('portal file ranges return partial bytes and reject continuation after replacement', async (t) => {
-  // Recorded sites send no ETag with a download (webApiFileDownload: portal-range).
-  const observed = { webApiFileDownload: 'local' };
-  const { call } = await simulator(t, { observed });
-  const file = `x_items(${ITEM})/x_doc`;
-  const bytes = { 'content-type': 'application/octet-stream', 'x-ms-file-name': 'file.txt' };
-  assert.equal((await call('PATCH', file, 'first', bytes)).status, 204);
-
-  const first = await call('GET', `${file}/$value`, undefined, { Range: 'bytes=0-1' });
-  const etag = first.headers.get('etag');
-  assert.match(etag ?? '', /^"[0-9a-f]{64}"$/);
-  assert.deepEqual(
-    [first.status, first.headers.get('content-range'), first.headers.get('x-ms-file-name'), await first.text()],
-    [206, 'bytes 0-1/5', 'file.txt', 'fi'],
-  );
-  const second = await call('GET', `${file}/$value`, undefined, { Range: 'bytes=2-9', 'If-Match': etag });
-  assert.deepEqual(
-    [second.status, second.headers.get('content-range'), await second.text()],
-    [206, 'bytes 2-4/5', 'rst'],
-  );
-  assert.equal((await call('GET', `${file}/$value`, undefined, { Range: 'bytes=10-11' })).status, 416);
-
-  assert.equal((await call('PATCH', file, 'other', bytes)).status, 204);
-  const replaced = await call('GET', `${file}/$value`, undefined, { Range: 'bytes=2-9', 'If-Match': etag });
-  assert.equal(replaced.status, 412);
-});
-
 // @test-kind observation: authorized Power Pages file range and repeat browser receipts in paqvilo-developer .paqvilo/pages-gaps-audit/file-range-portal-authorized.json and file-range-portal-repeat.json
 test('observed portal file range matches the captured download envelopes', async (t) => {
-  const { call } = await simulator(t, {
-    observed: { webApiFileDownload: 'portal-range', evidence: 'Authorized Power Pages file range browser receipts.' },
-  });
+  const { call } = await simulator(t, {});
   const file = `x_items(${ITEM})/x_doc`;
   // The synthetic source body matches the full and prefix digests in both browser receipts.
   const content = 'Paqvilo synthetic file range fixture\n0123456789abcdefghijklmnopqrstuvwxyz\n';
@@ -510,9 +476,7 @@ test('observed portal file range matches the captured download envelopes', async
 
 // @test-kind observation: hosted session F1 API-04g, paqvilo-developer hosted-f1 summary-F1 and parity/portal-file-range-a.json and -b.json (runs a and b, 13 cases identical): the exact 416 body, multi-range, a reversed range and a malformed Range header of an observed portal file download
 test('observed portal file range answers unsatisfiable, multiple, reversed and malformed ranges as captured', async (t) => {
-  const { call } = await simulator(t, {
-    observed: { webApiFileDownload: 'portal-range', evidence: 'Hosted F1 file range captures.' },
-  });
+  const { call } = await simulator(t, {});
   const file = `x_items(${ITEM})/x_doc`;
   // An invented 100-byte body, the captured file's size.
   const content = 'Invented range body 0123456789 '.repeat(4).slice(0, 100);
@@ -614,9 +578,7 @@ test('closing the runtime drains an accepted blob release before its state direc
 
 // @test-kind observation: dec17-portal r2-probe-window-ab-1797640660728 (paqvilo-developer webapi-contract-parity) types and expand phases of runs a and b: GET <file>/$value with Range bytes=0-3 and If-Match "0000" answered 206 with the bytes
 test('observed portal file range reads no If-Match', async (t) => {
-  const { call } = await simulator(t, {
-    observed: { webApiFileDownload: 'portal-range', evidence: 'invented site' },
-  });
+  const { call } = await simulator(t, {});
   const file = `x_items(${ITEM})/x_doc`;
   const upload = await call('PATCH', file, 'invented bytes', {
     'content-type': 'application/octet-stream',
@@ -632,8 +594,6 @@ test('observed portal file range reads no If-Match', async (t) => {
 test('observed portal file range behind the JSON.NET gateway passes its cache and exposed headers through', async (t) => {
   const { call } = await simulator(t, {
     observed: {
-      webApiFileDownload: 'portal-range',
-      webApiReadResponse: 'jsonnet-indented',
       headers: { webApi: { 'cache-control': 'no-cache, no-store, must-revalidate' } },
       evidence: 'invented site',
     },

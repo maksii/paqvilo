@@ -28,18 +28,12 @@ import { baseHeaders } from './dataverse-odata.mjs';
 import { siteSetting } from './redirects.mjs';
 import { portalRecordWrites } from './portal-record-writes.mjs';
 import { serverLogicParentODataError } from './server-logic-parent-odata.mjs';
-import {
-  hostedMissingRow,
-  hostedCustomApiFailure,
-  hostedServerLogicResponse,
-  serverLogicWriteHeaders,
-} from './server-logic.mjs';
+import { hostedMissingRow, hostedCustomApiFailure, serverLogicWriteHeaders } from './server-logic.mjs';
 import { hostedServerLogicRead, prepareConnectorQuery } from './server-logic-read.mjs';
 import { deleteOperatorLine } from './server-logic-source.mjs';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 // URL rewrites (longest prefix wins), applied before the loopback check: the connector runtime's one rule.
 import { rewrite as rewritten } from './connector-runtime.mjs';
-import { observedValue } from './observed-settings.mjs';
 
 const canonical = (value) =>
   String(value ?? '')
@@ -389,7 +383,6 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   portalId = null,
   timeout,
   environmentVariables,
-  hosted = hostedServerLogicResponse(store?.observed ?? portal?.observed),
   services = {},
 }) {
   assertServerLogicTimeout(timeout);
@@ -405,7 +398,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   });
   // ServerLogic/TimeoutInSeconds (default 120, at most 240) bounds the run on the platform. A local run defaults to 5 s; an
   // explicit timeout from a direct caller sets the bound up to that platform limit.
-  const observedTimeout = hosted && (store?.observed ?? portal?.observed)?.serverLogicTimeout;
+  const observedTimeout = (store?.observed ?? portal?.observed)?.serverLogicTimeout;
   const seconds = Math.min(
     Number(settingOf(portal, 'ServerLogic/TimeoutInSeconds')) || 120,
     observedTimeout?.seconds ?? 240,
@@ -417,16 +410,12 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
   const failed = (message) => failure(message, 500, 'ServerLogicFailed');
   // The hosted source check also rejects this spelling inside a string literal. It accepts
   // named functions and arrows (sl-dec21). This is a compatibility check, not a sandbox.
-  if (hosted && /\bfunction\s*\(/i.test(code)) throw failed('Use a named function or an arrow in hosted Server Logic.');
+  if (/\bfunction\s*\(/i.test(code)) throw failed('Use a named function or an arrow in hosted Server Logic.');
   const localLimit = `Server logic exceeded its time limit of ${bound} ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`;
   const timedOut = (reason = localLimit) => {
     // The hosted text names the limit of the site, not the one that ended this run.
-    if (hosted) note({ code: 'SERVER_LOGIC_TIME_LIMIT', severity: 'warning', message: reason });
-    return failure(
-      hosted ? `Script execution timed out after ${seconds} seconds` : localLimit,
-      500,
-      'ServerLogicTimeout',
-    );
+    note({ code: 'SERVER_LOGIC_TIME_LIMIT', severity: 'warning', message: reason });
+    return failure(`Script execution timed out after ${seconds} seconds`, 500, 'ServerLogicTimeout');
   };
   const settings = Object.fromEntries(
     Object.entries(portal.settings ?? {}).map(([name, value]) => [name, value?.value ?? value]),
@@ -508,7 +497,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         url: message.url,
         payload: message.payload == null || message.payload === '' ? null : parsePayload(message.payload),
         identity,
-        hosted,
+        hosted: true,
       });
       // The hosted text names no cause, so the cause is a finding.
       if (answer.connectorError)
@@ -531,16 +520,11 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         Buffer.byteLength(message.payload ?? '') >= observedTimeout.flowPayloadBytes
       )
         return flowTimedOut;
-      if (hosted) return hostedFlowEnvelope(answer);
-      // A flow without a Response action answers 202 Accepted with an empty Body, reported as success.
-      return envelope(answer.status ?? 200, answer.status === 202 ? '' : (answer.body ?? ''), answer.headers);
+      return hostedFlowEnvelope(answer);
     },
     async http(message) {
       // The site's domain settings apply to the original host, before any local rewrite.
       const original = hostnameOf(message.url);
-      // The local response mode keeps its own status and text for a call without an answer.
-      const unanswered = (reason, status, text) =>
-        hosted ? hostedHttpFailure(message, reason) : httpEnvelope(status, '', {}, text);
       const refusal = serverLogicDomainRefusal(portal, original, message.method);
       if (refusal) {
         note({
@@ -549,11 +533,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           host: original,
           message: refusal,
         });
-        return unanswered(
-          `Request to URL '${message.url}' is not allowed`,
-          403,
-          'HTTP target domain is not allowed for server logic',
-        );
+        return hostedHttpFailure(message, `Request to URL '${message.url}' is not allowed`);
       }
       // Contract: every outbound call goes through loopbackFetch; a cloud host must be rewritten to a declared local service.
       const target = rewritten(message.url, services.httpRewrites);
@@ -564,7 +544,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           host: original,
           message: 'HttpClient target is not a declared local service; declare a connection rewrite to a loopback URL.',
         });
-        return unanswered(SEND_FAILED, 502, 'HTTP target is not a declared local service');
+        return hostedHttpFailure(message, SEND_FAILED);
       }
       const headers = Object.fromEntries(
         Object.entries(message.headers ?? {})
@@ -594,7 +574,7 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
           host: original,
           message: `The local service for the HttpClient target gave no answer: ${error.cause?.message || error.message}`,
         });
-        return unanswered(SEND_FAILED, error.status ?? 500, error.message);
+        return hostedHttpFailure(message, SEND_FAILED);
       }
     },
   };
@@ -729,12 +709,11 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
         if (message.kind === 'query') prepareConnectorQuery(message, params);
         const parentError = serverLogicParentODataError(store, identity, message, params);
         if (parentError) return reply(message, { value: parentError });
-        let data,
-          status = 200;
-        const options = { dialect: 'dataverse', includeKeys: hosted };
+        let data;
+        const options = { dialect: 'dataverse', includeKeys: true };
         const xml = serverLogicFetchXml(message, params, store);
         if (message.kind === 'query') {
-          if (hosted && xml) {
+          if (xml) {
             data = store.fetchXml(xml, identity, {
               ...options,
               profile: 'webapi',
@@ -761,44 +740,35 @@ export function assertServerLogicTimeout(value, name = 'timeout') {
             write = (fn) => store.transact(fn, { incremental: true });
           if (message.kind === 'create') {
             data = await write(() => writes.create(message.entitySet, payload, identity));
-            // A successful write does not grant read access to secured defaults
-            // or values added by plug-ins. Project the connector response too.
-            const logical = store.resolveMapping(message.entitySet).logicalName;
-            data = store.portalAuthorization?.maskRow?.(identity, logical, data, { portalRequest: true }) ?? data;
-            status = 201;
           }
           if (message.kind === 'update') {
             await write(() => writes.update(message.entitySet, message.id, payload, identity));
-            status = 204;
           }
           if (message.kind === 'delete') {
             await write(() => writes.remove(message.entitySet, message.id, identity));
-            status = 204;
           }
         }
         if (message.kind === 'query' || message.kind === 'get') {
-          if (!data && hosted) return reply(message, { value: hostedMissingRow(message) });
-          if (hosted) {
-            const read = hostedServerLogicRead({ store, message, params, data, siteUrl });
-            answer = { value: envelope(200, read.body, read.headers) };
-          } else answer = { value: envelope(data ? 200 : 404, data === undefined ? '' : stringifyExactJson(data)) };
+          if (!data) return reply(message, { value: hostedMissingRow(message) });
+          const read = hostedServerLogicRead({ store, message, params, data, siteUrl });
+          answer = { value: envelope(200, read.body, read.headers) };
         } else {
+          // The answer of a create names the record and holds no column, whether or not the visitor may read them
+          // (recorded 2027-01-01 on a standard and an enhanced site, two runs each).
           const id = message.kind === 'create' ? data?.[store.resolveMapping(message.entitySet).idColumn] : message.id;
-          const headers = serverLogicWriteHeaders(message, id, siteUrl, hosted);
-          answer = { value: envelope(hosted ? 204 : status, hosted ? '' : data, headers) };
+          answer = { value: envelope(204, '', serverLogicWriteHeaders(message, id, siteUrl, portal)) };
         }
       } catch (error) {
         // A failed hosted read has neither a body nor headers (recorded, two runs). For a failed write that is not recorded.
-        const recorded = hosted ? error.details?.connectorError : null;
         answer = {
-          value: recorded ?? {
+          value: error.details?.connectorError ?? {
             StatusCode: error.status ?? 500,
-            Body: hosted ? null : '{}',
+            Body: null,
             IsSuccessStatusCode: false,
             ReasonPhrase: error.message,
             ServerError: true,
             ServerErrorMessage: error.message,
-            Headers: hosted ? null : {},
+            Headers: null,
           },
         };
       }
@@ -1018,8 +988,10 @@ function importYamlWorkflows(layer, result, limit) {
     } catch {
       return null;
     }
-  }))
-    result.set(id, entry);
+  })) {
+    const corrected = layer.correctedFlows?.[id];
+    result.set(id, corrected ? { ...entry, definition: parseExactJson(corrected.text) } : entry);
+  }
 }
 
 function workflowEntries(layer) {
@@ -1095,9 +1067,7 @@ export async function importOperationWorkflows(layers = []) {
  * Response answers 202 { runId, status: 'Waiting' }, and resumes through /_sim/api/flow-waits or its wait timer.
  * `onRun(runId)` receives a tracked run's id once it starts. With `responseClosed` the caller does not wait for the Response
  * (a Power Pages request without an eventData string, hosted session F8): the run runs and its Response action fails.
- * `observed` (the site's observations): powerPagesFlowTriggerSchema "not-enforced", the default, runs a Power Pages trigger
- * with input its declared schema refuses, as hosted session F8 recorded; "enforced" refuses it (flow-runtime
- * validateTriggerInput). */
+ * The flow runs also with input that the declared schema of its trigger refuses (flow-runtime validateTriggerInput). */
 export function runExportedCloudFlow({
   record,
   workflows,
@@ -1108,7 +1078,6 @@ export function runExportedCloudFlow({
   diagnostic,
   connectors,
   context,
-  observed = null,
   onRun = null,
   responseClosed = false,
 }) {
@@ -1116,10 +1085,7 @@ export function runExportedCloudFlow({
   if (!workflow) throw failure('This cloud flow has no JSON definition in the selected solution sources.');
   const definition = workflow.definition.properties?.definition ?? workflow.definition.definition;
   const runs = flowRunsOf(store);
-  const started = {
-    ...context,
-    powerPagesTriggerSchema: observedValue(observed, 'powerPagesFlowTriggerSchema'),
-  };
+  const started = { ...context, powerPagesRequest: true };
   const args = {
     definition,
     input,

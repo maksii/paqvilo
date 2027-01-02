@@ -156,7 +156,7 @@ const hex = (value, length) =>
   length === 32 && UUID.test(value)
     ? value.replaceAll('-', '').toLowerCase()
     : createHash('sha256').update(String(value)).digest('hex').slice(0, length);
-// SERVER, CLIENT, PRODUCER (messaging sends and legacy webhook spans), CONSUMER; others INTERNAL (1)
+// SERVER, CLIENT, PRODUCER (messaging sends), CONSUMER; others INTERNAL (1)
 const SPAN_KIND = {
   http: 2,
   'http-out': 3,
@@ -164,7 +164,6 @@ const SPAN_KIND = {
   servicebus: 4,
   eventhub: 4,
   eventgrid: 4,
-  webhook: 4,
   job: 5,
 };
 function anyValue(value) {

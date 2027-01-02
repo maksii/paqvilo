@@ -63,6 +63,8 @@ export function sdkValueToRecord(value) {
     case 'SdkArray':
       if (value.elementType !== 'Entity') fail('Unsupported SDK array element type: ' + value.elementType);
       return (value.values ?? []).map(sdkValueToRecord);
+    case 'EntityCollection':
+      return (value.entities ?? []).map(sdkValueToRecord);
     case 'Entity':
       return Object.fromEntries(Object.entries(value.attributes ?? {}).map(([k, v]) => [k, sdkValueToRecord(v)]));
     default:

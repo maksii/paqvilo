@@ -446,8 +446,8 @@ test('a secured column is masked through the Dataverse column security profile i
   }
 });
 
-// @test-kind security: connector create responses project plug-in-generated secured values under the current reader without changing stored data.
-test('server logic create responses mask protected plugin defaults and observe newly granted read access', async (t) => {
+// @test-kind security+observation: the create answer of the connector holds no column, whether or not the visitor may read it, and the value is stored (recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each)
+test('a server logic create answers no column, before and after the visitor may read the protected one', async (t) => {
   const { sim, call } = await site(t, 3, {
     'sample.js': "function post(){return Server.Connector.Dataverse.CreateRecord('x_items',Server.Context.Body);}",
   });
@@ -456,28 +456,24 @@ test('server logic create responses mask protected plugin defaults and observe n
     if (stage === 20 && target) target.x_secret = 'Protected fixture';
   });
   const create = async () => {
-    const reply = JSON.parse(
-      await runExportedServerLogic({
-        record: sim.portal.serverLogics[0],
-        portal: sim.portal,
-        store: sim.store,
-        identity: { id: 'alex', contactId: 'alex', roles: ['Member'], roleIds: [MEMBER] },
-        method: 'POST',
-        body: JSON.stringify({ x_name: 'Created' }),
-        // Only the local response mode answers a create with the row.
-        hosted: false,
-      }),
-    );
-    assert.equal(reply.StatusCode, 201, JSON.stringify(reply));
-    const body = JSON.parse(reply.Body);
-    const stored = sim.store.tableRows('x_item').find((row) => row.x_itemid === body.x_itemid);
+    const answer = await runExportedServerLogic({
+      record: sim.portal.serverLogics[0],
+      portal: sim.portal,
+      store: sim.store,
+      identity: { id: 'alex', contactId: 'alex', roles: ['Member'], roleIds: [MEMBER] },
+      method: 'POST',
+      body: JSON.stringify({ x_name: 'Created' }),
+    });
+    assert.doesNotMatch(answer, /Protected fixture|x_secret/);
+    const { StatusCode, Body, Headers } = JSON.parse(answer);
+    assert.deepEqual([StatusCode, Body], [204, ''], answer);
+    const stored = sim.store.tableRows('x_item').find((row) => row.x_itemid === Headers.entityId);
     assert.equal(stored.x_secret, 'Protected fixture');
-    assert.equal(body.x_name, 'Created');
-    return body;
+    return Object.keys(Headers);
   };
-  assert.equal((await create()).x_secret, null);
+  const names = await create();
   await grantSecretRead(sim);
-  assert.equal((await create()).x_secret, 'Protected fixture');
+  assert.deepEqual(await create(), names);
 });
 
 test('the Dataverse privilege of the mapped security role decides an enhanced grant', async (t) => {

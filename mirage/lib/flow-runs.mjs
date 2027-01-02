@@ -1,6 +1,8 @@
 // Cloud flow run store: one `flowrun` row per run (the standard Dataverse table) plus the replay state in
 // state.simulator.flowRuns[runId] = { processId, definitionHash, input, parameters, steps, journal, wait, notResumable,
-// traceSealed?, volatile?, depth?, chain?, answer? }. depth and chain are the run's child flow nesting and trigger chain, which its
+// traceSealed?, volatile?, depth?, chain?, triggerRow?, answer?, failedAction? }. failedAction names the action that failed the
+// run, which the hosted error text of its row does not. triggerRow names the row whose change started the run, also after
+// the run's input is dropped. depth and chain are the run's child flow nesting and trigger chain, which its
 // resumes go on with; answer is the outcome of its wait, kept until the resume so that a restart does not lose it. volatile is the run's
 // tape of volatile draws (utcNow, guid), kept with its suspension: an entry without it resumes with an empty tape.
 // Trace ids never enter that state: the trace store remembers a run's first flow-run span as 'flow-run:<runId>'.
@@ -34,6 +36,7 @@ import { childWithoutResponse, runTrackedFlow, triggerPrincipal } from './flow-r
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { flowVault } from './flow-vault.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 const OPEN = new Set(['Running', 'Waiting']);
 const TERMINAL = new Set(['Succeeded', 'Failed', 'Cancelled', 'TimedOut']);
 const ACTION_STATUSES = new Set(['Succeeded', 'Failed', 'Skipped', 'TimedOut']);
@@ -115,9 +118,15 @@ export function createFlowRunStore({
     store.state.simulator.flowRuns ??= {};
     return store.state.simulator.flowRuns;
   };
-  const runEntry = (id) => Object.getOwnPropertyDescriptor(runs(), id)?.value;
+  /** The entry of a run to change, inside a write. */
+  const runEntry = (id) => (Object.hasOwn(runs(), id) ? runs()[id] : undefined);
+  /** The same to read only: no rollback point of a transaction copies it (state-tracking.mjs). */
+  const readEntry = (id) => {
+    const all = untrackedMember(store.state.simulator, 'flowRuns');
+    return all && Object.hasOwn(all, id) ? untrackedMember(all, id) : undefined;
+  };
   /** The flow of a run, as a person knows it. */
-  const nameOf = (id) => flowName(runEntry(id)?.processId) ?? 'a waiting flow run';
+  const nameOf = (id) => flowName(readEntry(id)?.processId) ?? 'a waiting flow run';
   const table = () => (store.state.tables.flowrun ??= []);
   // Locally tracked runs use the default partition. Other partitions may repeat their IDs.
   const localRun = (row) => row.partitionid == null;
@@ -149,7 +158,7 @@ export function createFlowRunStore({
   function viewRow(row, { journal = true } = {}) {
     if (!row) return null;
     const id = row.flowrunid;
-    const entry = runEntry(id);
+    const entry = readEntry(id);
     if (!entry) return null;
     return {
       id: row.flowrunid,
@@ -158,9 +167,11 @@ export function createFlowRunStore({
       starttime: row.starttime,
       endtime: row.endtime ?? null,
       triggertype: entry.trigger ?? row.triggertype ?? null,
+      triggerRow: clone(entry.triggerRow),
       correlationId: row.correlationid ?? null,
       errorCode: row.errorcode ?? null,
       errorMessage: row.errormessage ?? null,
+      failedAction: clone(entry.failedAction),
       definitionHash: entry.definitionHash ?? null,
       wait: clone(entry.wait),
       notResumable: entry.notResumable ?? null,
@@ -242,7 +253,7 @@ export function createFlowRunStore({
         status: 'Failed',
         error: { code: 'FlowRunNotFound', message: 'The child flow run is no longer in the run history.' },
       });
-    // A child without a recorded answer (a state of an earlier release) leaves only its status and error.
+    // A child whose row in the run history was edited to an end, which the Web API allows, leaves only its status and error.
     return TERMINAL.has(child.status)
       ? childOutcome({ status: child.status, error: { code: child.errorcode, message: child.errormessage } }, wait.id)
       : null;
@@ -296,11 +307,11 @@ export function createFlowRunStore({
 
   // Bounds: remove the oldest completed runs beyond keepRuns; drop journals and inputs of completed runs beyond keepJournals;
   // drop finished approvals beyond keepRuns (every Pending one stays).
-  // ponytail: state.simulator sections are structured-cloned on every incremental write, so these bounded sizes are what keep the per-write cost flat.
+  // ponytail: every write of a run visits the names of all kept runs, so these bounded sizes keep its cost flat.
   function pruneIn() {
     const all = runs(),
       rows = table();
-    const tracked = newestFirst(rows.filter((row) => localRun(row) && runEntry(row.flowrunid)));
+    const tracked = newestFirst(rows.filter((row) => localRun(row) && readEntry(row.flowrunid)));
     const remove = new Set(
       tracked
         .slice(keepRuns)
@@ -314,9 +325,8 @@ export function createFlowRunStore({
       }
     let pruned = 0;
     for (const row of tracked.filter((r) => !remove.has(r.flowrunid) && TERMINAL.has(r.status)).slice(keepJournals)) {
-      const entry = runEntry(row.flowrunid);
-      if (entry.journalPruned) continue;
-      Object.assign(entry, {
+      if (readEntry(row.flowrunid).journalPruned) continue;
+      Object.assign(runEntry(row.flowrunid), {
         journal: null,
         steps: null,
         input: null,
@@ -378,6 +388,7 @@ export function createFlowRunStore({
       secureInput = false,
       depth = 0,
       chain = null,
+      target = null,
     } = {}) {
       if (typeof processId !== 'string' || !processId)
         throw new DataError('A flow run needs its workflow id.', 400, 'InvalidRequest');
@@ -413,6 +424,7 @@ export function createFlowRunStore({
           ...(sealed ? { traceSealed: true } : {}),
           ...(depth ? { depth } : {}),
           ...(chain ? { chain: { id: chain.id, depth: chain.depth } } : {}),
+          ...(target?.entity ? { triggerRow: { table: target.entity, id: target.recordId ?? null } } : {}),
         };
         active.add(id);
       });
@@ -430,7 +442,7 @@ export function createFlowRunStore({
     },
     /** Whether closeResponse recorded the run. */
     responseClosed(runId) {
-      return runEntry(runId)?.responseClosed === true;
+      return readEntry(runId)?.responseClosed === true;
     },
 
     /** The AbortSignal of an open run (created on first use); cancel() aborts it. */
@@ -583,8 +595,9 @@ export function createFlowRunStore({
       });
     },
 
+    /** failedAction: the action that failed the run (flow-runtime.mjs failedActionOf). */
     /** outputs: a child run's Response ({ statusCode, headers, body }); the parent waiting on it resumes with it. */
-    async complete(runId, { status = 'Succeeded', error = null, outputs = null } = {}) {
+    async complete(runId, { status = 'Succeeded', error = null, outputs = null, failedAction = null } = {}) {
       if (!TERMINAL.has(status))
         throw new DataError('A completed flow run needs a terminal status.', 400, 'InvalidRequest');
       disarm(runId);
@@ -607,6 +620,7 @@ export function createFlowRunStore({
             : {}),
         });
         Object.assign(entry, { wait: null, input: null, parameters: null });
+        if (failedAction) entry.failedAction = clone(failedAction);
         delete entry.sealedInput;
         delete entry.answer;
         // Only a parent still Waiting on this child run is resumed (a cancelled parent is left alone).
@@ -651,12 +665,12 @@ export function createFlowRunStore({
 
     get: (runId) => view(runId),
     /** Whether the state still holds the run: a reset or a preset removes it. */
-    recorded: (runId) => runEntry(runId) !== undefined,
+    recorded: (runId) => readEntry(runId) !== undefined,
     list({ processId, status } = {}) {
       return newestFirst(
         visibleRows().filter(
           (row) =>
-            runEntry(row.flowrunid) &&
+            readEntry(row.flowrunid) &&
             (!processId || same(row.workflowid, processId)) &&
             (!status || row.status === status),
         ),
@@ -666,9 +680,9 @@ export function createFlowRunStore({
     waits({ state } = {}) {
       const at = now();
       return visibleRows()
-        .filter((row) => row.status === 'Waiting' && runEntry(row.flowrunid)?.wait)
+        .filter((row) => row.status === 'Waiting' && readEntry(row.flowrunid)?.wait)
         .map((row) => {
-          const wait = runEntry(row.flowrunid).wait;
+          const wait = readEntry(row.flowrunid).wait;
           return {
             runId: row.flowrunid,
             processId: row.workflowid,
@@ -687,23 +701,20 @@ export function createFlowRunStore({
     /** The recorded row-triggered runs of one trigger chain (flow-triggers.mjs counts them against maxChainRuns). */
     chainRuns: (chainId) =>
       (store.state.tables.flowrun ?? []).filter(
-        (row) =>
-          localRun(row) &&
-          row.triggertype === 'Automated' &&
-          store.state.simulator?.flowRuns?.[row.flowrunid]?.chain?.id === chainId,
+        (row) => localRun(row) && row.triggertype === 'Automated' && readEntry(row.flowrunid)?.chain?.id === chainId,
       ).length,
     /** Schedules the timers of every recorded wait again (after a restart or a state load) and recovers what the stopped
      * process left: interrupted runs end Failed and waits that already have their answer resume. Returns the number armed. */
     rearm() {
       let count = 0;
       for (const row of table())
-        if (localRun(row) && row.status === 'Running' && runEntry(row.flowrunid)) {
+        if (localRun(row) && row.status === 'Running' && readEntry(row.flowrunid)) {
           const id = row.flowrunid;
           if (!active.has(id) && !timers.has(id)) scheduleRecovery(id, null);
         }
       for (const wait of api.waits()) {
         if (timers.has(wait.runId)) continue;
-        if (resumeRun && endedWait({ entry: runEntry(wait.runId), wait })) scheduleRecovery(wait.runId, wait.id);
+        if (resumeRun && endedWait({ entry: readEntry(wait.runId), wait })) scheduleRecovery(wait.runId, wait.id);
         else if (wait.timeoutAt != null || wait.until != null) {
           arm(wait.runId, wait);
           count++;
@@ -906,6 +917,7 @@ export function createHostFlowRuns({
         code: 'FLOW_RUN_RESUME_FAILED',
         runId,
         error: { code: error.code ?? 'FlowResumeFailed', message: error.message },
+        ...(error.failedAction ? { failedAction: error.failedAction } : {}),
       });
       return null;
     }

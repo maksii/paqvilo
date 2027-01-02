@@ -1,6 +1,7 @@
 // @test-kind contract: Paqvilo's acceptance runner rules for proving an authored read abort, on invented CDP and page records
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { failureUrl } from '../lib/acceptance-evidence.mjs';
 import { oneProofPerRecord, reconcileIntentionalReadAbort } from '../lib/intentional-abort.mjs';
 // intentional-abort.mjs RECEIPT_SKEW_MS: how far apart the runner's two receipts of one send may lie.
 const RECEIPT_SKEW_MS = 250;
@@ -86,6 +87,33 @@ test('Authored cancellation requires the same aborted read, loaded caller and on
     alter(changed);
     assert.equal(reconcileIntentionalReadAbort(changed.failure, changed), null);
   }
+});
+test('The spelling of a query does not separate the failure from the browser record of the same read', () => {
+  const spelled = (written, failed, other = written) => {
+    const f = example();
+    f.failure.url = f.origin + '/items?' + failed;
+    f.cdpRecords[0].path = '/items?' + written;
+    f.cdpRecords[1].path = '/items?' + other;
+    f.sourceAborts[0].url = f.failure.url;
+    return reconcileIntentionalReadAbort(f.failure, f);
+  };
+  for (const [written, failed] of [
+    ['$top=50', '%24top=50'],
+    ['name=a%20b', 'name=a+b'],
+    ["$filter=name%20eq%20'a'", '%24filter=name+eq+%27a%27'],
+    // The runner's evidence holds no credential, and every value of a repeated name.
+    ['code=invented&id=1', 'code=%5Bredacted%5D&id=1'],
+    ['id=1&id=2', 'id=1&id=2'],
+    ['id=a%20b&id=2', 'id=a+b&id=2'],
+  ]) {
+    assert.equal(failureUrl(`http://127.0.0.1:8888/items?${written}`), `http://127.0.0.1:8888/items?${failed}`);
+    assert.ok(spelled(written, failed), written);
+  }
+  for (const other of ['id=2', 'id=1', 'id=2&id=1', 'id=1&id=2&id=2'])
+    assert.equal(spelled('id=1&id=2', other), null, `${other} is another read`);
+  assert.equal(spelled('$top=50', '%24top=51'), null, 'another value');
+  assert.equal(spelled('name=a%2Bb', 'name=a+b'), null, 'an encoded plus sign is no space');
+  assert.equal(spelled('$top=50', '%24top=50', '$top=51'), null, 'the replacement reads something else');
 });
 // A wall clock stepped back between two polls (lab night medium-20261119 saw ~1 s steps on WSL) makes the later poll's
 // wallTime earlier: the browser's monotonic timestamps still name the earliest completed read after the abort.

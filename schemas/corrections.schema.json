@@ -1,0 +1,1174 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Paqvilo corrections",
+  "description": "Local corrections of an exported portal and its Solutions (mirage/docs/corrections.md).",
+  "type": "object",
+  "properties": {
+    "corrections": {
+      "description": "One entry for each correction.",
+      "type": "array",
+      "items": {
+        "anyOf": [
+          { "$ref": "#/definitions/portalRecord" },
+          { "$ref": "#/definitions/environmentVariable" },
+          { "$ref": "#/definitions/environmentVariables" },
+          { "$ref": "#/definitions/column" },
+          { "$ref": "#/definitions/connectionReference" },
+          { "$ref": "#/definitions/pluginStep" },
+          { "$ref": "#/definitions/flow" },
+          { "$ref": "#/definitions/contact" },
+          { "$ref": "#/definitions/applicationUser" }
+        ]
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": ["corrections"],
+  "definitions": {
+    "portalRecord": {
+      "description": "A record of the portal.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "One table and one record, by name or id.",
+          "type": "object",
+          "properties": {
+            "publishingstate": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "webpage": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "webfile": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "weblinkset": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "weblink": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "pagetemplate": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "contentsnippet": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "webtemplate": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "sitesetting": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "webpageaccesscontrolrule": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "webrole": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "websiteaccess": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "sitemarker": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "basicform": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "basicformmetadata": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "list": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "tablepermission": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "advancedform": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "advancedformstep": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "advancedformmetadata": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "pollplacement": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "adplacement": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "botconsumer": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "columnpermissionprofile": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "columnpermission": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "redirect": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "publishingstatetransitionrule": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "shortcut": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "cloudflowconsumer": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "uxcomponent": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "serverlogic": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "website": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "websitelanguage": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "urlhistory": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "ad": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "poll": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "polloption": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+            "language": {
+              "description": "Code, name, LCID or id of the language, for a contentsnippet or a webpage.",
+              "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+            }
+          },
+          "additionalProperties": false,
+          "patternProperties": {
+            "^(?:adx_|mspp_)?(?:[Pp][Uu][Bb][Ll][Ii][Ss][Hh][Ii][Nn][Gg][Ss][Tt][Aa][Tt][Ee]|[Ww][Ee][Bb][Pp][Aa][Gg][Ee]|[Ww][Ee][Bb][Ff][Ii][Ll][Ee]|[Ww][Ee][Bb][Ll][Ii][Nn][Kk][Ss][Ee][Tt]|[Ww][Ee][Bb][Ll][Ii][Nn][Kk]|[Pp][Aa][Gg][Ee][Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]|[Cc][Oo][Nn][Tt][Ee][Nn][Tt][Ss][Nn][Ii][Pp][Pp][Ee][Tt]|[Ww][Ee][Bb][Tt][Ee][Mm][Pp][Ll][Aa][Tt][Ee]|[Ss][Ii][Tt][Ee][Ss][Ee][Tt][Tt][Ii][Nn][Gg]|[Ww][Ee][Bb][Pp][Aa][Gg][Ee][Aa][Cc][Cc][Ee][Ss][Ss][Cc][Oo][Nn][Tt][Rr][Oo][Ll][Rr][Uu][Ll][Ee]|[Ww][Ee][Bb][Rr][Oo][Ll][Ee]|[Ww][Ee][Bb][Ss][Ii][Tt][Ee][Aa][Cc][Cc][Ee][Ss][Ss]|[Ss][Ii][Tt][Ee][Mm][Aa][Rr][Kk][Ee][Rr]|[Bb][Aa][Ss][Ii][Cc][Ff][Oo][Rr][Mm]|[Bb][Aa][Ss][Ii][Cc][Ff][Oo][Rr][Mm][Mm][Ee][Tt][Aa][Dd][Aa][Tt][Aa]|[Ll][Ii][Ss][Tt]|[Tt][Aa][Bb][Ll][Ee][Pp][Ee][Rr][Mm][Ii][Ss][Ss][Ii][Oo][Nn]|[Aa][Dd][Vv][Aa][Nn][Cc][Ee][Dd][Ff][Oo][Rr][Mm]|[Aa][Dd][Vv][Aa][Nn][Cc][Ee][Dd][Ff][Oo][Rr][Mm][Ss][Tt][Ee][Pp]|[Aa][Dd][Vv][Aa][Nn][Cc][Ee][Dd][Ff][Oo][Rr][Mm][Mm][Ee][Tt][Aa][Dd][Aa][Tt][Aa]|[Pp][Oo][Ll][Ll][Pp][Ll][Aa][Cc][Ee][Mm][Ee][Nn][Tt]|[Aa][Dd][Pp][Ll][Aa][Cc][Ee][Mm][Ee][Nn][Tt]|[Bb][Oo][Tt][Cc][Oo][Nn][Ss][Uu][Mm][Ee][Rr]|[Cc][Oo][Ll][Uu][Mm][Nn][Pp][Ee][Rr][Mm][Ii][Ss][Ss][Ii][Oo][Nn][Pp][Rr][Oo][Ff][Ii][Ll][Ee]|[Cc][Oo][Ll][Uu][Mm][Nn][Pp][Ee][Rr][Mm][Ii][Ss][Ss][Ii][Oo][Nn]|[Rr][Ee][Dd][Ii][Rr][Ee][Cc][Tt]|[Pp][Uu][Bb][Ll][Ii][Ss][Hh][Ii][Nn][Gg][Ss][Tt][Aa][Tt][Ee][Tt][Rr][Aa][Nn][Ss][Ii][Tt][Ii][Oo][Nn][Rr][Uu][Ll][Ee]|[Ss][Hh][Oo][Rr][Tt][Cc][Uu][Tt]|[Cc][Ll][Oo][Uu][Dd][Ff][Ll][Oo][Ww][Cc][Oo][Nn][Ss][Uu][Mm][Ee][Rr]|[Uu][Xx][Cc][Oo][Mm][Pp][Oo][Nn][Ee][Nn][Tt]|[Ss][Ee][Rr][Vv][Ee][Rr][Ll][Oo][Gg][Ii][Cc]|[Ww][Ee][Bb][Ss][Ii][Tt][Ee]|[Ww][Ee][Bb][Ss][Ii][Tt][Ee][Ll][Aa][Nn][Gg][Uu][Aa][Gg][Ee]|[Uu][Rr][Ll][Hh][Ii][Ss][Tt][Oo][Rr][Yy]|[Aa][Dd]|[Pp][Oo][Ll][Ll]|[Pp][Oo][Ll][Ll][Oo][Pp][Tt][Ii][Oo][Nn]|[Ee][Nn][Tt][Ii][Tt][Yy][Ff][Oo][Rr][Mm]|[Ee][Nn][Tt][Ii][Tt][Yy][Ff][Oo][Rr][Mm][Mm][Ee][Tt][Aa][Dd][Aa][Tt][Aa]|[Ee][Nn][Tt][Ii][Tt][Yy][Ll][Ii][Ss][Tt]|[Ee][Nn][Tt][Ii][Tt][Yy][Pp][Ee][Rr][Mm][Ii][Ss][Ss][Ii][Oo][Nn]|[Ww][Ee][Bb][Ff][Oo][Rr][Mm]|[Ww][Ee][Bb][Ff][Oo][Rr][Mm][Ss][Tt][Ee][Pp]|[Ww][Ee][Bb][Ff][Oo][Rr][Mm][Mm][Ee][Tt][Aa][Dd][Aa][Tt][Aa])$": {
+              "type": "string",
+              "pattern": "^[^*]*[^*\\s][^*]*$"
+            }
+          }
+        },
+        "field": { "description": "The column, with or without its prefix.", "type": "string", "pattern": "[^\\s]" },
+        "expect": {
+          "description": "The value that the source has now; with another one the entry changes nothing. For purpose local-only, any stands for every value.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            { "type": "null" },
+            {
+              "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+              "type": "object",
+              "properties": {
+                "file": { "type": "string", "pattern": "[^\\s]" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            },
+            {
+              "description": "What the export has, without the profile.",
+              "type": "object",
+              "properties": { "export": { "enum": [true] } },
+              "additionalProperties": false,
+              "required": ["export"]
+            },
+            {
+              "description": "The hash of a large value.",
+              "type": "object",
+              "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" } },
+              "additionalProperties": false,
+              "required": ["sha256"]
+            }
+          ]
+        },
+        "set": {
+          "description": "The value that the local run has instead.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            {
+              "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+              "type": "object",
+              "properties": {
+                "file": { "type": "string", "pattern": "[^\\s]" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            },
+            {
+              "description": "What the export has, without the profile.",
+              "type": "object",
+              "properties": { "export": { "enum": [true] } },
+              "additionalProperties": false,
+              "required": ["export"]
+            }
+          ]
+        },
+        "replace": {
+          "description": "Replaces parts of a text: all of the steps, or none.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "find": { "type": "string", "pattern": "[\\s\\S]" },
+                  "with": { "type": "string" },
+                  "count": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false,
+                "required": ["find", "with"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "after": { "type": "string", "pattern": "[^\\s]" },
+                  "before": { "type": "string", "pattern": "[^\\s]" },
+                  "with": { "type": "string" }
+                },
+                "additionalProperties": false,
+                "required": ["after", "before", "with"]
+              }
+            ]
+          },
+          "minItems": 1
+        },
+        "include": {
+          "description": "Adds names to a list, or roles to a record.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+          "minItems": 1
+        },
+        "exclude": {
+          "description": "Takes names out of a list, or roles from a record.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+          "minItems": 1
+        },
+        "active": { "description": "Switches the record on or off.", "type": "boolean" },
+        "create": {
+          "description": "Adds a record with these fields.",
+          "type": "object",
+          "properties": {
+            "id": { "type": "string", "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$" }
+          },
+          "additionalProperties": {
+            "anyOf": [
+              { "type": ["string", "number", "boolean"] },
+              { "type": "array", "items": { "type": ["string", "number", "boolean"] } },
+              {
+                "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+                "type": "object",
+                "properties": {
+                  "file": { "type": "string", "pattern": "[^\\s]" },
+                  "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+                },
+                "additionalProperties": false,
+                "required": ["file"]
+              }
+            ]
+          }
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target"]
+    },
+    "environmentVariable": {
+      "description": "An environment variable.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the entry changes.",
+          "type": "object",
+          "properties": { "environmentVariable": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" } },
+          "additionalProperties": false,
+          "required": ["environmentVariable"]
+        },
+        "expect": {
+          "description": "The value that the source has now; with another one the entry changes nothing. For purpose local-only, any stands for every value.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            { "type": "null" },
+            {
+              "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+              "type": "object",
+              "properties": {
+                "file": { "type": "string", "pattern": "[^\\s]" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            },
+            {
+              "description": "What the export has, without the profile.",
+              "type": "object",
+              "properties": { "export": { "enum": [true] } },
+              "additionalProperties": false,
+              "required": ["export"]
+            },
+            {
+              "description": "The hash of a large value.",
+              "type": "object",
+              "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" } },
+              "additionalProperties": false,
+              "required": ["sha256"]
+            }
+          ]
+        },
+        "set": {
+          "description": "The value that the local run has instead.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            {
+              "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+              "type": "object",
+              "properties": {
+                "file": { "type": "string", "pattern": "[^\\s]" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            },
+            {
+              "description": "What the export has, without the profile.",
+              "type": "object",
+              "properties": { "export": { "enum": [true] } },
+              "additionalProperties": false,
+              "required": ["export"]
+            }
+          ]
+        },
+        "create": {
+          "description": "Declares what no Solution has.",
+          "type": "object",
+          "properties": {
+            "type": { "enum": ["string", "number", "boolean", "json", "datasource", "secret"] },
+            "value": { "type": ["string", "number", "boolean"] },
+            "label": { "type": "string", "pattern": "[^\\s]" }
+          },
+          "additionalProperties": false,
+          "required": ["type"]
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target"]
+    },
+    "environmentVariables": {
+      "description": "Several environment variables with one explanation. Each has its own status, under <id>:<variable>.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "targets": {
+          "description": "A list of variables that all get the same change, or a map with what each of them states itself.",
+          "type": "object",
+          "properties": {
+            "environmentVariable": {
+              "anyOf": [
+                { "type": "array", "items": { "type": "string", "pattern": "^[A-Za-z][\\w.\\-]*$" }, "minItems": 1 },
+                {
+                  "type": "object",
+                  "propertyNames": { "pattern": "^[A-Za-z][\\w.\\-]*$" },
+                  "additionalProperties": {
+                    "anyOf": [
+                      { "type": "null" },
+                      {
+                        "type": "object",
+                        "properties": {
+                          "expect": {
+                            "description": "The value that the source has now; with another one the entry changes nothing. For purpose local-only, any stands for every value.",
+                            "anyOf": [
+                              { "type": ["string", "number", "boolean"] },
+                              { "type": "null" },
+                              {
+                                "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+                                "type": "object",
+                                "properties": {
+                                  "file": { "type": "string", "pattern": "[^\\s]" },
+                                  "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+                                },
+                                "additionalProperties": false,
+                                "required": ["file"]
+                              },
+                              {
+                                "description": "What the record has with that deployment profile.",
+                                "type": "object",
+                                "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+                                "additionalProperties": false,
+                                "required": ["profile"]
+                              },
+                              {
+                                "description": "What the export has, without the profile.",
+                                "type": "object",
+                                "properties": { "export": { "enum": [true] } },
+                                "additionalProperties": false,
+                                "required": ["export"]
+                              },
+                              {
+                                "description": "The hash of a large value.",
+                                "type": "object",
+                                "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" } },
+                                "additionalProperties": false,
+                                "required": ["sha256"]
+                              }
+                            ]
+                          },
+                          "set": {
+                            "description": "The value that the local run has instead.",
+                            "anyOf": [
+                              { "type": ["string", "number", "boolean"] },
+                              {
+                                "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+                                "type": "object",
+                                "properties": {
+                                  "file": { "type": "string", "pattern": "[^\\s]" },
+                                  "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+                                },
+                                "additionalProperties": false,
+                                "required": ["file"]
+                              },
+                              {
+                                "description": "What the record has with that deployment profile.",
+                                "type": "object",
+                                "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+                                "additionalProperties": false,
+                                "required": ["profile"]
+                              },
+                              {
+                                "description": "What the export has, without the profile.",
+                                "type": "object",
+                                "properties": { "export": { "enum": [true] } },
+                                "additionalProperties": false,
+                                "required": ["export"]
+                              }
+                            ]
+                          },
+                          "create": {
+                            "description": "Declares what no Solution has.",
+                            "type": "object",
+                            "properties": {
+                              "type": { "enum": ["string", "number", "boolean", "json", "datasource", "secret"] },
+                              "value": { "type": ["string", "number", "boolean"] },
+                              "label": { "type": "string", "pattern": "[^\\s]" }
+                            },
+                            "additionalProperties": false
+                          },
+                          "changesAccess": { "type": "boolean" },
+                          "optional": { "type": "boolean" }
+                        },
+                        "additionalProperties": false
+                      }
+                    ]
+                  }
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": ["environmentVariable"]
+        },
+        "expect": {
+          "description": "The value that the source has now; with another one the entry changes nothing. For purpose local-only, any stands for every value.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            { "type": "null" },
+            {
+              "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+              "type": "object",
+              "properties": {
+                "file": { "type": "string", "pattern": "[^\\s]" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            },
+            {
+              "description": "What the export has, without the profile.",
+              "type": "object",
+              "properties": { "export": { "enum": [true] } },
+              "additionalProperties": false,
+              "required": ["export"]
+            },
+            {
+              "description": "The hash of a large value.",
+              "type": "object",
+              "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" } },
+              "additionalProperties": false,
+              "required": ["sha256"]
+            }
+          ]
+        },
+        "set": {
+          "description": "The value that the local run has instead.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            {
+              "description": "A file relative to the corrections file. When given, sha256 must match its exact bytes.",
+              "type": "object",
+              "properties": {
+                "file": { "type": "string", "pattern": "[^\\s]" },
+                "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" }
+              },
+              "additionalProperties": false,
+              "required": ["file"]
+            },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            },
+            {
+              "description": "What the export has, without the profile.",
+              "type": "object",
+              "properties": { "export": { "enum": [true] } },
+              "additionalProperties": false,
+              "required": ["export"]
+            }
+          ]
+        },
+        "create": {
+          "description": "Declares what no Solution has.",
+          "type": "object",
+          "properties": {
+            "type": { "enum": ["string", "number", "boolean", "json", "datasource", "secret"] },
+            "value": { "type": ["string", "number", "boolean"] },
+            "label": { "type": "string", "pattern": "[^\\s]" }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "targets"]
+    },
+    "column": {
+      "description": "A column that the export lacks.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the entry changes.",
+          "type": "object",
+          "properties": { "column": { "type": "string", "pattern": "^[A-Za-z]\\w*\\.[A-Za-z]\\w*$" } },
+          "additionalProperties": false,
+          "required": ["column"]
+        },
+        "create": {
+          "description": "Declares what no Solution has.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "enum": [
+                "string",
+                "memo",
+                "integer",
+                "bigint",
+                "decimal",
+                "double",
+                "money",
+                "boolean",
+                "datetime",
+                "choice",
+                "choices",
+                "lookup",
+                "uniqueidentifier"
+              ]
+            },
+            "label": { "type": "string", "pattern": "[^\\s]" },
+            "schemaName": { "type": "string", "pattern": "[^\\s]" },
+            "required": { "type": "boolean" },
+            "maxLength": { "type": "integer", "minimum": 0 },
+            "precision": { "type": "integer", "minimum": 0 },
+            "targets": { "type": "array", "items": { "type": "string", "pattern": "^[a-z]\\w*$" }, "minItems": 1 },
+            "relationship": { "type": "string", "pattern": "^[A-Za-z][\\w.\\-]*$" },
+            "navigation": { "type": "string", "pattern": "^[A-Za-z][\\w.\\-]*$" },
+            "options": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": { "value": { "type": "integer" }, "label": { "type": "string", "pattern": "[^\\s]" } },
+                "additionalProperties": false,
+                "required": ["value", "label"]
+              },
+              "minItems": 1
+            },
+            "optionSet": { "type": "string", "pattern": "[^\\s]" }
+          },
+          "additionalProperties": false,
+          "required": ["type"]
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target", "create"]
+    },
+    "connectionReference": {
+      "description": "A connection reference.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the entry changes.",
+          "type": "object",
+          "properties": { "connectionReference": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" } },
+          "additionalProperties": false,
+          "required": ["connectionReference"]
+        },
+        "expect": {
+          "description": "The value that the source has now; with another one the entry changes nothing. For purpose local-only, any stands for every value.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            { "type": "null" },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            }
+          ]
+        },
+        "set": {
+          "description": "The id of a connection of the setting connections.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            {
+              "description": "What the record has with that deployment profile.",
+              "type": "object",
+              "properties": { "profile": { "type": "string", "pattern": "[^\\s]" } },
+              "additionalProperties": false,
+              "required": ["profile"]
+            }
+          ]
+        },
+        "create": {
+          "description": "Declares what no Solution has.",
+          "type": "object",
+          "properties": {
+            "connectorId": { "type": "string", "pattern": "[^\\s]" },
+            "connectionId": { "type": "string", "pattern": "[^\\s]" }
+          },
+          "additionalProperties": false,
+          "required": ["connectorId", "connectionId"]
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target"]
+    },
+    "pluginStep": {
+      "description": "A plug-in step.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the entry changes.",
+          "type": "object",
+          "properties": { "pluginStep": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" } },
+          "additionalProperties": false,
+          "required": ["pluginStep"]
+        },
+        "expect": {
+          "description": "The present type; null when the export names none that the assembly has.",
+          "anyOf": [
+            { "type": "string", "pattern": "[^\\s]" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "type": "string", "pattern": "[^\\s]" },
+                "assembly": { "type": "string", "pattern": "[^\\s]" }
+              },
+              "additionalProperties": false,
+              "required": ["type", "assembly"]
+            },
+            { "type": "null" }
+          ]
+        },
+        "set": {
+          "description": "The plug-in type that the step calls, by its full name or id.",
+          "anyOf": [
+            { "type": "string", "pattern": "[^\\s]" },
+            {
+              "type": "object",
+              "properties": {
+                "type": { "type": "string", "pattern": "[^\\s]" },
+                "assembly": { "type": "string", "pattern": "[^\\s]" }
+              },
+              "additionalProperties": false,
+              "required": ["type", "assembly"]
+            }
+          ]
+        },
+        "create": {
+          "description": "Declares what no Solution has.",
+          "type": "object",
+          "properties": {
+            "message": { "type": "string", "pattern": "^[A-Za-z][\\w.\\-]*$" },
+            "table": { "type": "string", "pattern": "^[a-z]\\w*$" },
+            "stage": { "enum": ["PreValidation", "PreOperation", "PostOperation"] },
+            "mode": { "enum": ["Synchronous", "Asynchronous"] },
+            "type": {
+              "anyOf": [
+                { "type": "string", "pattern": "[^\\s]" },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": { "type": "string", "pattern": "[^\\s]" },
+                    "assembly": { "type": "string", "pattern": "[^\\s]" }
+                  },
+                  "additionalProperties": false,
+                  "required": ["type", "assembly"]
+                }
+              ]
+            },
+            "assembly": { "type": "string", "pattern": "[^\\s]" },
+            "rank": { "type": "integer", "minimum": 0 },
+            "filteringAttributes": { "type": "array", "items": { "type": "string", "pattern": "^[a-z]\\w*$" } },
+            "images": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "alias": { "type": "string", "pattern": "[^\\s]" },
+                  "type": { "enum": ["PreImage", "PostImage", "Both"] },
+                  "attributes": { "type": "array", "items": { "type": "string", "pattern": "^[a-z]\\w*$" } },
+                  "messagePropertyName": { "type": "string", "pattern": "[^\\s]" }
+                },
+                "additionalProperties": false,
+                "required": ["alias", "type"]
+              }
+            },
+            "configuration": { "type": "string" }
+          },
+          "additionalProperties": false,
+          "required": ["message", "stage", "type"]
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target"]
+    },
+    "flow": {
+      "description": "One value inside the definition of a cloud flow.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the entry changes.",
+          "type": "object",
+          "properties": { "flow": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" } },
+          "additionalProperties": false,
+          "required": ["flow"]
+        },
+        "field": {
+          "description": "JSON pointer of the value, from the root of the exported file.",
+          "type": "string",
+          "pattern": "^(?:\\/(?:[^~\\/]|~[01])+)+$"
+        },
+        "expect": {
+          "description": "The value that the source has now; with another one the entry changes nothing. For purpose local-only, any stands for every value.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            { "type": "null" },
+            { "type": "object", "properties": { "json": {} }, "additionalProperties": false, "required": ["json"] },
+            {
+              "description": "The hash of a large value.",
+              "type": "object",
+              "properties": { "sha256": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" } },
+              "additionalProperties": false,
+              "required": ["sha256"]
+            }
+          ]
+        },
+        "set": {
+          "description": "The value that the local run has instead; null for none.",
+          "anyOf": [
+            { "type": ["string", "number", "boolean"] },
+            { "type": "null" },
+            { "type": "object", "properties": { "json": {} }, "additionalProperties": false, "required": ["json"] }
+          ]
+        },
+        "replace": {
+          "description": "Replaces parts of a text: all of the steps, or none.",
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "find": { "type": "string", "pattern": "[\\s\\S]" },
+                  "with": { "type": "string" },
+                  "count": { "type": "integer", "minimum": 1 }
+                },
+                "additionalProperties": false,
+                "required": ["find", "with"]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "after": { "type": "string", "pattern": "[^\\s]" },
+                  "before": { "type": "string", "pattern": "[^\\s]" },
+                  "with": { "type": "string" }
+                },
+                "additionalProperties": false,
+                "required": ["after", "before", "with"]
+              }
+            ]
+          },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target", "field"]
+    },
+    "contact": {
+      "description": "The web roles of a contact.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the entry changes.",
+          "type": "object",
+          "properties": { "contact": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" } },
+          "additionalProperties": false,
+          "required": ["contact"]
+        },
+        "include": {
+          "description": "Adds names to a list, or roles to a record.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+          "minItems": 1
+        },
+        "exclude": {
+          "description": "Takes names out of a list, or roles from a record.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target"]
+    },
+    "applicationUser": {
+      "description": "The security roles of the local user of an application.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "A name of its own, which the reports use.",
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][\\w.\\-]*$"
+        },
+        "purpose": {
+          "description": "matches-live (as on the hosted site), fixes-defect (better than the hosted site) or local-only.",
+          "enum": ["matches-live", "fixes-defect", "local-only"]
+        },
+        "reason": {
+          "description": "Why the correction is needed, for a reader who does not know the portal.",
+          "type": "string",
+          "pattern": "[^\\s]"
+        },
+        "defect": {
+          "description": "The link or number under which the owners of the portal know the defect. Required for fixes-defect.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "evidence": {
+          "description": "Where and when you saw it on the hosted site. Required for matches-live.",
+          "anyOf": [{ "type": "string", "pattern": "[^\\s]" }, { "type": "integer" }]
+        },
+        "profiles": {
+          "description": "The deployment profiles for which it applies. Without it: every one, and a start without a profile.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^\\s]" },
+          "minItems": 1
+        },
+        "changesAccess": {
+          "description": "true states that the entry changes who may read or write.",
+          "type": "boolean"
+        },
+        "optional": {
+          "description": "true lets the file that the entry names be missing: the entry then changes nothing, and a warning says so. Not with changesAccess.",
+          "type": "boolean"
+        },
+        "target": {
+          "description": "What the entry changes.",
+          "type": "object",
+          "properties": { "applicationUser": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" } },
+          "additionalProperties": false,
+          "required": ["applicationUser"]
+        },
+        "expect": {
+          "description": "The roles that the user has now.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" }
+        },
+        "set": {
+          "description": "The roles that the user has instead.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" }
+        },
+        "include": {
+          "description": "Adds names to a list, or roles to a record.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+          "minItems": 1
+        },
+        "exclude": {
+          "description": "Takes names out of a list, or roles from a record.",
+          "type": "array",
+          "items": { "type": "string", "pattern": "^[^*]*[^*\\s][^*]*$" },
+          "minItems": 1
+        }
+      },
+      "additionalProperties": false,
+      "required": ["id", "purpose", "reason", "target"]
+    }
+  }
+}

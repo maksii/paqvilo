@@ -551,22 +551,6 @@ for (const [standalone, steps] of [
     assert.equal(refused.status, 400);
   });
 
-  test(`${host}: a state saved by an earlier version keeps the facts its mappings still have`, async (t) => {
-    const site = await project(t);
-    let sim = await site.start(standalone);
-    await changeColumns(sim, site.time);
-    const before = await definitions(sim, SOURCE_TABLES);
-    // An earlier version kept them on the mapping alone.
-    await sim.store.transact(() => {
-      delete sim.store.state.dataverse.tableFacts;
-    });
-    await sim.close();
-    sim = await site.start(standalone);
-    const after = await definitions(sim, SOURCE_TABLES);
-    for (const name of SOURCE_TABLES) assert.deepEqual(after[name].Attributes, before[name].Attributes);
-    assert.deepEqual(after.new_item.Keys, before.new_item.Keys);
-  });
-
   test(`${host}: the message filters of an N:N relationship come and go with it`, async (t) => {
     const site = await project(t);
     const sim = await site.start(standalone);

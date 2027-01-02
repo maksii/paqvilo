@@ -1,6 +1,7 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { scanSolutionSources, buildSolutionSchema, withoutSolutions } from './solution-schema.mjs';
 import { solutionSideFileHashes } from './solution-content-fingerprint.mjs';
+import { withCorrectedSolution } from './deployment-profiles.mjs';
 import { importSolutionMetadata } from './solution-metadata.mjs';
 import { importSolutionData } from './solution-data.mjs';
 import { importOperationWorkflows } from './exported-operations.mjs';
@@ -34,10 +35,17 @@ async function readOrganizationSources({
   pluginAssemblyBuilds = null,
   pluginAssemblySources = null,
   selectedPluginRoot = null,
+  // The loaded deployment profile, whose corrections of the Solutions apply; reports of the plain sources pass none.
+  profiles = null,
+  // The observed settings in force: the SDK messages, rule ownership and plug-in sources that the Solutions do not state.
+  observed = null,
 } = {}) {
-  const scan = withoutSolutions(
-    await scanSolutionSources(solutionRoots, { order: solutionOrder, cacheFile, analysisLimits }),
-    uninstalled,
+  const scan = await withCorrectedSolution(
+    profiles,
+    withoutSolutions(
+      await scanSolutionSources(solutionRoots, { order: solutionOrder, cacheFile, analysisLimits }),
+      uninstalled,
+    ),
   );
   const sideHashes = solutionSideFileHashes(scan.layers, scan.cache);
   const schema = buildSolutionSchema(scan, { lcid, sideHashes });
@@ -46,6 +54,7 @@ async function readOrganizationSources({
       scan,
       schema,
       sideHashes,
+      observed,
       lcid,
       pluginAssemblyBuilds,
       pluginAssemblySources,

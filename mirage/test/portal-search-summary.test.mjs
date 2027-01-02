@@ -278,30 +278,48 @@ test('a miss, a silent provider and an empty body answer the captured shapes', a
   assert.equal(await missing.text(), '');
 });
 
-test('summarystream answers the summary as text/event-stream partial messages', async (t) => {
+// @test-kind observation: recorded 2027-01-01, two runs on a hosted standard Bootstrap 3 site and two on an enhanced Bootstrap 5 site: the pieces, then the whole answer with its titles and "Success", then [DONE]; the standard site maps a citation to the page title
+test('summarystream ends with the whole answer and [DONE]', async (t) => {
   const { sim, request } = await site(t);
-  const res = await request({
-    target: '/_api/search/v1.0/summarystream',
-    body: JSON.stringify({ UserQuery: 'lantern', KeyWords: 'lantern' }),
-    headers: { 'content-type': 'application/json' },
-  });
-  assert.equal(res.status, 200);
-  assert.equal(res.headers.get('content-type'), 'text/event-stream');
-  const events = (await res.text())
-    .split('\n\n')
-    .filter(Boolean)
-    .map((event) => {
+  const stream = async (query) => {
+    const res = await request({
+      target: '/_api/search/v1.0/summarystream',
+      body: JSON.stringify({ UserQuery: query, KeyWords: query }),
+      headers: { 'content-type': 'application/json' },
+    });
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('content-type'), 'text/event-stream');
+    const events = (await res.text()).split('\n\n');
+    assert.deepEqual(events.splice(-2), ['data: [DONE]', '']);
+    return events.map((event) => {
       assert.match(event, /^data: /);
       return JSON.parse(event.slice('data: '.length));
     });
+  };
+  const events = await stream('lantern');
+  const whole = events.pop();
   assert.ok(events.length > 1);
   assert.deepEqual(Object.keys(events[0]), keys);
   assert.deepEqual([events[0].SummaryTitle, events[0].SearchTitle], ['Summarized by AI', 'Other results']);
   assert.deepEqual([events[1].SummaryTitle, events[1].SearchTitle], [null, null]);
-  assert.ok(events.every((event) => event.ResponseStatus.Message === 'Partial Message'));
+  assert.ok(events.every((event) => event.ResponseStatus.Message === 'Partial Message' && !event.Citations));
   const text = events.map((event) => event.Summary).join('');
   assert.ok(text.startsWith('Lanterns are described. [[1]]('));
   assert.match(text, new RegExp(`\\]\\(${sim.url}/(?:guide|catalogue)/\\)`));
+  assert.deepEqual(Object.keys(whole), keys);
+  assert.deepEqual(
+    [whole.Summary, whole.SummaryTitle, whole.SearchTitle, whole.ResponseStatus.Message],
+    [text, 'Summarized by AI', 'Other results', 'Success'],
+  );
+  assert.ok(Object.values(whole.Citations).every((url) => url.startsWith(sim.url)));
+  assert.deepEqual(Object.values(whole.CitationTitleMapping).sort(), [
+    'Invented lantern guide',
+    'Invented lanterns catalogue',
+  ]);
+  const [nothing, ...rest] = await stream('zzabsent');
+  assert.deepEqual(rest, []);
+  assert.equal(nothing.Summary, nothing.ErrorMessage);
+  assert.equal(nothing.ResponseStatus.Message, 'No relevant chunks found in dataverse.');
 });
 
 // @test-kind observation: hosted session F3 (summary-F3.md API-05d, ai-base, ai-admin and ai-xrw captures of runs a and b): without X-Requested-With an anonymous request answers the platform's 500 error page and a signed-in one 401; with it, a request without a token answers 401; nothing reaches the provider

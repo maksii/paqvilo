@@ -37,3 +37,34 @@ test('a subgrid dialog title configured with markup renders that markup in its h
   const edit = heading(grid, 'modal-form modal-form-edit');
   assert.ok(edit.endsWith('><b>Edit</b> child</h1>'), edit);
 });
+
+// @test-kind observation: hosted Bootstrap 3 basic-form subgrids recorded 2027-01-01 (three on one page), whose dialog texts the management app saved as entries with an empty value
+test('dialog texts that are saved blank keep the default headings, spinner, buttons and sizes', async () => {
+  const blank = text('');
+  const form = (Size) => ({ Title: blank, LoadingMessage: blank, DismissButtonSrText: blank, Size });
+  const dialogs = (grid) =>
+    grid.split('<section ').filter((part) => /modal-(?:form-(?:insert|edit|details)|delete|error)/.test(part));
+  const configured = dialogs(
+    await subgridHtml({
+      CreateFormDialog: form(1),
+      EditFormDialog: form(1),
+      DetailsFormDialog: form(1),
+      DeleteDialog: {
+        Title: blank,
+        PrimaryButtonText: blank,
+        CloseButtonText: blank,
+        DismissButtonSrText: blank,
+        Size: 0,
+      },
+      ErrorDialog: { Title: blank, Body: blank, CloseButtonText: blank, DismissButtonSrText: blank, Size: 0 },
+    }),
+  );
+  assert.equal(configured.length, 5);
+  assert.match(configured[0], /<h1[^>]*><span class='fa fa-pencil-square-o' aria-hidden='true'><\/span> Create<\/h1>/);
+  assert.match(
+    configured[0],
+    /<div class="modal-lg modal-dialog">[^]*<div class="form-loading"><span class="fa fa-spinner/,
+  );
+  assert.match(configured[3], /aria-label="Delete"[^]*<div class="modal-dialog">/);
+  assert.deepEqual(configured, dialogs(await subgridHtml({})));
+});

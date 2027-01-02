@@ -13,6 +13,8 @@ import { MIRAGE_SETTINGS, catalogueKeys, parseSetting, portalKeys, projectKeys }
 import { validateOperationOverrides } from '../mirage/lib/operation-catalogue.mjs';
 import { observedConfig, resolveProjectConfig } from '../mirage/lib/project-config.mjs';
 import '../mirage/lib/settings-contracts.mjs';
+import { resolveDeploymentProfiles } from '../mirage/lib/deployment-profiles.mjs';
+import { startupProfiles } from '../mirage/lib/startup-profiles.mjs';
 import { makeTemporaryDirectory } from '../mirage/testing/owned-fixture.mjs';
 import { SETTING_SHAPES } from '../scripts/config-schema-shapes.mjs';
 import { schemaFiles } from '../scripts/config-schemas.mjs';
@@ -102,6 +104,8 @@ function markdownFiles(folder) {
 
 // Blocks that show another file than a catalogue or a project file, by guide and first key.
 const OTHER_FILES = new Set([
+  'accepted-findings.md acceptedFindings', // a file of accepted findings
+  'corrections.md corrections', // a file of corrections
   'deployment-profiles.md adx_webfile', // a deployment profile of the export
   'deployment-profiles.md dev', // one entry of deploymentProfiles.profiles
   'docker.md services', // a compose file
@@ -294,7 +298,11 @@ const parserOf = (key) => (value) => {
   parseSetting(key, value, { base: folder });
   // For these two the parser of the table only looks at the outside; the runtime and the project loader read the rest.
   if (key === 'operations') validateOperationOverrides(value);
-  if (key === 'observed') observedConfig(value);
+  // A site names its deployment profiles, which makes the values of each profile complete.
+  if (key === 'observed')
+    observedConfig(value, 'observed', {
+      deploymentProfiles: { profiles: Object.fromEntries(Object.keys(value?.profiles ?? {}).map((id) => [id, {}])) },
+    });
 };
 
 test('every setting has a sample', () => {
@@ -379,6 +387,19 @@ test('the schemas refuse what the parsers refuse by a fixed pattern or list', ()
       (state) => ({ enhancedReadGrants: [{ webRoleId: guid, privilege: 'prvReadAccount', state }] }),
       ['missing', 'granted', 'invalid-filter'],
       ['denied', 'unknown'],
+    ],
+    [
+      'preStart',
+      (input) => [{ command: ['node', 'a.mjs'], inputs: ['a', input], outputs: ['b'] }],
+      ['src', '../shared', '..', '!../shared/obj', 'src/..', '../src/**/*.cs', '!src/**', 'a b'].map((path) => ({
+        sourceRoot: path,
+      })),
+      [
+        ...['/src', '!/src', '\\src', '\\\\host\\src', 'C:\\src', 'c:src', '!C:/src'],
+        ...['src/*/..', '!src/**/../a', 'a?\\..', '', ' ', '!', '! ', 'a\nb', 'a\0', 1, null, ['src']],
+      ]
+        .map((path) => ({ sourceRoot: path }))
+        .concat({ sourceRoot: 'src', other: true }, { source: 'src' }, {}, 1),
     ],
     ['companionServices', (logFile) => service({ logFile }), ['a.log', 'logs/My out.LOG', 'a\\b.log', true]],
     [
@@ -549,6 +570,21 @@ test('the entries of a project file: the schema knows every key that the loader 
       key,
     );
   }
+});
+
+test('a profile that extends null is refused by the schemas as the loaders refuse it', () => {
+  const startup = { profiles: { base: {}, own: { extends: null } } };
+  const deployment = {
+    deploymentProfiles: { profiles: { base: { pages: 'base.yml' }, own: { extends: null, pages: 'own.yml' } } },
+  };
+  for (const mirage of [startup, deployment]) {
+    const site = { sites: { contoso: { source: 'portal', environments: { local: 'http://127.0.0.1:1' }, mirage } } };
+    assert.notDeepEqual(schemaErrors(catalogue, catalogue, site), [], JSON.stringify(mirage));
+  }
+  const portal = { version: 2, portals: [{ id: 'main', path: 'portal', ...deployment }] };
+  assert.notDeepEqual(schemaErrors(project, project, portal), []);
+  assert.throws(() => resolveDeploymentProfiles(deployment.deploymentProfiles, ROOT), /extends/);
+  assert.throws(() => startupProfiles(startup.profiles, 'profiles', ROOT), /extends/);
 });
 
 test('new files name the schema of the installed package', async (t) => {

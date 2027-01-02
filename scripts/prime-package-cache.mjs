@@ -8,8 +8,8 @@ import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
 import { answerHelp } from './script-help.mjs';
 import { createWorkFolder, releaseOnExit, releaseWorkFolder, sweepWorkFolders } from './work-folders.mjs';
 
-/** The work folders this script creates in .paqvilo/distribution, and the script a process that owns one runs. */
-export const CACHE_WORK = { prefix: 'cache-', scripts: ['prime-package-cache.mjs'] };
+/** The work folders this script creates in .paqvilo/distribution. */
+export const CACHE_WORK = { prefix: 'cache-' };
 
 export function cacheSpecs(lock, example) {
   return [
@@ -66,7 +66,7 @@ export async function withPreparation(
   body,
   { keep = process.env.PAQVILO_KEEP_WORK === '1', events = process, ...sweep } = {},
 ) {
-  await sweepWorkFolders(parent, CACHE_WORK, sweep);
+  sweepWorkFolders(parent, CACHE_WORK, sweep);
   const preparation = createWorkFolder(parent, CACHE_WORK.prefix);
   const release = () => releaseWorkFolder(preparation, { keep, label: 'cache', ...sweep });
   const finish = releaseOnExit(release, { events });

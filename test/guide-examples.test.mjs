@@ -3,11 +3,17 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { smallPortal } from './helpers/small-portal.mjs';
+import { createPortalRenderer } from '../mirage/lib/liquid.mjs';
+import { correctionsSite } from '../mirage/test/support/corrections-site.mjs';
 import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
 import { SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { hostedCli } from './helpers/cli-host.mjs';
+import { ID, siteRecords } from '../mirage/test/support/corrections-site.mjs';
+import { correctedSolution } from '../mirage/test/support/corrections-solution.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = (file) => fs.readFileSync(path.join(root, file), 'utf8').replaceAll('\r\n', '\n');
@@ -31,6 +37,31 @@ test('the data generate example runs with the pack next to it', { timeout: SCENA
   };
   assert.deepEqual(await generate(), { added: 2, alreadyPresent: 0 });
   assert.deepEqual(await generate('--count', 'items=20'), { added: 18, alreadyPresent: 2 }, 'as the text says');
+});
+
+test('the corrections example applies, and its repaired script holds any title', async (t) => {
+  const [settings, entries] = blocks(section(read('mirage/docs/corrections.md'), 'Example'), 'yaml').map((text) =>
+    parse(text),
+  );
+  assert.equal(settings.sites.sample.mirage.corrections, 'corrections/site.yml');
+  const site = await correctionsSite(t);
+  const { row, portal } = await site.load(entries.corrections);
+  assert.deepEqual(
+    entries.corrections.map(({ id }) => [id, row(id).status]),
+    [
+      ['report-title-quotes', 'applied'],
+      ['order-status-column', 'applied'],
+      ['sign-in-dialog', 'not-selected'],
+    ],
+  );
+  assert.equal(portal.settings['Webapi/x_order/fields'], 'x_orderid,x_name,x_status');
+  const renderer = createPortalRenderer({ ...portal, pages: [] });
+  const source = /const title.*/.exec(portal.templates['Orders - Reports'].source)[0];
+  for (const title of ['Plain', 'The "new" one', String.raw`C:\new\"x"`, '</script><b>', "it's & more"]) {
+    const script = await renderer.renderString(source, { report: { x_title: title } });
+    assert.doesNotMatch(script, /<\/script/, title);
+    assert.equal(vm.runInNewContext(`${script} title`), title);
+  }
 });
 
 test('the Functions companion example keeps the log that its text reads the address from', async (t) => {
@@ -57,4 +88,66 @@ test('each catalogue example with a portal has an environment, which every comma
         assert.ok(Object.keys(site.environments ?? {}).length, `${file}: site ${name}`);
       }
   assert.ok(checked > 5, `${checked} sites checked`);
+});
+
+test('every correction of the guide applies to a site that has what its text describes', async (t) => {
+  const recordId = (digit) => `0000000${digit}-3333-4333-8333-333333333333`;
+  const added = (kind, id, name, fields = {}, texts = {}) => ({ kind, id, name, fields, texts });
+  const records = siteRecords().map((record) =>
+    record.id === ID.permission
+      ? { ...record, fields: { ...record.fields, entitypermission_webrole: [recordId(1), recordId(2)] } }
+      : record,
+  );
+  const service = '<script>\n// service: start\nconst service = "https://dev.example.com";\n// service: end\n</script>';
+  records.push(
+    added('webrole', recordId(1), 'Order Readers'),
+    added('webrole', recordId(2), 'Order Editors'),
+    added('webtemplate', recordId(3), 'Orders - Export', {}, { source: service }),
+  );
+  const mailVariables = Object.fromEntries(
+    ['x_OrderMail', 'x_ReportMail'].map((name) => [
+      `solution/environmentvariabledefinitions/${name}/environmentvariabledefinition.xml`,
+      `<environmentvariabledefinition schemaname="${name}"><displayname default="${name}"/><type>100000000</type><defaultvalue>yes</defaultvalue></environmentvariabledefinition>`,
+    ]),
+  );
+  const site = await correctedSolution(t, {
+    records,
+    files: { 'profiles/dev.yml': { adx_contentsnippet: [] }, ...mailVariables },
+  });
+  const examples = blocks(read('mirage/docs/corrections.md'), 'yaml').filter((text) => /^corrections:/m.test(text));
+  const files = [];
+  for (const text of examples) {
+    const [, file] = /^# (corrections\/\S+\.yml)$/m.exec(text);
+    await site.write(file, text);
+    files.push(file);
+  }
+  assert.deepEqual(files, [
+    'corrections/site.yml',
+    'corrections/hosted-only.yml',
+    'corrections/orders.yml',
+    'corrections/solution.yml',
+    'corrections/mail.yml',
+    'corrections/order-settings.yml',
+    'corrections/own-styles.yml',
+  ]);
+  const application = { appId: recordId(4), displayName: 'Order functions', roles: ['System Administrator'] };
+  await site.catalogue({ corrections: files, dataverse: { applications: [application] } });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:PAQVILO|GIT)_/.test(key)));
+  const { status, stdout, stderr } = await hostedCli(['mirage', 'corrections', '--check', '--json'], {
+    cwd: site.root,
+    env,
+    signal: t.signal,
+  });
+  assert.equal(status, 0, stdout + stderr);
+  const { entries } = JSON.parse(stdout);
+  assert.equal(entries.length, 22);
+  const waiting = entries.filter(({ appliedFor }) => !appliedFor.length);
+  assert.deepEqual(
+    waiting.map(({ id, pending }) => [id, pending]),
+    [
+      ['pat-edits-orders', true],
+      ['own-styles', undefined],
+    ],
+    JSON.stringify(entries, null, 1),
+  );
 });

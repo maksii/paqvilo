@@ -144,6 +144,7 @@ test('absent and false disable the simulator; true enables defaults', () => {
     asyncStartDelayMs: 1000,
     readCache: false,
     readWorkers: 0,
+    requestLogSize: 5000,
     currencyCode: 'USD',
     currencySymbol: '$',
     localeId: 1033,
@@ -635,4 +636,11 @@ test('dataverse.readWorkers is a number from 0 to 8, and a preflight names the w
   assert.match(message(null), /^2 worker threads answer record reads\. Each one holds a copy/);
   assert.match(message({ workers: 2, ready: 1, memoryBytes: 3 * 1024 * 1024 }), /1 of them are ready and use 3 MB/);
   assert.match(message({ workers: 2, stopped: 'a reason' }), /a reason\. The main thread answers all record reads/);
+});
+
+test('the size of the request log is an integer from 100 to 50000', () => {
+  assert.equal(dataverseSettings({ requestLogSize: 100 }).requestLogSize, 100);
+  assert.equal(dataverseSettings({ requestLogSize: 50000 }).requestLogSize, 50000);
+  for (const requestLogSize of [99, 50001, 1.5, '500'])
+    assert.throws(() => dataverseSettings({ requestLogSize }), /requestLogSize/);
 });

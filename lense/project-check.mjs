@@ -10,8 +10,10 @@ import {
   resolveSiteSources,
 } from './config.mjs';
 import { hasSourceProfiles, reportEnvironments } from './source-reports.mjs';
+import { undeclaredEnvironmentProfiles } from './environment-profiles.mjs';
 import YAML from './yaml-lazy.mjs';
 import { readLocalFileSync, readPackageManifest } from './local-file.mjs';
+import { editorTaskFindings } from './editor-tasks.mjs';
 import { detectSourceDialect } from '../mirage/lib/source-dialect.mjs';
 import { hasSolutionMetadata } from '../mirage/lib/solution-schema.mjs';
 import { solutionRootKind, SOLUTION_ROOT_KINDS } from '../mirage/solution-root-path.mjs';
@@ -130,6 +132,8 @@ function checkCatalogueSite(name, site, catalogue, folder, origin, add) {
     add('selection', `sites.${name}.defaultEnv does not name a configured environment`, `sites.${name}.defaultEnv`);
   for (const [env, settings] of Object.entries(site.environments))
     origin(settings.url, `sites.${name}.environments.${env}`);
+  for (const { environment, message } of undeclaredEnvironmentProfiles(catalogue, name))
+    add('selection', message, `sites.${name}.environments.${environment}.deploymentProfile`);
   for (const env of reportEnvironments(site)) {
     try {
       const effective = resolveSiteSources(catalogue, name, env, { site: name });
@@ -206,6 +210,22 @@ function checkCatalogueCompletion(catalogue, document, folder, add) {
     checkCatalogueSite(name, site, catalogue, folder, origin, add);
 }
 
+/** The origins and local ports the catalogue names, for the ready patterns of editor tasks. */
+function taskOrigins(catalogue) {
+  const sites = Object.values(catalogue?.sites ?? {});
+  const origin = ({ url }) => {
+    try {
+      return [new URL(url).origin];
+    } catch {
+      return [];
+    }
+  };
+  return {
+    lense: sites.flatMap((site) => Object.values(site.environments).flatMap(origin)),
+    mirage: sites.map((site) => site.mirage?.port).filter(Boolean),
+  };
+}
+
 export function checkProject(directory, { config, processEnv = process.env } = {}) {
   const target = path.resolve(directory);
   const todo = scaffoldMarkers(target);
@@ -260,6 +280,7 @@ export function checkProject(directory, { config, processEnv = process.env } = {
     };
     checkCatalogueCompletion(catalogue, document, folder, add);
   }
+  todo.push(...editorTaskFindings(target, taskOrigins(catalogue)));
   return { schemaVersion: 1, ok: todo.length === 0, directory: target, todo };
 }
 

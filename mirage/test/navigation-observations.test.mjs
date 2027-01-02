@@ -1,3 +1,4 @@
+// @test-kind contract: classifyNavigationObservations is a public function of the acceptance API, and these tests fix what it reports for given observations
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { classifyNavigationObservations } from '../lib/navigation-observations.mjs';
@@ -84,6 +85,53 @@ test('authored cancellation classification needs an observed matching source sta
   duplicate.failedRequests.push({ ...duplicate.failedRequests[0] });
   assert.equal(classifyNavigationObservations(duplicate).unexpectedFailedRequests.length, 1);
 });
+// @test-kind contract: a context observation distinguishes response headers from a completed replacement.
+test('the 200 headers of an aborted DataTables read cannot prove that the browser replaced it', () => {
+  const report = fixture();
+  const failed = { requestKey: '1', method: 'GET', url, status: 200, errorText: 'net::ERR_ABORTED' };
+  const observation = {
+    pages: [{ failedRequests: [failed], unexpectedRequests: [failed], sourceCancelledReads: [] }],
+  };
+  // The recorder logs a response on headers, before the script aborts the unfinished body.
+  // Its clock can show the same millisecond as abort(), or a later one.
+  for (const delay of [0, 1]) {
+    report.calls[0].at = report.sourceAborts[0].at + delay;
+    const result = classifyNavigationObservations(report, [], observation);
+    assert.deepEqual(result.unexpectedFailedRequests, report.failedRequests);
+    assert.deepEqual(result.sourceSupersededReads, []);
+  }
+});
+
+// @test-kind contract: a completed replacement proves only its own aborted read and recorder-only calls still work.
+test('one observed DataTables replacement explains one matching GET', () => {
+  const proof = {
+    classification: 'source-cancelled-read',
+    requestKey: '1',
+    method: 'GET',
+    url,
+    requestId: 'original',
+    replacementRequestId: 'replacement',
+    replacementStatus: 200,
+  };
+  const report = fixture();
+  const classify = (change) =>
+    classifyNavigationObservations(report, [], { pages: [{ sourceCancelledReads: [{ ...proof, ...change }] }] });
+  const legacy = classifyNavigationObservations(report);
+  assert.equal(legacy.sourceSupersededReads.length, 1);
+  assert.deepEqual(classify().sourceSupersededReads, legacy.sourceSupersededReads);
+  for (const change of [
+    { url: url + '&_=2' },
+    { method: 'HEAD' },
+    { replacementRequestId: proof.requestId },
+    { replacementStatus: 500 },
+  ]) {
+    assert.deepEqual(classify(change).unexpectedFailedRequests, report.failedRequests);
+  }
+  report.failedRequests.push({ ...report.failedRequests[0] });
+  report.sourceAborts.push({ ...report.sourceAborts[0] });
+  assert.deepEqual(classify().unexpectedFailedRequests, [report.failedRequests[1]]);
+});
+
 test('authored DataTables polling of any fetch page is superseded by its redirected replacement read', () => {
   const report = fixture();
   const other = 'http://127.0.0.1:8787/fetchorderactivities?id=order';
@@ -212,4 +260,84 @@ test("an authored reload with jQuery's cache: false is superseded by the replace
     'http://127.0.0.1:8787/fetchorderactivities/?id=order&_=next',
   ])
     assert.equal(scenario(other).unexpectedFailedRequests.length, 1, other);
+});
+
+// An invented result of observeContext: the page's observed failed requests and the proofs that name them.
+const quickPath = '/_portal/quickform-template-path/7c1f2f0e-52c7-4c0b-8a35-5b8b7b1f9d10';
+const quickUrl = (control, record = 'first') =>
+  `http://127.0.0.1:8787${quickPath}?entityid=${record}&entityname=x_parent&formname=Parent%20card&controlid=${control}`;
+const quickFailure = (control) => ({ method: 'GET', url: quickUrl(control), error: 'net::ERR_ABORTED' });
+const observedQuickViews = (lists) => ({
+  pages: [
+    {
+      failedRequests: [
+        { requestKey: '1', url: quickUrl('left') },
+        { requestKey: '2', url: quickUrl('right') },
+      ],
+      quickViewReplacements: [],
+      quickViewRemovals: [],
+      ...lists,
+    },
+  ],
+});
+const quickReport = (...failedRequests) => ({ ...fixture(), failedRequests, sourceAborts: [] });
+
+// @test-kind contract: classifyNavigationObservations lets one quick view proof of observeContext explain one failure.
+test('a quick view proof of the observed context explains its failure in the list of the acceptance result', () => {
+  for (const [list, classification] of [
+    ['quickViewReplacements', 'bound-quick-view-replaced'],
+    ['quickViewReplacements', 'page-quick-view-reloaded'],
+    ['quickViewRemovals', 'page-quick-view-removed'],
+  ]) {
+    const observation = observedQuickViews({ [list]: [{ classification, requestKey: '1' }] });
+    const report = quickReport(quickFailure('left'));
+    const classified = classifyNavigationObservations(report, [], observation);
+    assert.deepEqual(classified.unexpectedFailedRequests, [], classification);
+    assert.deepEqual(classified[list], [{ classification, requestKey: '1', failureIndex: 0 }]);
+    assert.equal(classifyNavigationObservations(report).unexpectedFailedRequests.length, 1);
+    assert.equal(classifyNavigationObservations(report)[list], undefined);
+  }
+});
+
+// @test-kind contract: classifyNavigationObservations lets one quick view proof of observeContext explain one failure.
+test('a quick view proof explains neither another control nor a second failure', () => {
+  const observation = observedQuickViews({
+    quickViewReplacements: [{ classification: 'page-quick-view-reloaded', requestKey: '1' }],
+  });
+  const other = classifyNavigationObservations(quickReport(quickFailure('right')), [], observation);
+  assert.equal(other.unexpectedFailedRequests.length, 1);
+  assert.deepEqual(other.quickViewReplacements, []);
+  const twice = classifyNavigationObservations(
+    quickReport(quickFailure('left'), quickFailure('left')),
+    [],
+    observation,
+  );
+  assert.deepEqual(twice.unexpectedFailedRequests, [quickFailure('left')]);
+  assert.equal(twice.quickViewReplacements.length, 1);
+});
+
+// @test-kind contract: a quick view proof of observeContext names one request by its whole address.
+test('a quick view proof explains only the address it names, with every parameter in its place', () => {
+  const left = quickUrl('left');
+  const unexpected = (proven, failed) => {
+    const observation = observedQuickViews({
+      quickViewReplacements: [{ classification: 'page-quick-view-reloaded', requestKey: '1' }],
+    });
+    observation.pages[0].failedRequests = [{ requestKey: '1', url: proven }];
+    const report = quickReport({ ...quickFailure('left'), url: failed });
+    return classifyNavigationObservations(report, [], observation).unexpectedFailedRequests.length;
+  };
+  const others = [
+    left.replace('controlid=left', 'controlid=right&controlid=left'),
+    left + '&controlid=left',
+    left + '&_=1700000000790',
+    left.replace('?', '/?'),
+  ];
+  assert.equal(unexpected(left, left), 0);
+  for (const other of others) {
+    assert.equal(unexpected(left, other), 1, other);
+    assert.equal(unexpected(other, left), 1, other);
+  }
+  // The observation holds its addresses as evidence shows them: without the value of a credential.
+  assert.equal(unexpected(left + '&token=%5Bredacted%5D', left + '&token=invented'), 0);
 });

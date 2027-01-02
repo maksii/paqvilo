@@ -18,6 +18,8 @@ import { createRequestContext, runWithRequest } from './request-context.mjs';
 import { PLUGIN_MAX_DEPTH, recordToSdkEntity } from './plugin-clr.mjs';
 import { multipleMessage, writesTargets } from './plugin-single-multiple.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
+import { caseRows, choiceText, chosenGroupStep, chosenStep, decidedStep } from './plugin-step-cases.mjs';
+import { stepChoices } from './plugin-execution-lifetime.mjs';
 import { DataError } from './data-error.mjs';
 import { cloneStateData } from './state-clone.mjs';
 
@@ -346,7 +348,14 @@ export function createAsyncPluginRunner({
   // This is a simulator admission contract, not a native queue snapshot policy.
   const skippedRegistration = (item, event, kind, jobId) => {
     const skip = (message, code) => {
-      if (code) diagnostic({ code, severity: 'warning', stepId: item.id, message });
+      if (code)
+        diagnostic({
+          code,
+          severity: 'warning',
+          stepId: item.id,
+          ...(item.stepCase ? { stepCase: item.stepCase } : {}),
+          message: item.stepCase ? `${message} ${choiceText(item.stepCase)}` : message,
+        });
       return message;
     };
     // Native asyncStepDisabled: a step disabled before its queued job started cancels the job with no message and the
@@ -513,8 +522,23 @@ export function createAsyncPluginRunner({
       }
       followUps.push({ delayMs, data: copy });
     };
-  const runStep = async ({ id, payload: { itemId, chain }, event }, span) => {
+  // The step as the operation chose it for this record (plugin-step-cases.mjs). `failure` is why it cannot be told.
+  const itemForEvent = (itemId, event) => {
     const item = itemOf(itemId);
+    if (!item) return { item };
+    return decidedStep(item, () =>
+      writesTargets(event.operation)
+        ? chosenGroupStep(item, caseRows({ ...event, rowChoices: event.rowStepCases }), store)
+        : chosenStep(item, {
+            record: event.row,
+            target: event.target ?? {},
+            choices: { ...event.stepCases },
+            store,
+          }),
+    );
+  };
+  const runStep = async ({ id, payload: { itemId, chain }, event }, span) => {
+    const { item, failure } = itemForEvent(itemId, event);
     let job = null,
       retrying = false,
       startFollowUps = null;
@@ -548,9 +572,13 @@ export function createAsyncPluginRunner({
         store.pluginPlatformUserId = event.platformUserId ?? undefined;
         try {
           if (!item) return finish(() => job.stepMissing());
+          if (failure) throw failure;
           const skipped = skippedRegistration(item, event, 'plugin', id);
           if (skipped) return finish(() => job.cancel(...[skipped].flat()));
           let executed = false;
+          const record = cloneStateData(event.row);
+          // The other steps of the stage, for its images.
+          stepChoices.set(record, { ...event.stepCases });
           await runPluginPhase({
             store,
             awaitIo: true,
@@ -565,7 +593,7 @@ export function createAsyncPluginRunner({
             operation: event.operation,
             stage: 40,
             target: cloneStateData(event.target ?? {}),
-            record: cloneStateData(event.row),
+            record,
             previous: cloneStateData(event.previous ?? null),
             identity: structuredClone(event.identity ?? {}),
             changedAttributes: event.submittedAttributes,
@@ -580,6 +608,7 @@ export function createAsyncPluginRunner({
             targets: event.targets,
             previousRecords: event.previousRecords,
             records: event.records,
+            rowChoices: event.rowStepCases,
             initialFrame: jobExecutionFrame(store, id, event),
             // A record a bulk message delegated, and a main operation's own Update, have no ConcurrencyBehavior input
             // (recorded corpus: bulk; sdkMessages, soapMessages and mergeAccount jobs).

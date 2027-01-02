@@ -127,7 +127,7 @@ test('platform bundle equivalents: the row action menu opens below its button, j
   assert.equal(await page.evaluate(() => window.e), 'authored value');
 
   // @test-kind contract: Mirage serves telemetry bundles locally with only the legacy event alias as a side effect.
-  await t.test('the telemetry scripts add only e and make no requests', async (t) => {
+  await t.test('the telemetry scripts add only e and the log wrapper, and make no requests', async (t) => {
     const isolated = await browser.newPage();
     ownedFixture(t).add(() => isolated.close());
     const scriptErrors = [];
@@ -149,7 +149,8 @@ test('platform bundle equivalents: the row action menu opens below its button, j
       (keys) => Object.getOwnPropertyNames(window).filter((key) => !keys.includes(key)),
       before,
     );
-    assert.deepEqual(added, ['e']);
+    assert.deepEqual(added.sort(), ['BlockPerfTrackWrapper', 'ClientLogWrapper', 'Helper', 'e']);
+    await isolated.evaluate(() => window.ClientLogWrapper.getLogger().traceError('text'));
     assert.deepEqual(requests, []);
     assert.deepEqual(scriptErrors, []);
   });

@@ -2,8 +2,9 @@
 
 The importer accepts portal YAML records with `adx_` or `mspp_` keys, enhanced unpacked component XML, and short-key
 `.powerpages-site` exports. PAC 2.13.1 `pac pages download` writes `adx_` keys for both data models (`--modelVersion 2`
-or `Enhanced` included), so an `adx_` export does not record its data model: it imports as the standard data model
-unless `dataModel` is set. The `mspp_` layout, read as the enhanced data model, is not written by PAC 2.13.1.
+or `Enhanced` included), so an `adx_` export does not record its data model: its tables are read as the standard data model
+unless `dataModel` is set, and the defaults that follow the data model apply only when it is set
+([how to find it](../../docs/configuration.md#which-data-model-does-your-site-use)). The `mspp_` layout, read as the enhanced data model, is not written by PAC 2.13.1.
 The importer resolves record IDs, relationships, languages, settings, snippets, forms, lists, permissions and web files. Use a separate source folder for each site. An enhanced Solution with records owned by different sites is
 refused. Its site and language records (`powerpagesites.xml`, `powerpagesitelanguages.xml`) are read only from
 `Assets/` (or the root) of the folder that holds `powerpagecomponents/`, which may sit below the source folder, as Lense
@@ -85,7 +86,8 @@ metadata and packs supply project behaviour. State writes follow the
   the sources name: those of the Solutions, and those in table permissions, FetchXML templates, basic forms, lists and
   enabled Web API settings. A mapping or a table with rows that the state has stays as it is. A table that no selected
   Solution defines gets an inferred mapping and the finding `TABLE_METADATA_MISSING`, which is gone once a Solution
-  defines the table, you give it another entity set or primary key, or the portal no longer names it.
+  defines the table, you or a [dataset](data-packs.md#the-primary-key-of-a-table) give it another entity set or primary
+  key, or the portal no longer names it.
   When a Liquid query reads a table whose name and key were guessed, check Activity for
   `LIQUID_FETCH_INFERRED_TABLE`. The finding identifies the query, template and line when available. Check the
   spelling of both the root table and its links. A result of zero rows can come from an empty inferred table.
@@ -170,7 +172,8 @@ metadata and packs supply project behaviour. State writes follow the
   only named.
 - A preset can map a table that the Solutions only name in a relationship. Its entity set, key, name column and columns
   are used, and the Solutions add their relationships. When they no longer name the table, only those relationships go,
-  without a finding. A Solution that defines the table replaces the preset's entity set and key.
+  without a finding. A Solution that defines the table with another entity set or key is
+  [refused](data-packs.md#the-primary-key-of-a-table).
 - The site's own tables (`adx_webrole` or `mspp_webrole`, for example) take their columns from the portal export. A
   Solution that exports such a table, a data pack and the metadata API can add columns or define one of these; their
   definition is used. A reload derives the other columns again, so a column that left the export or the Solution leaves
@@ -243,7 +246,9 @@ Solution layers, tables, relationships, environment variables, plug-in assemblie
 - `pluginAssemblies` and `pluginSteps` are part of the report of a standalone project or site. A portal report, and
   `inspect` for every project, names each step that does not run as one finding in `diagnostics`, with `stepId`, `name`,
   `mode` and the reason: `PLUGIN_STEP_PLACEHOLDER`, `PLUGIN_STEP_SIMULATED` (a JSON mock), `PLUGIN_STEP_DISABLED`
-  (information), `PLUGIN_STEP_UNSUPPORTED` or `PLUGIN_TYPE_NOT_IN_ASSEMBLY`. The text of a portal report prints them;
+  (information), `PLUGIN_STEP_UNSUPPORTED` or `PLUGIN_TYPE_NOT_IN_ASSEMBLY`.
+  `PLUGIN_STEP_BY_RECORD` (information) names a step that runs for
+  [some records](operations.md#choose-the-mode-of-a-step-by-record), with its `cases`. The text of a portal report prints them;
   when every step runs it has no plug-in line.
 - `PLUGIN_STEP_UPSERT_NOT_RUN` (warning) names a step on Upsert or UpsertMultiple without a table. It runs for elastic
   tables only ([steps on Upsert](dataverse-plugins.md#steps-on-upsert)).
@@ -354,7 +359,8 @@ steps and images, custom APIs, duplicate detection rules (a rule with all its co
 connection references, connectors, web resources, apps, security roles and field security profiles. Components are the
 same when their ids are equal, also when a later layer renames one. Choices are merged by option value, and columns,
 relationships and request parameters that only one layer has are kept. A later layer that has a workflow's definition
-without its `.xaml` or `.json` file keeps the file of the earlier layer.
+without its `.xaml` or `.json` file keeps the file of the earlier layer. A form that a later layer exports as changes only
+(`solutionaction` in its FormXml) is [merged with the layer below it](forms-lists-parity.md#layered-forms).
 
 **Connection references from Solutions.** Customizations.xml `<connectionreferences>` and YAML `connectionreferences/`
 become `importSolutionData().connectionReferences`, as `{ logicalName, displayName, connectorId }`, where a later layer

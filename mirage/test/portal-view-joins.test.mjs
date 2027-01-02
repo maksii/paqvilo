@@ -203,11 +203,20 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     assert.deepEqual(await read(list, 'x_case', { page: 2, search: 'nothing' }), [[], 0, 0, 2, false, '2']);
   });
 
-  test(`a record names the columns of the listed table first and those of the join last (${pipeline})`, async (t) => {
-    const { list } = await joinedViewSite(t, { views: { x_case: joinedViews.x_case }, observed });
-    const names = (await list('x_case')).body.Records[0].Attributes.map(({ Name: name }) => name);
-    assert.deepEqual([names[0], names.at(-1)], ['x_name', 'j.x_name']);
-    assert.ok(names.indexOf('x_refid') > 0 && names.indexOf('x_refid') < names.length - 1, names.join());
+  // @test-kind observation: recorded 2026-12-23 for a view that names the name first and 2027-01-01 for one that names the id first, two runs each (replay suites portal-dataverse-query/upstream-joined-views and upstream-linked-list-columns)
+  test(`a record names the columns of the listed table in the order of the view, then those of the join (${pipeline})`, async (t) => {
+    const idFirst = joinedViews.x_case;
+    const [key, name] = ['<attribute name="x_refid"/>', '<attribute name="x_name"/>'];
+    assert.ok(idFirst.fetchXml.includes(key + name));
+    const nameFirst = { ...idFirst, fetchXml: idFirst.fetchXml.replace(key + name, name + key) };
+    const { list } = await joinedViewSite(t, { views: { idFirst, nameFirst }, observed });
+    for (const [listed, first, second] of [
+      ['idFirst', 'x_refid', 'x_name'],
+      ['nameFirst', 'x_name', 'x_refid'],
+    ]) {
+      const names = (await list(listed)).body.Records[0].Attributes.map(({ Name: column }) => column);
+      assert.deepEqual([names[0], names[1], names.at(-1)], [first, second, 'j.x_name'], listed);
+    }
   });
 
   test(`a list with table permissions switched off sends the same query (${pipeline})`, async (t) => {
@@ -284,6 +293,154 @@ for (const [pipeline, observed] of Object.entries(PIPELINES))
     const { rows, body } = await lookupDialog({ page: 2, pageSize: 1 });
     assert.deepEqual([rows, body.ItemCount, body.PageCount, body.MoreRecords], [['F2/X3'], 3, 3, true]);
   });
+
+/** Gives a joined table a Parent permission below a Contact one on x_item in place of its own: no row of it is readable. */
+const belowItems = (state) => {
+  state.permissions = [
+    ...state.permissions.filter(({ entity }) => entity !== 'x_case'),
+    { ...contactGrant('items', 'x_item'), field: 'x_owner' },
+    grant('below', 'x_case', 'parent', {
+      parentPermissionId: 'items',
+      relationship: { entity: 'x_item', from: 'x_item', to: 'x_itemid', many: false },
+    }),
+  ];
+  state.permissions = state.permissions.filter(({ id: key }) => key !== 'item');
+  state.mappings.x_item.fields.x_owner = { dataverseType: 'lookup', targets: ['contact'] };
+};
+
+for (const [pipeline, observed] of Object.entries(PIPELINES)) {
+  // @test-kind security+observation: recorded 2027-01-01 on two Power Pages sites, two runs on the standard data model (replay suite portal-dataverse-query/upstream-linked-list-columns): an outer join of a list to a table that the visitor reads by a Parent permission only
+  test(`a list shows the joined column of a table under a Parent permission (${pipeline})`, async (t) => {
+    const { list, findings } = await joinedViewSite(t, {
+      views: { cases: joinedViews.x_case },
+      observed,
+      edit: belowItems,
+    });
+    const listed = await list('cases');
+    assert.deepEqual(answer(listed), [all, 3]);
+    const [joined] = elements(rootOf(listed.sent), 'link-entity');
+    assert.deepEqual(
+      joined.children.map((child) => child.name),
+      ['attribute'],
+      'the join has no permission filter',
+    );
+    assert.deepEqual(
+      (await findings(CODE)).map(({ table }) => table),
+      ['x_case'],
+    );
+  });
+}
+
+/** Lets the visitor read a joined table by a Parent permission as belowItems does, but one below the rows of x_acct. */
+const belowAccounts = (state) => {
+  belowItems(state);
+  // The form with the subgrid needs the rows of x_item.
+  state.permissions.push(grant('item', 'x_item', 'global', { operations: ['read', 'update'] }));
+  state.permissions.find(({ id: key }) => key === 'items').entity = 'x_acct';
+  const below = state.permissions.find(({ id: key }) => key === 'below');
+  below.relationship = { entity: 'x_acct', from: 'x_acct', to: 'x_acctid', many: false };
+  state.mappings.x_case.fields.x_acct = { dataverseType: 'lookup', targets: ['x_acct'] };
+  state.mappings.x_acct.fields.x_owner = { dataverseType: 'lookup', targets: ['contact'] };
+};
+const OUTER_AND_INNER = { outer: joinedViews.x_case, inner: view(join('x_case', 'inner')) };
+const SHOWN = { outer: [all, 3], inner: [['F1/X1', 'F2/X3'], 2] };
+
+for (const [pipeline, observed] of Object.entries(PIPELINES))
+  for (const [held, edit] of [
+    ['a Parent permission', belowAccounts],
+    [
+      'a Parent and a Contact permission',
+      (state) => {
+        belowAccounts(state);
+        state.permissions.push(contactGrant('own', 'x_case'));
+      },
+    ],
+  ])
+    // @test-kind security+observation: recorded 2027-01-01 on two Power Pages sites, two runs each (replay suite portal-dataverse-query/upstream-view-join-states, cases parent and parent-and-contact): an outer and an inner join in a list, a subgrid and an entityview show every joined row
+    test(`${held} on the joined table filters no grid (${pipeline})`, async (t) => {
+      const subgrids = Object.fromEntries(
+        Object.entries(OUTER_AND_INNER).map(([key, listed]) => [key, { view: listed, relationship: 'x_item_refs' }]),
+      );
+      const site = await joinedViewSite(t, { views: OUTER_AND_INNER, subgrids, observed, edit });
+      for (const [key, shown] of Object.entries(SHOWN))
+        for (const read of ['list', 'subgrid', 'entityview'])
+          assert.deepEqual(answer(await site[read](key)), shown, `${read}, ${key}`);
+      assert.equal((await site.findings(CODE)).length, 6);
+    });
+
+// @test-kind security+unproven: an Account permission was recorded alone and over an outer join only, so an inner join and a second permission of another scope keep the permissions of the joined table
+test('an Account permission beside another one, or over an inner join, keeps the joined table checked', async (t) => {
+  const views = { outer: joinedViews.x_acct, inner: view(join('x_acct', 'inner')) };
+  const alone = await joinedViewSite(t, { views });
+  for (const read of ['list', 'entityview']) assert.deepEqual(answer(await alone[read]('inner')), [['F1/X1'], 1]);
+  const both = await joinedViewSite(t, {
+    views,
+    edit: (state) => state.permissions.push(contactGrant('own', 'x_acct')),
+  });
+  for (const read of ['list', 'entityview'])
+    assert.deepEqual(answer(await both[read]('outer')), [['F1/X1', 'F2', 'F3'], 3]);
+  assert.deepEqual(await both.findings(CODE), []);
+});
+
+// @test-kind security+unproven: under these permissions only a plain join through a lookup of the listed table was recorded, so a join to child rows, and one with a filter of its own, keep the permissions of the joined table
+test('a join of another form keeps the joined table checked', async (t) => {
+  const children = (table) =>
+    view(
+      `<link-entity name="${table}" from="x_item" to="x_itemid" alias="j" link-type="inner"><attribute name="x_name"/></link-entity>`,
+      { root: 'x_item' },
+    );
+  const site = await joinedViewSite(t, {
+    views: {
+      unheld: children('x_none'),
+      parent: children('x_case'),
+      filtered: view(join('x_case', 'inner', `<attribute name="x_name"/>${isNamed('X3')}`)),
+    },
+    edit: belowAccounts,
+  });
+  for (const key of ['unheld', 'parent', 'filtered']) assert.deepEqual(answer(await site.list(key)), [[], 0], key);
+  assert.deepEqual(await site.findings(CODE), []);
+});
+
+// @test-kind security+observation: recorded 2027-01-01 on a Power Pages site with the standard data model, two runs (replay suite portal-dataverse-query/upstream-view-join-states, cases standard:self): a Self permission filters the joined contacts of a fetchxml tag for a signed-in contact, and no list, subgrid or entityview
+test('a Self permission on joined contacts filters the fetchxml tag and no grid', async (t) => {
+  const people = Object.fromEntries(
+    ['outer', 'inner'].map((type) => [
+      type,
+      view(
+        `<link-entity name="contact" from="contactid" to="x_visitor" alias="j" link-type="${type}"><attribute name="fullname"/></link-entity>`,
+        { columns: ['x_name', 'j.fullname'] },
+      ),
+    ]),
+  );
+  const liquid = Object.fromEntries(
+    Object.entries(people).map(([type, { fetchXml }]) => [
+      `people-${type}`,
+      `{% fetchxml q %}${fetchXml}{% endfetchxml %}{% for r in q.results.entities %}{{ r.x_name }}/{{ r['j.fullname'] }};{% endfor %}`,
+    ]),
+  );
+  const { list, get } = await joinedViewSite(t, {
+    views: people,
+    liquid,
+    edit: (state) => {
+      state.permissions.push(grant('self', 'contact', 'self'));
+      state.mappings.x_ref.relationships.x_visitor = {
+        entity: 'contact',
+        from: 'x_visitor',
+        to: 'contactid',
+        many: false,
+      };
+    },
+  });
+  for (const type of ['outer', 'inner']) {
+    const { body } = await list(type);
+    const shown = body.Records.map(
+      ({ Attributes }) => Attributes.find(({ Name }) => Name === 'j.fullname').DisplayValue,
+    );
+    assert.deepEqual(shown, ['Ada', 'Ben', 'Ada'], type);
+  }
+  assert.equal((await get('/people-outer/')).body.trim(), 'F1/Ada;F2/;F3/Ada;');
+  assert.equal((await get('/people-inner/')).body.trim(), 'F1/Ada;F3/Ada;');
+});
 
 const NESTED = `<link-entity name="x_item" from="x_itemid" to="x_item" alias="p" link-type="outer"><link-entity name="x_none" from="x_item" to="x_itemid" alias="j" link-type="outer"><attribute name="x_name"/></link-entity></link-entity>`;
 

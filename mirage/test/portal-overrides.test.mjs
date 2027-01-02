@@ -184,7 +184,7 @@ test('an override in another letter case changes the exported value under its ex
   assert.deepEqual(snippets, { 'Header/Title': 'Changed' });
   assert.deepEqual(snippetTranslations, { fr: { 'header/Title': 'Changed' }, de: { 'Header/Title': 'Changed' } });
   assert.deepEqual(apply({}, { 'header/title': null }).snippetTranslations, { fr: {}, de: {} });
-  // Two stored spellings from an earlier version: the exported one wins, else the one written last.
+  // Two stored spellings, as a state that a person wrote can have: the exported one wins, else the one written last.
   assert.equal(apply({ Theme: 'exact', theme: 'other' }, {}).settings.Theme, 'exact');
   assert.equal(apply({ THEME: 'first', theme: 'last' }, {}).settings.Theme, 'last');
   assert.deepEqual(apply({ NEW: 'first', New: 'last' }, {}).settings.New, 'last');

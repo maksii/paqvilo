@@ -150,3 +150,12 @@ test('edited German Decimal and Money controls send numeric JSON and use the ser
   assert.equal(postback.transport, 'postback');
   assert.ok(postback.fields.every((field) => !Object.hasOwn(field, 'decimalSeparator')));
 });
+
+test('the JSON transport takes the empty GUID of a later insert step for no record', () => {
+  const start = source.indexOf('  const savedRecordId');
+  const savedRecordId = new Function(source.slice(start, source.indexOf('\n', start)) + '\nreturn savedRecordId;')();
+  const id = '000000a0-0000-4000-8000-000000000000';
+  assert.equal(savedRecordId({ value: id }), id);
+  for (const input of [{ value: '00000000-0000-0000-0000-000000000000' }, { value: '' }, null])
+    assert.equal(savedRecordId(input), null);
+});

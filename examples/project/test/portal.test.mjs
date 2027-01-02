@@ -109,12 +109,12 @@ test('account demo renders source metadata, enforces sign-in and supports relate
   const orphan = await write('contacts', 'POST', { firstname: 'Unlinked', lastname: 'Acceptance' });
   assert.equal(orphan.status, 204);
   const orphanId = orphan.headers.get('entityid');
-  const hidden = await (
-    await fetch(
-      sim.url + '/_api/contacts?$select=contactid&$filter=' + encodeURIComponent('contactid eq ' + orphanId),
-      { headers: reader },
-    )
-  ).json();
+  const hiddenResponse = await fetch(
+    sim.url + '/_api/contacts?$select=contactid&$filter=' + encodeURIComponent('contactid eq ' + orphanId),
+    { headers: reader },
+  );
+  assert.equal(hiddenResponse.status, 200);
+  const hidden = await hiddenResponse.json();
   assert.equal(hidden.value.length, 0, 'parent-scoped reader grants must exclude an unlinked contact');
   assert.equal((await write('contacts(' + orphanId + ')', 'DELETE')).status, 204);
   const rows = await (await read('/_api/accounts?$select=accountid,name,statecode')).json();

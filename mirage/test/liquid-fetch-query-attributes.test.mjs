@@ -9,7 +9,6 @@ const reader = { contactId: 'person', roles: ['Reader'] };
 const liquid = { portalRequest: true, liquidTag: true };
 const nativeClassic = observedConfig({
   tablePermissionQueryPipeline: 'native-classic',
-  liquidFetchExecution: 'lazy-query-drop',
   evidence: 'Invented site with the deferred Liquid query and the classic permission pipeline',
 });
 

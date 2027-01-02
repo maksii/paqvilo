@@ -1,5 +1,6 @@
 // The tables that a portal export names, and what a state needs for them. mirage/docs/bootstrap-and-sources.md, "New tables".
-import { portalField as field } from './portal-field.mjs';
+import { activePermissions, portalField as field } from './portal-field.mjs';
+import { mergedMapping } from './mapping-statements.mjs';
 import { isRemovedMapping } from './solution-data.mjs';
 import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
 import { membershipMapping } from './site-tables.mjs';
@@ -7,10 +8,6 @@ import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 
 const MISSING = 'TABLE_METADATA_MISSING';
 export const TABLE_NAME = /^[a-z][a-z0-9_]*$/i;
-
-/** The exported table permissions that are active. */
-export const activePermissions = (portal) =>
-  portal.records.filter((r) => r.kind === 'tablepermission' && Number(field(r, 'statecode', 0)) !== 1);
 
 /** The tables an export names: in its table permissions, FetchXML templates, forms, lists and enabled Web API settings. */
 export function referencedTables(portal) {
@@ -57,7 +54,11 @@ function inferTable(state, entity, metadata) {
   const inferred = inferredMapping(entity);
   // A table that lost its Solution is named by the portal alone, as at a start without that Solution.
   if (isRemovedMapping(state.mappings[entity])) state.mappings[entity] = inferred;
-  const mapping = (state.mappings[entity] ??= inferred);
+  const stored = (state.mappings[entity] ??= inferred);
+  // A data pack that came first can leave its entity set or key open, as it can when the name came first.
+  if (stored.userConfigured !== true && (stored.entitySet == null || stored.idColumn == null))
+    state.mappings[entity] = mergedMapping(inferred, stored);
+  const mapping = state.mappings[entity];
   if (!metadata?.mappings || mapping.entitySet !== inferred.entitySet || mapping.idColumn !== inferred.idColumn)
     return [];
   return [
@@ -71,10 +72,22 @@ function inferTable(state, entity, metadata) {
   ];
 }
 
+/** The mapping that the sources alone give a table, as `table => mapping`; undefined for one that they do not name. */
+export function sourceMappings(portal, metadata) {
+  const named = portal?.templates ? referencedTables(portal) : new Set();
+  return (entity) => {
+    const imported = metadata?.mappings?.[entity];
+    if (imported) return withoutColumnFacts(imported);
+    if (!named.has(entity)) return undefined;
+    return SITE_MEMBERSHIPS.includes(entity) ? membershipMapping(entity) : inferredMapping(entity);
+  };
+}
+
 /**
  * Add what `state` lacks of the tables these portals name: a mapping and an empty table. A mapping or table the state
- * has stays as it is, so a kept state gets the tables its sources name since. Returns the findings about the tables that
- * no Solution layer defines, without those whose mapping in the state is not the inferred one.
+ * has stays as it is, but for an entity set or key that it lacks, so a kept state gets the tables its sources name since.
+ * Returns the findings about the tables that no Solution layer defines, without those whose mapping in the state is not
+ * the inferred one.
  */
 export function addReferencedTables(state, portals, metadata) {
   const findings = [];

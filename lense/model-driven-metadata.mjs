@@ -573,6 +573,13 @@ export function createModelDrivenMetadataIndex(imported, { sourceRevision = '1',
       ),
     ),
   ];
+  // A differential form does not hold what it leaves as it is: that is defined in the layer below it.
+  const refsInLowerLayer = (component) => {
+    if (!component.formId) return [];
+    const lower = formDefinitions.get(modelDrivenKey('form', component.formId))?.lowerFiles ?? [];
+    const source = lower[lower.indexOf(component.source) + 1];
+    return source ? refsFor({ ...component, source }) : [];
+  };
   /* NOSONAR */ const refsFor = (component, { locations = true } = {}) => {
     if (component?.implementations?.length) return refsForImplementations(component, locations);
     if (!component?.source) return [];
@@ -618,7 +625,7 @@ export function createModelDrivenMetadataIndex(imported, { sourceRevision = '1',
       !region &&
       !value.currentContentRevision
     )
-      return [];
+      return locations ? refsInLowerLayer(component) : [];
     if (region) value.region = region;
     sourceRefs.set(id, value);
     return [value];

@@ -8,6 +8,7 @@ import { createHostFlowRuns } from '../../lib/flow-runs.mjs';
 import { operationCatalogue } from '../../lib/operation-catalogue.mjs';
 import { createOrganizationBackend } from '../../lib/organization-backend.mjs';
 import { sourceOrganizationExtensions } from '../../lib/source-organization-extensions.mjs';
+import { pluginCatalogue } from '../../lib/exported-plugins.mjs';
 import { ownedFixture } from '../../testing/owned-fixture.mjs';
 
 const FLOW = '7a5e0000-0000-4000-8000-000000000011',
@@ -43,13 +44,42 @@ const LOG = {
   Log: addRow('x_log', { x_name: "@triggerOutputs()?['body/SdkMessage']", x_trigger: '@string(trigger())' }),
 };
 
+// The synchronous steps of x_row on Create: `steps` is { <stage>: handler }.
+function createSteps(steps) {
+  const registered = Object.keys(steps).map((stage) => ({
+      id: `7a5e0000-0000-4000-8000-0000000001${stage}`,
+      name: 'Invented Create ' + stage,
+      entity: 'x_row',
+      message: 'Create',
+      stage: Number(stage),
+      enabled: true,
+      rank: 1,
+      mode: 0,
+      typeName: 'Contoso.Create' + stage,
+      assemblyId: 'contoso',
+      supportedDeployment: 0,
+      filteringAttributes: [],
+      images: [],
+    })),
+    handlers = new Map(registered.map(({ typeName, stage }) => [typeName, steps[stage]]));
+  return {
+    handlers,
+    items: () =>
+      pluginCatalogue({ plugins: { steps: registered }, handlers, overrides: {}, uploadedAssemblies: 'placeholder' }),
+  };
+}
+
 /**
  * `trigger` { message, columns?, filter?, conditions? } and `actions` of the flow, which logs its trigger by default; `child` is the
- * definition of its child flow. Answers
+ * definition of its child flow, `steps` are synchronous plug-in steps { <stage>: handler } on the Create of x_row and `rules` data
+ * pack rules. Answers
  * { api(method, path, body?), create(row), settle(), turn(on), starts(), runs(), notes, store, owner }: starts() are the logged triggers since the
  * last call, as { message, body }.
  */
-export async function rowTriggerHost(t, { message, columns, filter, conditions, actions = LOG, child }) {
+export async function rowTriggerHost(
+  t,
+  { message, columns, filter, conditions, actions = LOG, child, steps = {}, rules = [] },
+) {
   const state = emptyState();
   for (const [name, fields] of Object.entries(COLUMNS)) {
     state.mappings[name] = {
@@ -68,6 +98,7 @@ export async function rowTriggerHost(t, { message, columns, filter, conditions, 
     };
     state.tables[name] = [];
   }
+  state.plugins = rules;
   const store = await new DataStore({ state }).init();
   process.env[SECRET] = 'Invented secret';
   t.after(() => delete process.env[SECRET]);
@@ -124,6 +155,7 @@ export async function rowTriggerHost(t, { message, columns, filter, conditions, 
   t.after(() => runs.close());
   const backend = await createOrganizationBackend({
     store,
+    ...createSteps(steps),
     diagnostic: (note) => notes.push(note),
     operations: () => operationCatalogue({ portal: {}, workflows, handlers: { flowIdentities: identities } }),
     workflows: () => workflows,

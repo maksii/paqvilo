@@ -398,8 +398,9 @@ test('large source tables reconcile with bounded key reads while preserving orde
   );
   assert.equal(store.state.tables.systemform.find((row) => row.formid === id(4)).name, 'Local form edit');
   assert.equal(store.state.dataverse.sourceSolutionComponents.overlays[tombstone], null);
-  assert.equal(store.state.rowVersion, 21);
+  assert.equal(store.state.rowVersion, 22);
   assert.equal(store.state.tables.systemform.find((row) => row.name === 'Changed source form').versionnumber, 21);
+  assert.equal(store.state.tables.systemform.find((row) => row.name === 'Added source form').versionnumber, 22);
   assert.equal(store.state.dataverse.sourceSolutionComponents.baseline[`systemform/${id(1)}`], undefined);
 });
 

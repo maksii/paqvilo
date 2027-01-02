@@ -288,6 +288,49 @@ test('PAGE-03c: enhanced Search.aspx renders the captured content region between
   );
 });
 
+// @test-kind observation: a hosted Bootstrap 3 site, standard data model, 2027-01-01, three search addresses with the same region; its script nonce is left out.
+test('observed.searchPage summary gives a standard site the recorded region of its search page', async () => {
+  const portal = { ...site({ rewriteUrl: '~/Pages/Search.aspx' }), observed: { searchPage: 'summary' } };
+  const { html, diagnostics } = await createPortalRenderer(portal).renderPage('/');
+  const region =
+    '<div id="content-container" class="container wrapper-body" role="main">\r\n\t\t\t<div id="content">\r\n\t\t\t\t\r\n\r\n\n' +
+    '\t<div id="pp-native-controls-react-root"></div>\n' +
+    "\t<script type=\"text/javascript\">\r\n\t\tdocument.querySelector('body > section.page_section').style.display = 'none'\r\n\t</script>\n" +
+    '\t<div style="padding:32px" data-search-entities="">\r\n\t\t<pages-native-container>\r\n' +
+    '\t\t\t<pages-search-summary show-search-suggestions=\'{ "raw": "false" }\' enable-streaming=\'{ "raw": "true" }\'></pages-search-summary>\r\n' +
+    '\t\t</pages-native-container>\r\n\t</div>\n\r\n' +
+    '\t<div id="searchErrorMessage">\r\n\t\t<h2></h2>\r\n\t</div>\r\n\r\n\t\t\t</div>\r\n\t\t</div>';
+  assert.ok(html.includes(region), html);
+  assert.ok(!diagnostics.some((entry) => entry.code === 'REWRITE_LAYOUT_UNSUPPORTED'));
+});
+
+// @test-kind observation: a hosted Bootstrap 3 site, standard data model, 2027-01-01, two runs, and an enhanced Bootstrap 5 site, two runs: the answer has the search template before the document type, then this heading and error message in the server form.
+test('the keyword search page of a standard site frames the faceted search template of the site', async () => {
+  const portal = site({ rewriteUrl: '~/Pages/Search.aspx' });
+  portal.pages[0].title = 'Find & read';
+  portal.templates.faceted = {
+    id: 'faceted',
+    name: 'Faceted Search - Main Template',
+    source: '{% block main %}<div class="handlebars-search-container" data-query="+(@Query)"></div>{% endblock %}',
+    metadata: {},
+  };
+  const { html, diagnostics } = await createPortalRenderer(portal).renderPage('/');
+  const places = [
+    '<div class="handlebars-search-container" data-query="+(@Query)"></div>\r\n\r\n\r\n\r\n<!DOCTYPE html>',
+    'id="content_form"',
+    '<div class="page-heading"><div class="container"><ul class="breadcrumb">',
+    '<div class="page-header"><h1><span class="xrm-attribute xrm-editable-text"><span class="xrm-attribute-value">Find &amp; read</span></span></h1></div><div class="notifications"></div>',
+    '<div class="container"><div id="searchErrorMessage"><h2></h2></div></div>',
+  ].map((part) => html.indexOf(part));
+  assert.ok(!places.includes(-1), html);
+  assert.deepEqual(
+    places,
+    [...places].sort((a, b) => a - b),
+  );
+  assert.doesNotMatch(html, /copy text|pages-search-summary|mainContent/);
+  assert.ok(!diagnostics.some((entry) => entry.code === 'REWRITE_LAYOUT_UNSUPPORTED'));
+});
+
 const CACHED = { 'Header/OutputCache/Enabled': 'True', 'Footer/OutputCache/Enabled': 'true' };
 const marker =
   '<b id="h" data-path="{{ request.path }}" data-query="{{ request.query }}" data-user="{{ user.id }}" data-now="{{ now | date: \'HH:mm:ss\' }}"></b>' +
@@ -372,6 +415,17 @@ test('PAGE-06d2: a signed-in contact has its own copy; a role change or a templa
   });
 });
 
+// @test-kind contract: two web roles can have one name; a contact who changes from one to the other gets a header of the new role
+test('PAGE-06d2: a change to another web role of the same name renders the header afresh', async () => {
+  const clock = clockAt(Date.UTC(2026, 0, 1, 8, 0, 0));
+  const renderer = createPortalRenderer(site({ header: marker, settings: CACHED }), { clock });
+  const holding = (...roleIds) => ({ user: { ...visitor, roleSource: 'memberships', roleIds } });
+  const pathOf = async (url, extra) => read((await renderer.renderPage(url, extra)).html, 'h').path;
+  assert.equal(await pathOf('/', holding('role-a')), '/');
+  assert.equal(await pathOf('/other/', holding('role-a')), '/');
+  assert.equal(await pathOf('/other/', holding('role-b')), '/other/');
+});
+
 test('PAGE-06d2: the settings off render every request; a Liquid error stays in the cached copy', async () => {
   const clock = clockAt(Date.UTC(2026, 0, 1, 8, 0, 0));
   const off = createPortalRenderer(site({ header: marker, settings: { 'Header/OutputCache/Enabled': 'false' } }), {
@@ -420,7 +474,7 @@ test('PAGE-06e: PWAFeature enabled adds the manifest link and registration; disa
 test('PAGE-03c: the generic error page carries the dialog and the DevTools server log for every server exception', () => {
   const now = Date.UTC(2026, 10, 27, 5, 51, 17, 83);
   const portal = { website: { id: 'invented-site' }, settings: {} };
-  const observed = { pageErrorPresentation: 'generic-error', evidence: 'invented/f3.json' };
+  const observed = { evidence: 'invented/f3.json' };
   const error = {
     status: 500,
     code: 'REWRITE_LAYOUT_TABLE_MISSING',
@@ -493,7 +547,7 @@ test('PAGE-03c: script-breaking text in the request path stays inside the server
   const hostile = observedPageErrorResponse({
     method: 'GET',
     error: { status: 500, message: '</script><i>' },
-    observed: { pageErrorPresentation: 'generic-error', customErrors: 'disabled', evidence: 'invented/f3.json' },
+    observed: { customErrors: 'disabled', evidence: 'invented/f3.json' },
     portal: { website: { id: 'invented-site' }, settings: {} },
     requestPath: '/</script><b>',
     now: Date.UTC(2026, 0, 1),

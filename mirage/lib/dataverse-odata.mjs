@@ -126,6 +126,7 @@ const INNER_STATUS = {
   '0x80040239': 400,
   '0x80041120': 400,
   '0x80072491': 400,
+  '0x8004f01e': 400,
 };
 
 /** The text with its percent escapes decoded; a percent sign that starts none stays as it is. */
@@ -954,7 +955,7 @@ export function encodeTrackedToken({ pageNumber, table, max, last, min = 0 }) {
   return `<cookie pagenumber="${pageNumber}" pagingcookie="${cookieEncode(inner)}" istracking="True" />`;
 }
 /**
- * lastSyncedTimestamp for a last row its version does not single out: one without a version (a seeded row) or with the
+ * lastSyncedTimestamp for a last row its version does not single out: one without a version (a portal row) or with the
  * version of another row. The cookie only takes digits there, so the version ('' for none), the row's key and, on an elastic
  * table, its partition travel as one number, longer than any version. trackedRow reads it back; null for a plain version.
  */
@@ -1434,15 +1435,30 @@ export function baseHeaders(requestId) {
   };
 }
 
+/** The keys of one object, and the annotations of each: a wide row looks both up for every column. */
+function keyIndex(keys) {
+  const annotations = new Map();
+  for (const key of keys) {
+    // Under full metadata a link, which is an annotation itself, can have annotations too.
+    for (let at = key.indexOf('@'); at >= 0; at = key.indexOf('@', at + 1)) {
+      const base = key.slice(0, at);
+      if (annotations.has(base)) annotations.get(base).push(key);
+      else annotations.set(base, [key]);
+    }
+  }
+  return { held: new Set(keys), annotationsOf: (key) => annotations.get(key) ?? [] };
+}
+
 /** Place annotations before their property except for a collection's trailing next link. */
 export function orderAnnotations(object, omitMetadata = false) {
   if (Array.isArray(object)) return object.map((item) => orderAnnotations(item, omitMetadata));
   if (!object || typeof object !== 'object' || object[KEEP_ORDER]) return object;
   const keys = Object.keys(object);
+  const { held, annotationsOf } = keyIndex(keys);
   const out = {};
   const seen = new Set();
   const emit = (key) => {
-    if (!keys.includes(key) || seen.has(key)) return;
+    if (!held.has(key) || seen.has(key)) return;
     seen.add(key);
     if (
       omitMetadata &&
@@ -1452,24 +1468,27 @@ export function orderAnnotations(object, omitMetadata = false) {
     out[key] = orderAnnotations(object[key], omitMetadata);
   };
   HEAD_ANNOTATIONS.forEach(emit);
-  const operations = keys.filter((key) => key.startsWith('#Microsoft.Dynamics.CRM.'));
+  const isOperation = (key) => key.startsWith('#Microsoft.Dynamics.CRM.');
+  const operations = keys.filter(isOperation);
   // A row under full metadata has its columns, its links, what it expands and then its operations.
-  const linked = keys.includes('@odata.editLink');
+  const linked = held.has('@odata.editLink');
   if (!linked) operations.forEach(emit);
   emit('@odata.count');
   keys.filter((key) => key.startsWith('@') && key !== NEXT_LINK).forEach(emit);
-  const expanded = new Set(linked ? keys.filter((key) => keys.includes(`${key}@odata.navigationLink`)) : []);
-  const names = keys.filter((item) => !item.includes('@') && !operations.includes(item) && !expanded.has(item));
+  const expanded = new Set(linked ? keys.filter((key) => held.has(`${key}@odata.navigationLink`)) : []);
+  const names = keys.filter((item) => !item.includes('@') && !isOperation(item) && !expanded.has(item));
   const links = keys.filter(
     (key) => linked && /@odata\.(?:association|navigation)Link$/.test(key) && !expanded.has(key.split('@')[0]),
   );
   for (const key of [...names, ...links, ...expanded]) {
     const next = `${key}@odata.nextLink`;
-    keys.filter((item) => item.startsWith(`${key}@`) && item !== next).forEach(emit);
+    annotationsOf(key)
+      .filter((item) => item !== next)
+      .forEach(emit);
     emit(key);
     emit(next);
   }
-  keys.filter((key) => !seen.has(key) && key !== NEXT_LINK && !operations.includes(key)).forEach(emit);
+  keys.filter((key) => !seen.has(key) && key !== NEXT_LINK && !isOperation(key)).forEach(emit);
   operations.forEach(emit);
   emit(NEXT_LINK);
   return out;

@@ -641,14 +641,7 @@ test('.NET sockets are refused by name and other ways out are reported', { skip:
     );
     const { stdout, stderr } = await output(toolchain.dotnet, [program, ...calls.flat()], { env });
     // The reports are read when a file changes; the file itself is complete once the process has ended.
-    assert.deepEqual(
-      fs
-        .readFileSync(env.PAQVILO_OUTBOUND_REPORT, 'utf8')
-        .split('\n')
-        .filter((line) => line && !stderr.includes(line)),
-      [],
-      'standard error names each report',
-    );
+    assert.doesNotMatch(stderr, /Not blocked/, 'a report is no error output, which a build would count as its error');
     return { lines: stdout.trim().split(/\r?\n/).slice(1), stderr, reports, file: env.PAQVILO_OUTBOUND_REPORT };
   };
   const native = 'Calls can call native code (contoso_native), whose connections are not checked';
@@ -727,6 +720,35 @@ test('.NET sockets are refused by name and other ways out are reported', { skip:
   guard.close();
   assert.ok(named.reports.includes(native) && reported.reports.length === 3, 'the reports reach the runtime');
 });
+
+test(
+  'a C# project builds under the guard, and its program is refused another host',
+  { skip: DOTNET_SKIP },
+  async (t) => {
+    const directory = await folder(t);
+    const files = {
+      'Contoso.csproj': `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType>
+      <TargetFramework>net${toolchain.sdkVersion.split('.')[0]}.0</TargetFramework><UseAppHost>false</UseAppHost>
+      </PropertyGroup></Project>`,
+      'nuget.config': '<configuration><packageSources><clear /></packageSources></configuration>',
+      'Program.cs': `try { new System.Net.Http.HttpClient().GetStringAsync("${EXTERNAL}").Wait(); }
+      catch (System.Exception error) { System.Console.WriteLine(error.InnerException.Message); }`,
+    };
+    for (const [name, text] of Object.entries(files)) fs.writeFileSync(path.join(directory, name), text);
+    const guard = guardFor(t, []);
+    // As a companion service gets them: no build server outlives the test.
+    const own = { MSBUILDDISABLENODEREUSE: '1', DOTNET_CLI_USE_MSBUILD_SERVER: '0', UseSharedCompilation: 'false' };
+    const env = guard.environment({ ...process.env, ...own }, ['dotnet']);
+    const { status, stdout, stderr } = await output(toolchain.dotnet, ['run'], { cwd: directory, env });
+    assert.equal(status, 0, stdout + stderr);
+    assert.match(stdout, /Companion service HTTP permits loopback only .* Refused https:\/\/example\.invalid\/private/);
+    const reports = fs.readFileSync(env.PAQVILO_OUTBOUND_REPORT, 'utf8').split('\n');
+    assert.ok(
+      reports.some((line) => line.startsWith('Microsoft.CodeAnalysis can call native code')),
+      'the guard ran in the compiler, and its report is kept',
+    );
+  },
+);
 
 test('without a .NET SDK a .NET service is refused and no .NET child starts unguarded', async (t) => {
   const guard = guardFor(t, [], { toolchain: null });

@@ -222,9 +222,8 @@ function observedMessage(d, { method, entitySet } = {}) {
   return prefix + 'Microsoft.OData.ODataException: ' + message;
 }
 
-/** Only the explicit observed mode changes a supported reader's inner message. */
-export function observedODataInnerMessage(error, mode = 'diagnostic', context) {
-  if (mode !== 'odata-wrapper') return null;
+/** The inner message of a failure that the OData reader describes, or null. */
+export function observedODataInnerMessage(error, context) {
   if (!['InvalidValue', 'InvalidRequest', 'INVALID_REQUEST'].includes(error?.code)) return null;
   const d = error?.[readerDetails];
   if (!d) return null;

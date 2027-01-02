@@ -6,6 +6,7 @@ import { cloneStateData } from './state-clone.mjs';
 import { applyEnvironmentOverrides, environmentVariableTable } from './sim-environment-routes.mjs';
 import { assertKnownNames } from './known-names.mjs';
 import { checkOperationOverrides } from './operation-override-route.mjs';
+import { checkedStepKeys } from './plugin-step-names.mjs';
 
 const VALUE = 'environmentvariablevalue';
 const id = (value) =>
@@ -172,16 +173,28 @@ function restoration(store, { values, rules, operations }, scoped) {
 
 // The administration validators below do not know which service asked. Name it, and what its key was probably meant to be.
 function assertKnownOverrides(apps, store, host, error) {
-  const check = (app, setting, kind, known) =>
-    assertKnownNames(app[setting], { at: `Companion service ${app.name}: ${setting}`, kind, known, error });
+  const at = (app, setting) => `Companion service ${app.name}: ${setting}`;
+  const check = (app, setting, kind, known, entries = app[setting]) =>
+    assertKnownNames(entries, { at: at(app, setting), kind, known, error });
   for (const app of apps) {
     check(app, 'pluginRules', 'rule', () => store.state.plugins.map((rule) => rule.id));
-    check(app, 'operations', 'operation', () => host.operations().map((item) => item.key));
+    if (app.operations) {
+      const items = host.operations();
+      const named = checkedStepKeys(app.operations, pluginSteps(items), { at: at(app, 'operations'), error });
+      check(app, 'operations', 'operation', () => items.map((item) => item.key), named);
+    }
   }
 }
 
+const pluginSteps = (items) => items.filter((item) => item.kind === 'plugin-step');
+
 export async function attachCompanionOverrides(plan, { store, host, saveState, editRuleBatch, error, change }) {
   assertKnownOverrides(plan.apps ?? [], store, host, error);
+  if (Object.keys(plan.operations).length)
+    plan.operations = checkedStepKeys(plan.operations, pluginSteps(host.operations()), {
+      at: 'Companion services: operations',
+      error,
+    });
   const policy = stagePolicy(host, plan, error);
   const assertWritable = guard(plan, error);
   if (![plan.values, plan.rules, plan.operations].some((entries) => Object.keys(entries).length)) {
@@ -194,7 +207,10 @@ export async function attachCompanionOverrides(plan, { store, host, saveState, e
     };
   }
   if (Object.keys(plan.operations).length)
-    checkOperationOverrides(plan.operations, host.operations, error, { at: 'Companion services: operations' });
+    checkOperationOverrides(plan.operations, host.operations, error, {
+      at: 'Companion services: operations',
+      clock: store.clock,
+    });
   const rebase = batchEdit(plan, store, editRuleBatch);
   const state = store.snapshot(undefined, { forkTables: true });
   rebase(state);

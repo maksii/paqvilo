@@ -173,7 +173,7 @@ export function globalMetadataVersion(store) {
   const state = store.state,
     mappings = state.mappings ?? emptyMappings,
     // The metadata writes so far: the last one logged, and the number of those that log none and of such rollbacks.
-    seq = `${state.dataverse?.metadataLog?.at(-1)?.seq ?? 0}.${unlogged.get(store) ?? 0}`,
+    seq = `${untrackedMember(state.dataverse, 'metadataLog')?.at(-1)?.seq ?? 0}.${unlogged.get(store) ?? 0}`,
     pairs = untrackedEntries(mappings);
   let answer = answers.get(mappings);
   if (answer?.seq !== seq || !sameMembers(answer, pairs)) {

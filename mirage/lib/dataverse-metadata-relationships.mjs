@@ -77,21 +77,10 @@ function requiredText(value, name) {
 // metadata id (managedLayerId, the id the metadata reader gives it) and holds { kind, logical, name, stack, activeOnTop, seq }:
 // stack is the ordered managed layers [{ solutionid, version, body, seq }], the last entry on top. A non-empty stack makes the
 // component managed (managedOwner); dataverse-solutions.mjs pushes on a managed import and dataverse-solution-messages.mjs pops on
-// uninstall and promote. A record in the legacy single-layer shape ({ body, solutionid }) reads as a one-entry stack.
+// uninstall and promote.
 export const managedLayerId = (api, kind, logical, name = null) =>
   metadataComponentId(orgId(api), kind, logical, name, api.store.state.mappings);
-export function layerStack(layer) {
-  if (!layer) return [];
-  if (!Array.isArray(layer.stack)) {
-    layer.stack =
-      layer.body !== undefined
-        ? [{ solutionid: layer.solutionid ?? null, version: null, body: layer.body, seq: layer.seq ?? 0 }]
-        : [];
-    delete layer.body;
-    delete layer.solutionid;
-  }
-  return layer.stack;
-}
+export const layerStack = (layer) => layer?.stack ?? [];
 export const managedLayerOf = (api, kind, logical, name = null) =>
   api.store.state.dataverse?.managedLayers?.[managedLayerId(api, kind, logical, name)] ?? null;
 /** The solution id of the top managed layer of a component, or null when no managed solution holds a layer of it. */

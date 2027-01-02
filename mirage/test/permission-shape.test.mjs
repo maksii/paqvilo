@@ -115,7 +115,7 @@ test('an imported state, a preset and the rules it keeps are checked the same wa
     ...exported,
     datasetPermissions: { 'x:y': { websiteId: 'x', permissions: wrong } },
   });
-  // A state of an earlier release can hold such a preset: it is refused when it is applied.
+  // A state that a person wrote can hold such a preset: it is refused when it is applied.
   const presets = { ...exported.presets, old: { permissions: wrong } };
   assert.equal((await send('POST', '/state/import', { ...exported, presets })).status, 200);
   await refused('an applied preset', 'operations', 'POST', '/presets/old/apply', {});

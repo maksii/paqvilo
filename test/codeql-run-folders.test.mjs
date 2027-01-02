@@ -18,7 +18,7 @@ const runsOf = (root) => path.join(root, '.paqvilo', 'ci', 'codeql-runs');
 // most 4194304), macOS (99999) and Windows give. The system answers for it as for the PID of any process that is gone.
 const ENDED_PID = 2 ** 31 - 1;
 /** One scan with a stand-in for the CodeQL CLI that writes a database and a SARIF file per language. */
-function scan(root, { failing, owners } = {}) {
+function scan(root, { failing } = {}) {
   const logs = [];
   const run = codeqlGate({
     checkout: root,
@@ -29,7 +29,6 @@ function scan(root, { failing, owners } = {}) {
     dismissals: () => new Set(),
     log: (text) => logs.push(text),
     report: () => {},
-    owners,
     snapshot(source) {
       fs.writeFileSync(path.join(source, 'invented.mjs'), 'export const invented = 1;\n');
       return 'invented-index';
@@ -51,16 +50,14 @@ function scan(root, { failing, owners } = {}) {
     (failure) => ({ work: /CodeQL evidence: (.*)$/.exec(failure.message)[1], failure, logs }),
   );
 }
-/** A run folder as a scan of an earlier version left it: no owner record, only its report. */
-function legacyRun(root, name, status) {
+/** A run folder as a scan leaves it that was killed before it wrote its owner record. */
+function unrecordedRun(root, name, status) {
   const folder = path.join(runsOf(root), name);
   fs.mkdirSync(path.join(folder, 'db-javascript-typescript'), { recursive: true });
   fs.writeFileSync(path.join(folder, 'db-javascript-typescript', 'bulk.bin'), 'bulk');
   fs.writeFileSync(path.join(folder, 'report.json'), JSON.stringify({ version: 1, status }));
   return folder;
 }
-// A process listing without another scan: what a machine shows when no CodeQL runs.
-const idle = { processes: async () => [{ pid: process.pid, startedAt: 0, text: 'node scripts/codeql.mjs' }] };
 
 test('the folder of the last scan stays for inspection and the next scan removes it, never the stored results', async (t) => {
   const root = checkout(t);
@@ -93,32 +90,27 @@ test('a scan removes the folders of killed scans and keeps the folder of a scan 
   const runs = runsOf(root);
   const dead = ENDED_PID;
   const owned = (name, record) => {
-    const folder = legacyRun(root, name, 'running');
+    const folder = unrecordedRun(root, name, 'running');
     fs.writeFileSync(path.join(folder, 'owner.json'), JSON.stringify(record));
     return folder;
   };
   const killed = owned(`run-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });
   const live = owned(`run-${process.pid}-GhIjKl`, { pid: process.pid, identity: processIdentity(process.pid) });
-  // Folders of an earlier version carry no record: the PID in the name decides, else the process listing.
-  const legacyKilled = legacyRun(root, `run-${dead}-MnOpQr`, 'running');
-  const legacyReused = legacyRun(root, `run-${process.pid}-StUvWx`, 'complete');
+  // Without a record the PID in the name decides.
+  const unrecordedKilled = unrecordedRun(root, `run-${dead}-MnOpQr`, 'running');
+  const unrecordedLive = unrecordedRun(root, `run-${process.pid}-StUvWx`, 'complete');
   // Not a name the scan creates: left alone.
   fs.mkdirSync(path.join(runs, 'notes'));
   fs.writeFileSync(path.join(runs, 'notes', 'triage.md'), 'kept');
 
-  const busy = await scan(root, {
-    owners: { processes: async () => [{ pid: 4, startedAt: 0, text: 'node D:\\other\\scripts\\codeql.mjs' }] },
-  });
+  await scan(root);
   assert.equal(fs.existsSync(killed), false, 'the folder of the dead owner is gone');
-  assert.equal(fs.existsSync(legacyKilled), false, 'and the one whose named process has ended');
+  assert.equal(fs.existsSync(unrecordedKilled), false, 'and the one whose named process has ended');
   assert.equal(fs.existsSync(live), true, 'the folder of a live owner stays');
-  assert.equal(fs.existsSync(legacyReused), true, 'while another scan runs, a folder without a record stays');
-  await scan(root, { owners: idle });
-  assert.equal(fs.existsSync(legacyReused), false, 'removed once no other scan runs');
-  assert.equal(fs.existsSync(busy.work), false);
+  assert.equal(fs.existsSync(unrecordedLive), true, 'a folder without a record stays while its named process runs');
   assert.equal(fs.readFileSync(path.join(live, 'db-javascript-typescript', 'bulk.bin'), 'utf8'), 'bulk');
   assert.equal(fs.readFileSync(path.join(runs, 'notes', 'triage.md'), 'utf8'), 'kept');
-  assert.equal(fs.readdirSync(runs).length, 3, 'the live folder, the notes and the last scan');
+  assert.equal(fs.readdirSync(runs).length, 4, 'the two live folders, the notes and the last scan');
 });
 
 test('a link among the run folders is removed as a link and its target stays untouched', async (t) => {
@@ -127,7 +119,7 @@ test('a link among the run folders is removed as a link and its target stays unt
   fs.mkdirSync(path.join(outside, 'deep'), { recursive: true });
   fs.writeFileSync(path.join(outside, 'deep', 'keep.txt'), 'outside the run state');
   const dead = ENDED_PID;
-  const killed = legacyRun(root, `run-${dead}-AbCdEf`, 'running');
+  const killed = unrecordedRun(root, `run-${dead}-AbCdEf`, 'running');
   fs.symlinkSync(outside, path.join(killed, 'source'), linkType);
   fs.symlinkSync(outside, path.join(runsOf(root), `run-${dead}-LiNkEd`), linkType);
   const { work } = await scan(root);

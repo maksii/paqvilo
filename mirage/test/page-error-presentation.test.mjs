@@ -10,9 +10,8 @@ import { observedConfig } from '../lib/project-config.mjs';
 import { createSimulator } from '../server.mjs';
 import { ownedFixture, makeTemporaryDirectory, assertTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
-const observed = { pageErrorPresentation: 'generic-error', evidence: 'invented-loopback/error-structure.json' };
 const failure = { status: 500, code: 'PAGE_QUERY_REQUEST_VALIDATION', message: 'invented diagnostic detail' };
-const options = { method: 'GET', error: failure, observed };
+const options = { method: 'GET', error: failure };
 function elements(document, tag) {
   const found = [];
   function visit(node) {
@@ -54,28 +53,22 @@ test('the evidenced error structure uses a fresh local UUID and finite visible c
   assert.equal(first.body.includes(failure.message), false);
 });
 
-test('other methods and statuses and the diagnostic mode retain diagnostics; every 500 exception class is presented', () => {
+test('other methods and statuses retain diagnostics; every 500 exception class is presented', () => {
   for (const method of ['HEAD', 'POST', 'PATCH', 'DELETE', 'OPTIONS'])
     assert.equal(observedPageErrorResponse({ ...options, method }), null);
   for (const error of [{ ...failure, status: 400 }, {}, null])
     assert.equal(observedPageErrorResponse({ ...options, error }), null);
   assert.equal(observedPageErrorResponse({ ...options, error: { ...failure, code: 'OTHER_ERROR' } }).status, 500);
-  assert.equal(observedPageErrorResponse({ ...options, observed: { pageErrorPresentation: 'diagnostic' } }), null);
-  // Every recorded site answers this page, so it is the default.
-  for (const observed of [undefined, {}]) assert.equal(observedPageErrorResponse({ ...options, observed }).status, 500);
   assert.equal(observedPageErrorResponse({ ...options, error: { statusCode: 500, code: failure.code } }).status, 500);
 });
 
-// @test-kind contract: the observed configuration schema accepts only evidenced, known choices.
-test('the presentation mode requires a known choice', () => {
-  assert.equal(observedConfig(observed).pageErrorPresentation, 'generic-error');
-  assert.doesNotThrow(() => observedConfig({ pageErrorPresentation: 'generic-error' }));
-  assert.throws(() => observedConfig({ ...observed, pageErrorPresentation: 'all-errors' }), /pageErrorPresentation/);
-  assert.equal(observedConfig({ ...observed, customErrors: 'disabled' }).customErrors, 'disabled');
-  assert.throws(() => observedConfig({ ...observed, customErrors: 'off' }), /customErrors/);
+// @test-kind contract: the observed configuration schema accepts only known choices.
+test('customErrors requires a known choice', () => {
+  assert.equal(observedConfig({ customErrors: 'disabled' }).customErrors, 'disabled');
+  assert.throws(() => observedConfig({ customErrors: 'off' }), /customErrors/);
 });
 
-test('Mirage leaves ordinary pages unchanged and presents every page server exception in the selected mode', async (t) => {
+test('Mirage leaves ordinary pages unchanged and presents every page server exception', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-page-presentation-'));
   ownedFixture(t).remove(async () => {
     const physical = await assertTemporaryDirectory(directory, { directChild: true });
@@ -98,7 +91,6 @@ test('Mirage leaves ordinary pages unchanged and presents every page server exce
     sourceDir: directory,
     port: 0,
     watch: false,
-    observed: { ...observed, siteMarkerRedirect: 'null-reference' },
   });
   ownedFixture(t).add(() => app.close());
   const page = await fetch(app.url + '/');

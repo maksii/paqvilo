@@ -26,7 +26,6 @@ import { authCookieName } from '../lib/auth-session.mjs';
 import { visitorCookieName } from '../lib/visitor-session.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { model, parentId } from './fixtures/subgrid.mjs';
-import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 const SITE = '9a4d1c2e-0000-4000-8000-000000000001';
 const HOME = '9a4d1c2e-0000-4000-8000-000000000010';
@@ -133,23 +132,20 @@ async function setup(t, options = {}, extraFiles = {}) {
   return { portal, renderer, render, child };
 }
 
-/** Plain renderer of the public reference without a page context. */
+/** Plain renderer without a page context. */
 function plain() {
-  const renderer = createPortalRenderer(
-    {
-      templates: {},
-      snippets: {},
-      settings: {},
-      pages: [],
-      webFiles: [],
-      records: [],
-      weblinks: {},
-      sitemarkers: {},
-      website: {},
-      pageTemplates: [],
-    },
-    { observed: REFERENCE_LIQUID },
-  );
+  const renderer = createPortalRenderer({
+    templates: {},
+    snippets: {},
+    settings: {},
+    pages: [],
+    webFiles: [],
+    records: [],
+    weblinks: {},
+    sitemarkers: {},
+    website: {},
+    pageTemplates: [],
+  });
   return (source, data = {}) => renderer.renderString(source, data);
 }
 
@@ -172,9 +168,6 @@ function nativeInclude() {
       {
         observed: {
           liquidRuntimeCompatibility: 'observed',
-          liquidFilterErrors: 'observed',
-          liquidHtmlVoidSerialization: 'html',
-          liquidPathAndQueryFragment: 'query',
           evidence: 'Repeated native 2026-11-08 language include captures; frontend-parity-evidence.json.',
         },
       },
@@ -337,6 +330,15 @@ test('capture, raw, comment and member-path assignment', async (t) => {
   assert.equal((await pageRender('{{ PAGE.title }}|{% assign Foo = 1 %}{{ foo }}')).html, 'Child title|1');
 });
 
+// @test-kind unproven: the replay suite portal-dataverse-query/upstream-request-conditions has whole texts that are encoded already; a text encoded in part, lower-case digits and url_encode were not recorded
+test('url_escape keeps only a text that is its own output', async () => {
+  const render = plain();
+  assert.equal(await render('{{ s | url_escape }}', { s: 'a%2Bb+c' }), 'a%2Bb+c');
+  assert.equal(await render('{{ s | url_escape }}', { s: '%22 &' }), '%2522+%26');
+  assert.equal(await render('{{ s | url_escape }}', { s: '%c3%a9' }), '%25c3%25a9');
+  assert.equal(await render('{{ s | url_encode }}', { s: '%22+' }), '%2522%2B');
+});
+
 test('string and escape filters match .NET encoders', async () => {
   const render = plain();
   assert.equal(
@@ -364,7 +366,7 @@ test('string and escape filters match .NET encoders', async () => {
   );
   assert.equal(
     await render('{{ s | strip_newlines }}|{{ s | newline_to_br }}', { s: 'a\nb\r\nc' }),
-    'abc|a<br />\nb<br />\r\nc',
+    'abc|a<br>\nb<br>\r\nc',
   );
   assert.equal(
     await render('{{ s | strip_html }}', { s: '<p>Hello <b>World</b></p><script>x</script>' }),
@@ -372,11 +374,11 @@ test('string and escape filters match .NET encoders', async () => {
   );
   assert.equal(
     await render('{{ s | text_to_html }}', { s: 'Line one\nLine two\n\nhttp://example.com x' }),
-    '<p>Line one<br />Line two</p><p><a href="http://example.com/" rel="nofollow">http://example.com/</a> x</p>',
+    '<p>Line one<br>Line two</p><p><a href="http://example.com/" rel="nofollow">http://example.com/</a> x</p>',
   );
   assert.equal(
     await render('{{ s | html_safe_escape }}', { s: '<img src="images/myimage.jpg" onerror="alert(1);">' }),
-    '<img src="images/myimage.jpg" />',
+    '<img src="images/myimage.jpg">',
   );
   assert.equal(
     await render('{{ s | html_safe_escape }}', { s: '<p onclick="x()">ok<script>bad()</script></p>' }),
@@ -485,10 +487,10 @@ test('URL filters keep absolute and relative forms', async () => {
     ),
     'https://example.com/path?page=1&foo=bar|/path?page=2|https://example.com/path?foo=bar',
   );
-  // A relative URL keeps its own path text and fragment.
+  // Recorded: a relative URL resolves from the site root and loses its fragment.
   assert.equal(
     await render("{{ 'path?a=1#f' | add_query: 'b', 2 }}|{{ '../next/?id=1' | add_query: 'tab', 'x' }}"),
-    'path?a=1&b=2#f|../next/?id=1&tab=x',
+    '/path?a=1&b=2|/next/?id=1&tab=x',
   );
   assert.equal(
     await render(
@@ -686,10 +688,10 @@ test('capture names, root brackets, nil string operands, sort comparison and rou
   // Sort compares with StringComparer.OrdinalIgnoreCase at DotLiquid20: characters of a string
   // ordinally, strings without case, and values that are not IComparable fail.
   assert.equal(
-    await render("{{ 'BzAa4' | sort | join: '' }}|{{ l | sort | join: '' }}|{{ l | sort_natural | join: '' }}", {
+    await render("{{ 'BzAa4' | sort | join: '' }}|{{ l | sort | join: '' }}", {
       l: ['b', 'A', 'a', 'B'],
     }),
-    '4ABaz|AabB|AabB',
+    '4ABaz|AabB',
   );
   assert.equal(
     await render('{{ h | sort }}', { h: [{ a: 1 }, { a: 2 }] }),
@@ -705,9 +707,9 @@ test('capture names, root brackets, nil string operands, sort comparison and rou
 });
 
 test('errors render inline, parse failures render their bare message and missing templates render the platform text', async (t) => {
-  const { render, renderer, portal } = await setup(t, { observed: REFERENCE_LIQUID });
+  const { render, renderer, portal } = await setup(t);
   let result = await render('a{{ 1 | divided_by: 0 }}b');
-  assert.equal(result.html, 'aLiquid error: Attempted to divide by zero.b');
+  assert.equal(result.html, 'aLiquid error: Exception has been thrown by the target of an invocation.b');
   assert.equal(result.diagnostics[0].code, 'liquid-error');
   result = await render('a{% nosuch %}b');
   assert.equal(result.html, "Unknown tag 'nosuch'");
@@ -1343,6 +1345,7 @@ test('render sweep resolves export directories and Mirage projects and summarise
     pages: 2,
     requests: 3,
     byStatus: { 200: 2, 302: 1 },
+    byClass: { document: 1, 'liquid-error': 1, redirect: 1 },
     liquidErrorPages: ['/a/'],
     liquidDiagnosticCounts: { 'liquid-error': 2, 'liquid-unknown-filter': 1 },
     injectedNonDocuments: [],
@@ -1354,6 +1357,7 @@ test('render sweep resolves export directories and Mirage projects and summarise
     pages: 2,
     requests: 3,
     statuses: { 200: 2, 302: 1 },
+    classes: { document: 1, 'liquid-error': 1, redirect: 1 },
     liquidErrorPages: 1,
     liquidErrors: 2,
     unknownFilterUses: 1,
@@ -1697,33 +1701,6 @@ test('diagnostic/default mode: cycle, tablerow, increment and decrement keep Dot
   );
 });
 
-// @test-kind unproven: default-mode DotLiquid expectations kept as diagnostics; the native include expectations are in the tests above.
-test('diagnostic/default mode: math filters promote real operands to decimal, divide integers, round to even and format decimals without trailing zeros', async () => {
-  const render = plain();
-  // DotLiquid >= 2.1 DoMathsOperation (the Power Pages docs still list the 2.0 truncating examples).
-  assert.equal(await render('{{ 10 | plus: 1.1 }}|{{ 10 | minus: 1.1 }}|{{ 10 | times: 2.2 }}'), '11.1|8.9|22');
-  assert.equal(
-    await render('{{ 10 | divided_by: 3 }}|{{ 10.0 | divided_by: 3 }}|{{ 10 | modulo: 3 }}|{{ 5 | divided_by: 2.0 }}'),
-    '3|3.3333333333333333333333333333|1|2.5',
-  );
-  assert.equal(await render('{{ 1 | divided_by: 0 }}'), 'Liquid error: Attempted to divide by zero.');
-  assert.equal(
-    await render(
-      '{{ 4.5612 | round: 2 }}|{{ 2.5 | round }}|{{ 3.5 | round }}|{{ 2.675 | round: 2 }}|{{ nil | round }}',
-    ),
-    '4.56|2|4|2.68|0',
-  );
-  // Adxstudio MathFilters.Ceil/Floor return int; nil is 0.
-  assert.equal(await render("{{ 1.2 | ceil }}|{{ 1.8 | floor }}|{{ '3.7' | floor }}|{{ nil | ceil }}"), '2|1|3|0');
-  assert.equal(await render('{{ 1.50 }}|{{ 12.5 | times: 10 }}|{{ 0.1 | plus: 0.2 }}'), '1.5|125|0.3');
-  // Plus concatenates string input; other mismatches raise the expression error.
-  assert.equal(
-    await render("{{ '1' | plus: 1 }}|{{ 1 | plus: 'a' }}"),
-    "11|Liquid error: The binary operator Add is not defined for the types 'System.Int32' and 'System.String'.",
-  );
-  assert.equal(await render('{{ -5 | abs }}|{{ 5 | at_least: 7 }}|{{ 5 | at_most: 3 }}'), '5|7|3');
-});
-
 // @test-kind contract: request.params reads a cookie by its name only, below form and query values (ASP.NET order); the collection as a whole lists no cookie, and the runtime's own session, visitor and anti-forgery cookies never reach a template.
 test('request.params carries cookies below form and query values and never the runtime cookies', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'liquid-params-cookies-'));
@@ -1823,8 +1800,6 @@ test('FetchXML result rows read a multi-select array as its string-stored text',
 test('a lazily executed FetchXML result reads a multi-select array as its string-stored text', async (t) => {
   const { observedConfig } = await import('../lib/project-config.mjs');
   const observed = observedConfig({
-    liquidFetchExecution: 'lazy-query-drop',
-    liquidFetchErrorMessage: 'target-invocation',
     tablePermissionQueryPipeline: 'native-classic',
     evidence: 'Invented deferred query-drop contracts; native timing requires separate qualification',
   });

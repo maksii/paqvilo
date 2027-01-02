@@ -19,6 +19,7 @@ import {
   workflowsWithActivation,
 } from '../lib/dataverse-workflows.mjs';
 import { organizationPrincipalContext } from '../lib/dataverse-principal-context.mjs';
+import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { createSimulator } from '../server.mjs';
 import { settleCommittedWork } from '../lib/committed-work.mjs';
 import { createTraceStore } from '../lib/trace-store.mjs';
@@ -177,7 +178,10 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
         workflowExtension({
           facts: FACTS,
           handlers,
-          cloudFlow: (id) => (FLOWS[id] ? { definition: FLOWS[id], mode: 'exported' } : null),
+          cloudFlow: (id) =>
+            FLOWS[id]
+              ? { definition: FLOWS[id], mode: 'exported', connectors: createConnectorRuntime({ store }) }
+              : null,
           diagnostic: (entry) => DIAGNOSTICS.push(entry),
         }),
       ],
@@ -440,6 +444,24 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
     assert.equal((await errorOf(response)).code, '0x8004500d'); // the error body is lower-cased, as every code is
   });
 
+  // Adds one switched-off cloud flow with a button trigger per entry: its id and its actions.
+  const addButtonFlows = (definitions) => {
+    for (const [id, actions] of Object.entries(definitions)) {
+      FLOWS[id] = { triggers: { manual: { type: 'Request', kind: 'Button' } }, actions };
+      store.state.tables.workflow.push({
+        workflowid: id,
+        name: 'Invented flow',
+        category: 5,
+        type: 1,
+        mode: 0,
+        statecode: 0,
+        statuscode: 1,
+        primaryentity: 'none',
+      });
+    }
+  };
+  const turnOn = (id) => call(webApi(`workflows(${id})`), { method: 'PATCH', body: { statecode: 1 } });
+
   // @test-kind observation: parent flows turned on through the Web API of a hosted organization, recorded 2026-12-24, two runs: a child without a Response action refuses it, also one with only a Wait or a Terminate; a Response in a branch is enough. Two such children are reported together.
   it('refuses to turn on a cloud flow whose child flow has no Response action', async () => {
     const ids = { silent: WF(81), stops: WF(82), answers: WF(83) },
@@ -456,20 +478,7 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
       [WF(85)]: calls('silent', 'stops'),
       [WF(86)]: calls('answers'),
     };
-    for (const [id, actions] of Object.entries(definitions)) {
-      FLOWS[id] = { triggers: { manual: { type: 'Request', kind: 'Button' } }, actions };
-      store.state.tables.workflow.push({
-        workflowid: id,
-        name: 'Invented flow',
-        category: 5,
-        type: 1,
-        mode: 0,
-        statecode: 0,
-        statuscode: 1,
-        primaryentity: 'none',
-      });
-    }
-    const turnOn = (id) => call(webApi(`workflows(${id})`), { method: 'PATCH', body: { statecode: 1 } });
+    addButtonFlows(definitions);
     const refusal = async (id) => {
       const response = await turnOn(id);
       assert.equal(response.status, 400);
@@ -489,6 +498,55 @@ describe('dataverse workflows: rows, activation and ExecuteWorkflow over HTTP', 
       details: [missing(ids.silent), missing(ids.stops)],
     });
     assert.equal((await turnOn(WF(86))).status, 204);
+  });
+
+  // @test-kind observation: recorded 2027-01-01 in a hosted environment, two runs each: turning on a flow is refused when an action reads body() of a parallel action, when two actions initialize one variable, and when "Add a new row" has related rows in a field of their own. The recorded text of the first also has a line and a column, which Mirage leaves out.
+  it('refuses to turn on a cloud flow whose definition the service refuses', async () => {
+    const total = { type: 'InitializeVariable', inputs: { variables: [{ name: 'total', type: 'integer' }] } },
+      ok = (name) => ({ runAfter: { [name]: ['Succeeded'] } }),
+      reader = { type: 'Compose', inputs: "@body('Other')" },
+      add = (parameters) => ({
+        type: 'OpenApiConnection',
+        inputs: {
+          host: {
+            apiId: '/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps',
+            operationId: 'CreateRecord',
+          },
+          parameters: { entityName: 'contacts', ...parameters },
+        },
+      });
+    const definitions = {
+      [WF(87)]: { Other: { type: 'ParseJson', inputs: { content: {} } }, Reader: reader },
+      [WF(88)]: { First: total, Second: { ...total, ...ok('First') } },
+      [WF(89)]: { Other: { type: 'ParseJson', inputs: { content: {} } }, Reader: { ...reader, ...ok('Other') } },
+      [WF(90)]: { Group: { type: 'Scope', actions: { Add: add({ 'item/contact_activity_parties': "@json('[]')" }) } } },
+      [WF(91)]: { Add: add({ item: `@json('{"contact_activity_parties":[]}')` }) },
+    };
+    addButtonFlows(definitions);
+    for (const [id, text, code = 'InvalidFlow'] of [
+      [
+        WF(87),
+        "The template validation failed: 'The inputs of template action 'Reader' cannot reference action 'Other'. Action 'Other' must either be in 'runAfter' path or within a scope action on the 'runAfter' path of action 'Reader', or be a Trigger.'.",
+      ],
+      [
+        WF(88),
+        "A variable must only be initialized once. The variables 'total' are initialized in two or more of these actions ''.",
+      ],
+      [
+        WF(90),
+        "Flow save failed with code 'WorkflowOperationParametersExtraParameter' and message 'The API operation does not contain a definition for parameter 'item/contact_activity_parties'.'.",
+        'InvalidOpenApiFlow',
+      ],
+    ]) {
+      const response = await turnOn(id);
+      assert.equal(response.status, 400);
+      assert.deepEqual(await errorOf(response), {
+        code: '0x80060467',
+        message: `Flow client error returned with status code "BadRequest" and details "{"error":{"code":"${code}","message":"${text}"}}".`,
+      });
+      assert.equal(store.tableRows('workflow').find((row) => row.workflowid === id).statecode, 0);
+    }
+    for (const id of [WF(89), WF(91)]) assert.equal((await turnOn(id)).status, 204);
   });
 
   // @test-kind observation: hosted session F6, summary-F6 OPS-01d (runs A and B): the Web API creates a category-0 definition whose XAML is designer-shaped and refuses other XAML (every Postpone form included) with 400 0x80045040

@@ -113,31 +113,88 @@ export function evaluateFlowTriggerConditions(
 
 /** Null for a column without options, else its `[value, label]` pairs. */
 export type SchemaFieldIndex = {
+  /** The version of the index format. */
+  version: number;
   tables: Record<
     string,
     {
       schemaComplete: boolean;
       fields: Record<string, [number, string][] | null>;
       constraints?: Record<string, { targets?: string[]; maxLength?: number }>;
+      /** Primary key, when it is not `<table>id`. */
+      idColumn?: string;
+      /** Type, declared decimals and range of a column; `states` pairs each status reason with its state. */
+      columns?: Record<
+        string,
+        {
+          dataverseType: string;
+          precision?: number;
+          minValue?: unknown;
+          maxValue?: unknown;
+          states?: [status: number, state: number][];
+        }
+      >;
+      /** Columns whose value the platform gives. */
+      platformValues?: Record<string, 'autonumber' | 'calculated' | 'rollup' | 'formula'>;
+      /** Active alternate keys. */
+      keys?: { name?: string; attributes: string[] }[];
     }
   >;
 };
 export interface SchemaViolation {
   table: string;
+  /** The columns of an alternate key are joined with `+`. */
   column: string;
-  kind: 'unknown-column' | 'option-value' | 'option-label' | 'lookup-target' | 'max-length';
+  kind:
+    | 'unknown-column'
+    | 'option-value'
+    | 'option-label'
+    | 'lookup-target'
+    | 'max-length'
+    /** The column type cannot hold the value; `expected` is the Dataverse type. */
+    | 'value-type'
+    /** More decimals than `expected`. */
+    | 'value-precision'
+    /** Outside `expected`, the `[minimum, maximum]` pair. */
+    | 'value-range'
+    /** A lookup that is no reference: bare text, no `id` or one that is not a text, or a table name that is not one. */
+    | 'lookup-shape'
+    /** With the option `lookupId`: the ID of a reference has another form. */
+    | 'lookup-id'
+    /** With the option `platformValues`: a value in a column that the platform fills; `expected` is its kind. */
+    | 'platform-value'
+    /** Status reason `value` belongs to state `expected`; the row has `state`. */
+    | 'status-state'
+    /** Rows with the same alternate key; `value` holds the key's values in column order. */
+    | 'duplicate-key';
+  /** For the value, lookup-shape and lookup-id kinds, the value of the first row. */
   value?: unknown;
   label?: string;
   expected?: unknown;
+  /** The state of the row (`status-state`). */
+  state?: number;
+  /** The name of the alternate key (`duplicate-key`). */
+  key?: string;
   rows: number;
   /** ID of the first of these rows, or null when it has none. */
   sample: string | null;
 }
-/** Check declared targets and lengths. Only complete schemas can rule out unknown columns and choices. */
+/** The form a lookup's ID must have: a GUID, or what a project's own check accepts. */
+export type LookupIdCheck =
+  'guid' | ((id: string, lookup: { table: string; column: string; target: string | null }) => boolean);
+/**
+ * Check the rows against what the index declares. Only complete schemas can rule out unknown columns and choices.
+ * A fact that the export does not declare skips its check. An index of another `version` is refused: build it again.
+ */
 export function schemaViolations(
   tables: Rows,
   index: SchemaFieldIndex,
-  options?: { idColumn?: (table: string) => string },
+  options?: {
+    idColumn?: (table: string) => string;
+    lookupId?: LookupIdCheck;
+    /** Also report values in autonumber, calculated, rollup and formula columns (`platform-value`). */
+    platformValues?: boolean;
+  },
 ): SchemaViolation[];
 export function fieldIndexFromMappings(mappings?: Record<string, JsonObject>): SchemaFieldIndex;
 export function schemaFieldIndex(schema: JsonObject, tableNames: Iterable<string>): SchemaFieldIndex;
@@ -169,8 +226,12 @@ export function importPortal(
     /** One file of the profile's `pages` section, or several in their order. */
     deploymentProfileFile?: string | string[] | null;
     dataModel?: 'standard' | 'enhanced';
+    authorizationModel?: 'standard' | 'enhanced';
+    bootstrapVersion?: 3 | 5;
     cache?: unknown;
     git?: unknown;
+    /** The corrections that a loaded deployment profile carries. A runtime reads them from its own `corrections` option. */
+    corrections?: JsonObject | null;
     recordOverrides?: JsonObject;
   },
 ): Promise<Portal>;
@@ -195,6 +256,7 @@ export function createPortalRenderer(
     entityMembers?: Callback;
     fetchXml?: Callback;
     knowledgeArticleAccess?: Callback;
+    listFilterOptions?: Callback;
     metadata?: unknown;
     /**
      * How the filter `currency` writes an amount for a column of a record: a function of the amount, or null for a column

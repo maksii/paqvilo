@@ -13,7 +13,9 @@ test('runtime profiles preserve portal defaults and validate explicit standalone
   assert.throws(() => runtimeSettings({ kind: 'unknown' }), {
     message: 'runtime.kind must be one of power-pages, model-driven or dataverse-api; got "unknown".',
   });
-  assert.throws(() => runtimeSettings({ kind: 'model-driven', defaultApp: 'unknown' }), /GUID/);
+  assert.equal(runtimeSettings({ kind: 'model-driven', defaultApp: 'x_Workspace' }).defaultApp, 'x_Workspace');
+  for (const defaultApp of ['', 'two words', 'x_app\n', 7])
+    assert.throws(() => runtimeSettings({ kind: 'model-driven', defaultApp }), /GUID or unique name/);
   assert.throws(() => runtimeSettings({ kind: 'dataverse-api', defaultApp: APP }), /model-driven/);
 });
 test('solution-only project configuration does not require or invent a portal', async () => {
@@ -62,6 +64,20 @@ test('solution catalogue has no Power Pages provider and chooses an imported def
   assert.deepEqual(Object.keys(result.tables), ['x_item']);
   assert.equal(appCatalogue().defaultApp, null);
   assert.throws(() => appCatalogue({ ...input, defaultApp: '88888888-8888-4888-8888-888888888888' }), /not imported/);
+  assert.throws(() => appCatalogue({ ...input, defaultApp: 'x_other' }), {
+    message: "Default application 'x_other' is not imported.",
+  });
+});
+// @test-kind contract: runtime.defaultApp names an imported application by GUID or AppModule unique name
+test('the default application is found by unique name in any letter case, and never guessed between two', () => {
+  const app = (id, uniqueName) => ({ id, uniqueName, name: uniqueName, components: [] });
+  const OTHER = '88888888-8888-4888-8888-888888888888';
+  const input = { metadata: { modelDrivenApps: [app(OTHER, 'x_first'), app(APP, 'x_Workspace')] } };
+  assert.equal(appCatalogue({ ...input, defaultApp: 'X_WORKSPACE' }).defaultApp, APP);
+  assert.equal(appCatalogue({ ...input, defaultApp: APP.toUpperCase() }).defaultApp, APP);
+  const twice = { metadata: { modelDrivenApps: [app(OTHER, 'x_workspace'), app(APP, 'x_Workspace')] } };
+  assert.throws(() => appCatalogue({ ...twice, defaultApp: 'x_workspace' }), /names 2 imported applications/);
+  assert.equal(appCatalogue({ ...twice, defaultApp: APP }).defaultApp, APP);
 });
 test('the legacy capability summary is booleans only', () => {
   for (const kind of RUNTIME_KINDS) {

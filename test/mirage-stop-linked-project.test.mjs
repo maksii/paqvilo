@@ -52,7 +52,18 @@ async function linkedProject(t, { linked = ['contoso'], project = portal, beside
     return (action === 'stop' ? report.stopped : report.sessions).map((item) => item.pid);
   };
   const bySite = (site, to = config) => ['--config', to, '--site', site];
-  return { work, config, file, link, run, bySite };
+  /** A stop with --port that leaves the runtime there: it stops nothing and says that the port is still in use. */
+  const refused = async (...args) => {
+    const result = await work.run(['mirage', 'stop', ...args, '--json']);
+    assert.equal(result.status, 2, result.stdout + result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.deepEqual(report.stopped, []);
+    assert.deepEqual(
+      report.errors.map((item) => item.code),
+      ['MIRAGE_STOP_PORT_IN_USE'],
+    );
+  };
+  return { work, config, file, link, run, refused, bySite };
 }
 const portal = (work) => {
   const project = portalProject(path.join(work.alternate, 'portal'));
@@ -62,8 +73,8 @@ const standalone = () => ({ version: 2, runtime: { kind: 'dataverse-api' }, solu
 // A --project start without --config records its runtime beside the project file.
 const ownershipFile = (project) => path.join(path.dirname(project), '.paqvilo', 'mirage', 'sessions.json');
 
-/** Rewrites each record's selection as a start of an earlier version wrote it: without the site the command named. */
-async function asEarlierRecord(file) {
+/** Removes from each record's selection whether the command named a site. */
+async function withoutSiteNote(file) {
   const records = JSON.parse(await fs.readFile(file, 'utf8'));
   for (const { identity } of records.sessions ?? records) delete identity.selected.site;
   await fs.writeFile(file, JSON.stringify(records));
@@ -84,11 +95,13 @@ for (const [kind, project] of [
     await stopped(session);
   });
 
-test('stop --site finds a runtime that an earlier version recorded for the default site', async (t) => {
-  const { work, file, run, bySite } = await linkedProject(t);
+test('a record that does not say whether a site was named is selected by its project, not by the site that maps it', async (t) => {
+  const { work, file, run, bySite } = await linkedProject(t, sameCheckout);
   const session = await work.start(['--project', file, '--port', '0']);
-  await asEarlierRecord(ownershipFile(file));
-  assert.deepEqual(await run('stop', ...bySite('contoso')), [session.pid]);
+  await withoutSiteNote(ownershipFile(file));
+  assert.deepEqual(await run('stop', ...bySite('contoso')), []);
+  await alive(session);
+  assert.deepEqual(await run('stop', '--project', file), [session.pid]);
   await stopped(session);
 });
 
@@ -234,27 +247,22 @@ test('a runtime started for a named site keeps that name', async (t) => {
   );
 });
 
-for (const [age, rewrite] of [
-  ['this version', async () => {}],
-  ['an earlier version', asEarlierRecord],
-])
-  test(`the recorded default site does not select another site's runtime recorded by ${age}`, async (t) => {
-    const { work, config, file, run, bySite } = await linkedProject(t, sameCheckout);
-    const session = await work.start(['--project', file, '--port', '0']);
-    await rewrite(ownershipFile(file));
-    const port = new URL(session.url).port;
-    assert.deepEqual(await run('status', ...bySite('fabrikam')), []);
-    const report = await work.run(['mirage', 'stop', ...bySite('fabrikam')]);
-    assert.equal(report.status, 0, report.stdout + report.stderr);
-    assert.match(report.stdout, /^No toolkit-owned Mirage session for fabrikam\. 1 other .+--site contoso/);
-    // Without selectors the folder's default site is selected, and --port does not make it the owner.
-    assert.deepEqual(await run('stop', '--config', config), []);
-    assert.deepEqual(await run('stop', ...bySite('fabrikam'), '--port', port), []);
-    assert.deepEqual(await run('stop', ...bySite('fabrikam'), '--project', file), []);
-    await alive(session);
-    assert.deepEqual(await run('stop', ...bySite('contoso'), '--port', port), [session.pid]);
-    await stopped(session);
-  });
+test("the recorded default site does not select another site's runtime", async (t) => {
+  const { work, config, file, run, refused, bySite } = await linkedProject(t, sameCheckout);
+  const session = await work.start(['--project', file, '--port', '0']);
+  const port = new URL(session.url).port;
+  assert.deepEqual(await run('status', ...bySite('fabrikam')), []);
+  const report = await work.run(['mirage', 'stop', ...bySite('fabrikam')]);
+  assert.equal(report.status, 0, report.stdout + report.stderr);
+  assert.match(report.stdout, /^No toolkit-owned Mirage session for fabrikam\. 1 other .+--site contoso/);
+  // Without selectors the folder's default site is selected, and --port does not make it the owner.
+  assert.deepEqual(await run('stop', '--config', config), []);
+  await refused(...bySite('fabrikam'), '--port', port);
+  assert.deepEqual(await run('stop', ...bySite('fabrikam'), '--project', file), []);
+  await alive(session);
+  assert.deepEqual(await run('stop', ...bySite('contoso'), '--port', port), [session.pid]);
+  await stopped(session);
+});
 
 test('the stop command a start prints does not name the default site of another site’s runtime', async (t) => {
   const { work, config, file } = await linkedProject(t, sameCheckout);
@@ -488,7 +496,13 @@ test('stop and status select by owner in every combination of their selectors', 
     const result = await work.run(['mirage', action, ...args, '--json']);
     await fs.rm(dotenv);
     const report = JSON.parse(result.stdout);
-    if (result.status !== 0)
+    // A stop with --port that leaves the runtime on that port says so and exits 2; the selection is unchanged.
+    const inUse = report.errors?.[0]?.code === 'MIRAGE_STOP_PORT_IN_USE';
+    if (action === 'stop' && row.port && result.stdout && !/applies to a single runtime/.test(result.stdout)) {
+      const kept = !report.stopped.some((item) => item.pid === running[row.port].pid);
+      assert.deepEqual([result.status, inUse], kept ? [2, true] : [0, false], result.stdout);
+    }
+    if (result.status !== 0 && !inUse)
       return /applies to a single runtime/.test(result.stdout) ? 'refused' : report.errors[0].message;
     const listed = (action === 'stop' ? report.stopped : report.sessions).map((item) => item.pid);
     return Object.keys(running)

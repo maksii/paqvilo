@@ -179,3 +179,12 @@ export default { id: 'fixture', name: 'Fixture', description: 'Invented data', m
     );
   }
 });
+
+test('a merge with a slice ID and a portal grants the persona roles, as a start does', () => {
+  const slice = { sliceId: 'people', portal };
+  assert.equal(mergeDataset(initial(), fragment(), slice).report.addedMemberships > 0, true);
+  const options = { ...slice, materializePersonaMemberships: false };
+  assert.equal(mergeDataset(initial(), fragment(), options).report.addedMemberships, 0);
+  assert.equal(mergeDataset(initial(), fragment(), { sliceId: 'people' }).report.addedMemberships, 0);
+  assert.equal(mergeDataset(initial(), fragment(), { portal }).report.addedMemberships, 0);
+});

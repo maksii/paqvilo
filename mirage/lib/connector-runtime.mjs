@@ -7,7 +7,8 @@
 //     -> project connections[connectionid] -> { connector, provider, principal, settings }
 //     -> provider.invoke(request, context)
 // An action without a connection reference (the built-in Http action) uses connections[<connectorId>] when declared,
-// otherwise the connector's built-in provider. A per-flow principal (pack flowIdentities) overrides a connection principal.
+// otherwise the connector's built-in provider. A per-flow principal (pack flowIdentities) overrides a connection principal; the
+// principal of the trigger's connection (triggerProfile) serves only an action that names no connection.
 //
 // Results use the flow output envelope { statusCode, headers?, body, nextLink? }. Diagnostics never carry parameter
 // values, URLs, headers or bodies.
@@ -22,12 +23,18 @@ import { isLoopbackUrl, loopbackFetch } from './dataverse-webhooks.mjs';
 import { runOwned } from './dataverse-transaction-context.mjs';
 import { DEAD_LETTER_SUFFIX } from './message-bus.mjs';
 import { contentBytes, contentFields } from './service-bus-message.mjs';
+import { connectorPartyBody, isOwnParties } from './dataverse-activity-parties.mjs';
 import { localOrganizationService, validateServiceProfile } from './local-organization-service.mjs';
+import { expandedLink, FETCH_EXPAND_MANY, withFetchColumns } from './dataverse-fetch-options.mjs';
+import { parseDataverseTop } from './dataverse-top.mjs';
+import { EMPTY_SELECT } from './dataverse-route-options.mjs';
+import { parseFetchXml, xmlSpacing } from './fetchxml-engine.mjs';
 import { parseExpand, parseSelect } from './odata-query.mjs';
 import { isElastic, samePartition } from './dataverse-elastic.mjs';
 import { scalar } from './dataverse-values.mjs';
 import { createWebApiFormatter, shapeOwnerAnnotations } from './webapi-format.mjs';
 import { httpRow, linkNavigations } from './dataverse-json-response.mjs';
+import { contextUrl } from './dataverse-url.mjs';
 import { registerSettingParser } from './setting-parser-registry.mjs';
 import { CONNECTION_REFERENCE, connectionsSettingParser } from './connection-settings.mjs';
 import { registerPackExport } from './pack-exports.mjs';
@@ -134,18 +141,19 @@ const capability = (
 
 // The Dataverse connector operations and
 // their parameter keys: one table read by the provider and by the flow interpreter's allowlist (flow-runtime.mjs), so the
-// inspect and invoke paths accept the same parameters. item: whether `item` / `item/<column>` keys carry row values.
+// inspect and invoke paths accept the same parameters. item: whether `item/<column>` keys carry row values. A row write also
+// takes the whole row as one expression in `item` (recorded 2027-01-01, two runs, for "Add a new row").
 // Every record operation runs through the SDK service of the flow's principal (local-organization-service.mjs), which writes
 // and reads through the organization's internal entries (store.recordPipeline); nothing here writes the store directly.
 // Out of scope (listed in the capability record at inventory): GetRelevantRows (no relevance search), PerformBackgroundOperation,
 // the *WithOrganization variants (other environments) and InvokeMCP*.
 const FULL_METADATA = 'x-ms-odata-metadata-full';
 export const DATAVERSE_OPERATION_SPEC = Object.freeze({
-  CreateRecord: { parameters: ['entityName', FULL_METADATA], item: true, level: 'behaviour' },
+  CreateRecord: { parameters: ['entityName', 'item', FULL_METADATA], item: true, level: 'behaviour' },
   // Native "Upsert a row": updates the row with this id, or creates it with this id when it does not exist.
-  UpdateRecord: { parameters: ['entityName', 'recordId', FULL_METADATA], item: true, level: 'behaviour' },
+  UpdateRecord: { parameters: ['entityName', 'recordId', 'item', FULL_METADATA], item: true, level: 'behaviour' },
   // Native "Update a row": the row must exist (NotFound otherwise).
-  UpdateOnlyRecord: { parameters: ['entityName', 'recordId', FULL_METADATA], item: true, level: 'behaviour' },
+  UpdateOnlyRecord: { parameters: ['entityName', 'recordId', 'item', FULL_METADATA], item: true, level: 'behaviour' },
   DeleteRecord: { parameters: ['entityName', 'recordId', 'partitionId'], level: 'behaviour' },
   GetItem: { parameters: ['entityName', 'recordId', '$select', 'partitionId', FULL_METADATA], level: 'behaviour' },
   // fetchXml runs through the SDK service's secured fetch(); $expand reads each related table through the SDK service
@@ -192,9 +200,35 @@ export function dataverseParameters(operationId) {
   const spec = Object.hasOwn(DATAVERSE_OPERATION_SPEC, operationId) ? DATAVERSE_OPERATION_SPEC[operationId] : null;
   return spec && { allowed: (key) => spec.parameters.includes(key) || (spec.item === true && key.startsWith('item/')) };
 }
+const PARTY_FIELD = 'activitypointer_activity_parties';
+/**
+ * The own fields (`item/<name>`) of a row action that its operation does not define, so the flow cannot be turned on, whatever the
+ * value is (recorded 2027-01-01, two runs each): related rows of "Add a new row", "Update a row" and "Upsert a row", and a column
+ * that the table does not have of "Add a new row". The parties of an activity have a field, under the name of the base table only.
+ * A table that no source has tells nothing. Answers { related, columns }.
+ */
+function unknownFields(store, operationId, parameters) {
+  const table = ROW_WRITES.has(operationId) && store ? dataverseLogicalName(store, parameters?.entityName) : null;
+  if (!table) return { related: [], columns: [] };
+  const relationships = store.relationshipsFor(store.resolveMapping(table), { admin: true, dataverse: true });
+  const names = Object.keys(parameters)
+    .filter((key) => key.startsWith('item/'))
+    .map((key) => key.slice(5));
+  const fields = withoutPartyField(relationships, table, names);
+  const isRelated = (name) => Object.hasOwn(relationships, name);
+  const unknown =
+    operationId === 'CreateRecord' ? (store.recordPipeline?.unknownPropertiesInternal?.(table, fields) ?? []) : [];
+  const shown = (name) => `item/${name}`;
+  return { related: fields.filter(isRelated).map(shown), columns: unknown.map(shown) };
+}
+/** The names of a row without the "Activity Parties" field, for an activity that has one. */
+export const withoutPartyField = (relationships, table, names) =>
+  isOwnParties(Object(relationships[`${table}_activity_parties`]))
+    ? names.filter((name) => name !== PARTY_FIELD)
+    : names;
 // A related row URL (@odata.id / $id): relative (`x_items(<id>)`, `/api/data/v9.2/x_items(<id>)`) or on a loopback origin
 // (this local organization). Any other origin is refused: the row of another organization is never related here.
-function relatedRow(store, value) {
+export function relatedRow(store, value) {
   const bad = (message) => {
     throw new DataError(message, 400, 'LocalFlowExpression');
   };
@@ -207,7 +241,7 @@ function relatedRow(store, value) {
     } catch {
       bad('The related row URL is invalid.');
     }
-    if (!isLoopbackUrl(url.href))
+    if (!isLoopbackUrl(url.href) && url.origin !== organizationOrigin(store))
       bad('The related row URL names another organization; only this local organization is related.');
     path = url.pathname;
   }
@@ -224,7 +258,7 @@ function expandRows(store, service, entity, rows, specs, select) {
   const mapping = store.resolveMapping(entity),
     relationships = store.relationshipsFor(mapping, { dataverse: true });
   for (const spec of specs) {
-    const rel = expandable(relationships, spec.navigation, mapping);
+    const rel = expandedRelationship(relationships, spec.navigation, mapping);
     const query = Object.fromEntries(
       [
         ['$filter', spec.filter],
@@ -279,7 +313,8 @@ function joinKey(row, name, mapping, other, lookup) {
   if (!lookup && isElastic(mapping)) partition = row.partitionid;
   return { id: scalar(value), partition };
 }
-function expandable(relationships, navigation, mapping) {
+/** The relationship that `$expand` of a flow action reads; refuses one that is not there and one that Mirage does not run. */
+export function expandedRelationship(relationships, navigation, mapping) {
   const rel = Object.hasOwn(relationships, navigation) ? relationships[navigation] : null;
   if (!rel) throw new DataError(`No relationship ${navigation} on ${mapping.logicalName}.`, 400, 'LocalFlowExpression');
   if (rel.intersect)
@@ -314,30 +349,74 @@ const selected = (mapping, row, select, navigations) => {
 // annotations, choice, state and status columns as integers with a FormattedValue, the table id column and the row's
 // @odata.etag. The shared Web API formatter (webapi-format.mjs) shapes the stored-shape row the SDK service answered, after
 // that service's read projection (column security, computed columns); FetchXML rows keep the Web API FetchXML shape.
-// A connector can run without a listening Dataverse host. Its row links, like its nextLink, are local relative URLs.
-const fullRowContext = { headers: { accept: 'application/json;odata.metadata=full' }, origin: '', version: 'v9.2' };
-function dataverseConnectorRows(store, full = false) {
+// What each action answers was recorded 2027-01-01, two runs: addresses name the organization and the version of the Web API
+// that the connector uses, v9.1, and v9.2 for "Update a row" (UpdateOnlyRecord). A connector can also run without a listening
+// Dataverse host; its addresses then have no host.
+const ROW_VERSION = 'v9.1',
+  UPDATED_ROW_VERSION = 'v9.2';
+const organizationOrigin = (store) => store.recordPipeline?.organizationApi?.webOrigin ?? '';
+const withoutEmptyColumns = (row) => {
+  const empty = new Set(Object.keys(row).filter((key) => !key.includes('@') && row[key] === null));
+  return Object.fromEntries(Object.entries(row).filter(([key]) => !empty.has(key.split('@')[0])));
+};
+// The navigations that a row links: of a whole row all, of selected columns those of its lookups, and what it expands.
+function rowNavigations(store, mapping, row, expand, select) {
+  const relationships = mapping.relationships ?? {},
+    columns = parseSelect(select);
+  if (!columns || columns.includes('*'))
+    return store.recordPipeline?.linkedNavigationsInternal?.(mapping.logicalName) ?? Object.keys(relationships);
+  const lookups = Object.keys(row).flatMap((key) => {
+    const column = /^_(.+)_value$/.exec(key)?.[1];
+    if (!column) return [];
+    const named = Object.keys(relationships).find(
+      (name) => relationships[name].many === false && relationships[name].from === column,
+    );
+    return row[`${key}@Microsoft.Dynamics.CRM.associatednavigationproperty`] ?? named ?? [];
+  });
+  return new Set([...lookups, ...expand.map((spec) => spec.navigation)]);
+}
+function dataverseConnectorRows(store, full = false, version = ROW_VERSION) {
+  const origin = organizationOrigin(store),
+    fullRowContext = { headers: { accept: 'application/json;odata.metadata=full' }, origin, version };
   const settings = store.state?.settings ?? {};
+  const readFields = store.recordPipeline?.readFields;
+  // The columns of a table are asked for each value of a row. Shaping an answer is synchronous and writes nothing, so they
+  // are read once per table for one answer; the next one reads them again.
+  let answerFields = null;
+  const answered = (shape) => {
+    if (answerFields) return shape();
+    answerFields = new Map();
+    try {
+      return shape();
+    } finally {
+      answerFields = null;
+    }
+  };
+  const columnsOf =
+    readFields &&
+    ((logical) => {
+      if (!answerFields) return readFields(logical);
+      if (!answerFields.has(logical)) answerFields.set(logical, readFields(logical));
+      return answerFields.get(logical);
+    });
   const formatter = createWebApiFormatter({
     store,
-    metadata: store.recordPipeline?.readFields,
+    metadata: columnsOf,
     formatting: { ...settings, currencySymbol: settings.currencySymbol ?? '$' },
   });
   const owned = (out) => {
     shapeOwnerAnnotations(out);
     return out;
   };
-  const readDefinition = (mapping, key) =>
-    store.fieldDefinition(mapping.logicalName, key, store.recordPipeline?.readFields);
-  const annotate = (row, mapping) => {
+  const readDefinition = (mapping, key) => store.fieldDefinition(mapping.logicalName, key, columnsOf);
+  const annotate = (row, mapping, expand, select) => {
     // Keep the connector's values. The Web API also converts numbers to HTTP serialization tokens.
     const annotated = httpRow(fullRowContext, mapping, { ...row }, readDefinition);
     for (const key of Object.keys(annotated)) if (key.includes('@odata.')) row[key] = annotated[key];
-    const relationships = mapping.relationships ?? {};
-    if (row['@odata.id']) linkNavigations(row, row['@odata.id'], Object.keys(relationships));
+    if (row['@odata.id']) linkNavigations(row, row['@odata.id'], rowNavigations(store, mapping, row, expand, select));
   };
   const present = (row, mapping, expand, select) => {
-    if (full) annotate(row, mapping);
+    if (full) annotate(row, mapping, expand, select);
     // The partition participates in the ETag and row address even when the caller omitted it from $select.
     if (isElastic(mapping) && parseSelect(select)?.includes('partitionid') === false) delete row.partitionid;
     const relationships = mapping.relationships ?? {};
@@ -350,16 +429,35 @@ function dataverseConnectorRows(store, full = false) {
     }
     return row;
   };
+  const shapedRow = (entity, value, expand, select) => {
+    const mapping = formatter.mappingFor(entity);
+    const row = owned(formatter.formatEntity(value, mapping, { etag: true, expand }));
+    return present(row, mapping, expand, select);
+  };
+  const row = (entity, value, expand = [], select) =>
+    value == null || typeof value !== 'object' ? value : answered(() => shapedRow(entity, value, expand, select));
+  // The body of an action that answers one row. A whole row leaves its empty columns out; `created` is the answer of an
+  // upsert that created its row, which lists them as null. Not recorded: an empty column that $select names, null here.
+  const body = (entity, value, { select, created = false } = {}) => {
+    const { entitySet, logicalName } = formatter.mappingFor(entity),
+      columns = parseSelect(select);
+    let answer = row(entity, value, [], select);
+    if (created) {
+      const names = store.recordPipeline?.rowPropertiesInternal?.(logicalName) ?? [];
+      answer = { ...Object.fromEntries(names.map((name) => [name, null])), ...answer };
+    } else if (!columns) answer = withoutEmptyColumns(answer);
+    const shape = entitySet + (columns ? `(${columns.join(',')})` : '') + '/$entity';
+    return { '@odata.context': contextUrl(origin, version, shape), ...answer };
+  };
   return {
-    row(entity, value, expand = [], select) {
-      if (value == null || typeof value !== 'object') return value;
-      const mapping = formatter.mappingFor(entity);
-      const row = owned(formatter.formatEntity(value, mapping, { etag: true, expand }));
-      return present(row, mapping, expand, select);
-    },
+    row,
+    body,
+    /** The body of an action that wrote a row: what synchronous steps wrote to it after the write is in it. */
+    written: (entity, value, options) => body(entity, clone(store.currentRow(entity, value)), options),
+    rows: (entity, values, expand, select) => answered(() => values.map((value) => row(entity, value, expand, select))),
     fetched: (answer) =>
       answer.columns
-        ? answer.entities.map((row) => owned(formatter.formatFetchRow(row, answer.columns)))
+        ? answered(() => answer.entities.map((entry) => owned(formatter.formatFetchRow(entry, answer.columns))))
         : answer.entities,
   };
 }
@@ -392,7 +490,7 @@ const DATAVERSE_SPAN_OPERATION = Object.freeze({
 function dataverseLogicalName(store, entityName) {
   if (typeof entityName !== 'string') return null;
   try {
-    return store.resolveMapping(entityName).logicalName ?? null;
+    return store.resolveMapping(entityName, { readOnly: true }).logicalName ?? null;
   } catch {
     return null;
   }
@@ -450,20 +548,24 @@ function updateDataverseRecord(service, store, entity, p, values, rows) {
   if (exists)
     return service
       .updateAsync(entity, p.recordId, values)
-      .then((row) => ({ statusCode: 200, body: rows.row(entity, clone(row)) }));
+      .then((row) => ({ statusCode: 200, body: rows.written(entity, row) }));
   return service
-    .createAsync(entity, { ...values, [store.resolveMapping(entity).idColumn]: p.recordId })
-    .then((row) => ({ statusCode: 201, body: rows.row(entity, clone(row)) }));
+    .createAsync(entity, { ...values, [store.resolveMapping(entity).idColumn]: p.recordId }, { upsert: true })
+    .then((row) => ({ statusCode: 201, body: rows.written(entity, row, { created: true }) }));
 }
 
 // $select lookup properties (_<name>_value) read their lookup column; the answer names it _<name>_value again.
-function getDataverseItem(service, entity, p, rows) {
-  if (p.$select != null && typeof p.$select !== 'string')
+/** The columns that "Get a row by ID" reads, or undefined for all of them. Refuses what is no list of names. */
+export function itemColumns({ $select }) {
+  if ($select != null && typeof $select !== 'string')
     throw new DataError('GetItem select columns require a comma-separated string.', 400, 'LocalFlowExpression');
-  const selected = parseSelect(p.$select)?.map(lookupColumn);
+  return parseSelect($select)?.map(lookupColumn);
+}
+function getDataverseItem(service, entity, p, rows) {
+  const selected = itemColumns(p);
   return {
     statusCode: 200,
-    body: rows.row(
+    body: rows.body(
       entity,
       service.get(
         entity,
@@ -471,8 +573,7 @@ function getDataverseItem(service, entity, p, rows) {
         selected ? { allColumns: false, columns: selected } : undefined,
         p.partitionId != null ? { partitionId: p.partitionId } : {},
       ),
-      [],
-      p.$select,
+      { select: p.$select },
     ),
   };
 }
@@ -490,6 +591,53 @@ function withoutFetchPage(attrs) {
   }
   return attrs;
 }
+// A comment can contain another fetch tag. Change only the opening tag that the XML reader found.
+function fetchPage(xml, page) {
+  const root = parseFetchXml(xml);
+  if (root.attrs.top != null) return xml;
+  const { start, contentStart } = xmlSpacing.get(root);
+  const end = contentStart - (xml[contentStart - 2] === '/' ? 2 : 1);
+  const attrs = withoutFetchPage(xml.slice(start + '<fetch'.length, end));
+  return `${xml.slice(0, start)}<fetch${attrs} page="${page}"${xml.slice(end)}`;
+}
+// A many-to-one expansion beside FetchXML is an outer link. The SDK read checks grants for every linked table.
+function fetchExpansion(store, entity, expand) {
+  if (!expand) return '';
+  const mapping = store.resolveMapping(entity);
+  const relationships = store.relationshipsFor(mapping, { dataverse: true });
+  const links = parseExpand(expand).map((item) => {
+    const relationship = expandedRelationship(relationships, item.navigation, mapping);
+    if (relationship.many !== false)
+      throw new DataError(FETCH_EXPAND_MANY, 400, 'InvalidQuery', { innerCode: '0x80060888' });
+    return expandedLink(store, item, relationship, lookupColumn);
+  });
+  return links.join('');
+}
+
+/** Check the options before reading rows. Return the combined query for a FetchXML read, or null for OData alone. */
+export function checkListQuery(store, entity, p) {
+  // The connector sends the options to the Web API, which refuses an unknown name (recorded for $filter 2026-12-24, two runs).
+  const options = ['$filter', '$orderby', '$top', '$select', '$expand'].filter((key) => (p[key] ?? '') !== '');
+  store.recordPipeline?.checkCollectionOptionsInternal?.(
+    entity,
+    Object.fromEntries(options.map((key) => [key, p[key]])),
+  );
+  if (p.fetchXml == null) return null;
+  // List rows uses the Web API rules beside FetchXML (recorded 2027-01-02, two runs).
+  if (p.$select === '' && !p.$expand)
+    throw new DataError(EMPTY_SELECT, 400, 'InvalidQuery', { innerCode: '0x80060888' });
+  const xml = withFetchColumns(String(p.fetchXml), {
+    orderby: p.$orderby,
+    links: fetchExpansion(store, entity, p.$expand),
+    select: p.$select,
+    columnOf: lookupColumn,
+  });
+  return {
+    xml,
+    options: { rootODataFilter: p.$filter, dataverseWebApi: options.length > 0 },
+    top: parseDataverseTop(p.$top),
+  };
+}
 function listDataverseRecords(store, service, entity, p, shape) {
   const page = p.$skiptoken == null ? 1 : Number(/pagenumber="(\d+)"/.exec(String(p.$skiptoken))?.[1]);
   /* NOSONAR: operand can be NaN or undefined, the negated test differs */ if (!(page >= 1))
@@ -503,26 +651,15 @@ function listDataverseRecords(store, service, entity, p, shape) {
       ...(link ? { nextLink: link } : {}),
     };
   };
-  if (p.fetchXml != null) {
-    if (['$select', '$filter', '$orderby', '$top', '$expand'].some((key) => p[key] !== undefined))
-      throw new DataError(
-        'A FetchXML query is not combined with $select, $filter, $orderby, $top or $expand.',
-        400,
-        'LocalFlowExpression',
-      );
-    const xml = String(p.fetchXml).replace(
-      /<fetch\b([^>]*?)(\/?)>/i,
-      (_, attrs, close) => `<fetch${withoutFetchPage(attrs)} page="${page}"${close}>`,
-    );
-    const fetched = service.fetch(xml);
-    return answer(shape.fetched(fetched), fetched.more_records === true);
+  const query = checkListQuery(store, entity, p);
+  if (query) {
+    const fetched = service.fetch(fetchPage(query.xml, page), query.options);
+    const rows = shape.fetched(fetched);
+    if (query.top == null) return answer(rows, fetched.more_records === true);
+    // The FetchXML plan caps the requested count at the table's page size (500 on elastic tables).
+    const remaining = Math.max(0, query.top - (page - 1) * fetched.columns.pageSize);
+    return answer(rows.slice(0, remaining), fetched.more_records === true && remaining > rows.length);
   }
-  // The connector sends the options to the Web API, which refuses an unknown name (recorded for $filter 2026-12-24, two runs).
-  const options = ['$filter', '$orderby', '$top', '$select', '$expand'].filter((key) => (p[key] ?? '') !== '');
-  store.recordPipeline?.checkCollectionOptionsInternal?.(
-    entity,
-    Object.fromEntries(options.map((key) => [key, p[key]])),
-  );
   const q = {};
   for (const key of ['$filter', '$orderby', '$top', ...(p.$expand ? [] : ['$select'])])
     if (p[key] !== undefined) q[key] = p[key];
@@ -531,17 +668,11 @@ function listDataverseRecords(store, service, entity, p, shape) {
   const rows = all.slice((page - 1) * LIST_PAGE, page * LIST_PAGE);
   const expand = p.$expand ? parseExpand(p.$expand) : [];
   if (p.$expand) expandRows(store, service, entity, rows, expand, p.$select);
-  return answer(
-    rows.map((row) => shape.row(entity, row, expand, p.$select)),
-    all.length > page * LIST_PAGE,
-    rest,
-  );
+  return answer(shape.rows(entity, rows, expand, p.$select), all.length > page * LIST_PAGE, rest);
 }
 
 function associateDataverseEntities(store, service, operationId, entity, p) {
   const related = relatedRow(store, operationId === 'AssociateEntities' ? p['@odata.id'] : p.$id);
-  if (typeof p.associationEntityRelationship !== 'string' || !p.associationEntityRelationship)
-    throw new DataError('The relationship name is missing.', 400, 'LocalFlowExpression');
   return service[operationId === 'AssociateEntities' ? 'associateAsync' : 'disassociateAsync'](
     entity,
     String(p.recordId ?? ''),
@@ -578,8 +709,6 @@ function runDataverseFileAction(store, operationId, context, entity, p, notWired
 function runDataverseBoundAction(store, operationId, context, entity, p, values, notWired) {
   const entry = store.recordPipeline?.executeMessageInternal;
   if (typeof entry !== 'function') notWired('A Dataverse bound or unbound action');
-  if (typeof p.actionName !== 'string' || !p.actionName)
-    throw new DataError('The action name is missing.', 400, 'LocalFlowExpression');
   return inRun(store, () =>
     entry({
       principal: context.principal,
@@ -591,8 +720,8 @@ function runDataverseBoundAction(store, operationId, context, entity, p, values,
   );
 }
 
-function executeDataverseChangeset(store, service, p, context, run) {
-  const requests = p.requests;
+/** Refuses the requests of a changeset that are no list of row writes. */
+export function assertChangeset(requests) {
   if (
     !Array.isArray(requests) ||
     !requests.length ||
@@ -603,6 +732,10 @@ function executeDataverseChangeset(store, service, p, context, run) {
       400,
       'LocalFlowExpression',
     );
+}
+function executeDataverseChangeset(store, service, p, context, run) {
+  const requests = p.requests;
+  assertChangeset(requests);
   return store
     .sdkMutationAsync(async () => {
       store.promoteRowTransaction();
@@ -683,12 +816,36 @@ function invokeDataverseFlow(store, diagnostic, run, { operationId, parameters, 
 }
 
 const DATAVERSE_READS = new Set(['GetItem', 'ListRecords']),
+  ROW_WRITES = new Set(['CreateRecord', 'UpdateRecord', 'UpdateOnlyRecord']),
   ORGANIZATION_REQUESTS = new Set([
     'GetEntityFileImageFieldContent',
     'UpdateEntityFileImageFieldContent',
     'PerformBoundAction',
     'PerformUnboundAction',
   ]);
+const NAMES = {
+  entityName: 'Dataverse action entityName is missing.',
+  actionName: 'The action name is missing.',
+  associationEntityRelationship: 'The relationship name is missing.',
+};
+/** Refuses a Dataverse action without the table, message or relationship that its operation is about. */
+export function assertNamed(operationId, parameters) {
+  const named = {
+    entityName: !['PerformUnboundAction', 'ExecuteChangeset'].includes(operationId),
+    actionName: ['PerformBoundAction', 'PerformUnboundAction'].includes(operationId),
+    associationEntityRelationship: ['AssociateEntities', 'DisassociateEntities'].includes(operationId),
+  };
+  for (const [name, message] of Object.entries(NAMES))
+    if (named[name] && (typeof parameters[name] !== 'string' || !parameters[name]))
+      throw new DataError(message, 400, 'LocalFlowExpression');
+}
+/** Whether an operation writes a row from its item fields. */
+export const writesRow = (operationId) => ROW_WRITES.has(operationId);
+/** Refuses a whole row (`item`) of a row write that is no object. */
+export function assertRowItem(operationId, parameters) {
+  if (writesRow(operationId) && Object.hasOwn(parameters, 'item') && !isMap(parameters.item))
+    throw new DataError('The item of a row action must be an object.', 400, 'LocalFlowExpression');
+}
 function dataverseProvider(store, diagnostic) {
   const notWired = (what) => {
     throw new DataError(
@@ -699,9 +856,9 @@ function dataverseProvider(store, diagnostic) {
   };
   const run = (service, operationId, p, context) => {
     const entity = p.entityName;
-    if (!['PerformUnboundAction', 'ExecuteChangeset'].includes(operationId) && typeof entity !== 'string')
-      throw new DataError('Dataverse action entityName is missing.', 400, 'LocalFlowExpression');
-    const values = refuseProtoColumn({
+    assertNamed(operationId, p);
+    assertRowItem(operationId, p);
+    const written = refuseProtoColumn({
       ...(isMap(p.item) ? p.item : {}),
       ...Object.fromEntries(
         Object.entries(p)
@@ -709,25 +866,37 @@ function dataverseProvider(store, diagnostic) {
           .map(([k, v]) => [k.slice(5), v]),
       ),
     });
-    // Full metadata is the observed read default. Keep the existing write shape unless explicitly requested.
+    const table = ROW_WRITES.has(operationId) ? dataverseLogicalName(store, entity) : null;
+    const values = table ? connectorPartyBody(store, table, written) : written;
+    // A row that "Add a new row" gets with a name that the table does not have (recorded 2027-01-01, two runs).
+    if (table && operationId === 'CreateRecord') {
+      const relationships = store.relationshipsFor(store.resolveMapping(table), { admin: true, dataverse: true });
+      const names = withoutPartyField(relationships, table, Object.keys(values));
+      store.recordPipeline?.assertPropertiesInternal?.(table, names);
+    }
+    // An action that does not set the option answers as with Yes, whether its flow reads the metadata or not (recorded
+    // 2027-01-01, two runs).
     // FetchXML has its own projection independent of this setting.
-    const full = p[FULL_METADATA] ?? (operationId === 'GetItem' || operationId === 'ListRecords');
+    const full = p[FULL_METADATA] ?? true;
     if (typeof full !== 'boolean')
       throw new DataError('Return Full Metadata requires a boolean.', 400, 'LocalFlowExpression');
-    const rows = dataverseConnectorRows(store, full);
+    const rows = dataverseConnectorRows(
+      store,
+      full,
+      operationId === 'UpdateOnlyRecord' ? UPDATED_ROW_VERSION : ROW_VERSION,
+    );
     switch (operationId) {
       // Row writes run on the asynchronous pipeline (a flow action is not nested inside a plug-in): a synchronous service
       // endpoint step's post is awaited in process, so Mirage keeps serving while it waits and an in-process receiver answers.
       case 'CreateRecord':
         return service
           .createAsync(entity, values)
-          .then((row) => ({ statusCode: 201, body: rows.row(entity, clone(row)) }));
+          .then((row) => ({ statusCode: 201, body: rows.written(entity, row) }));
       case 'UpdateOnlyRecord':
         return service
           .updateAsync(entity, p.recordId, values)
-          .then((row) => ({ statusCode: 200, body: rows.row(entity, clone(row)) }));
+          .then((row) => ({ statusCode: 200, body: rows.written(entity, row) }));
       case 'UpdateRecord': {
-        // Assumed: the status codes of the upsert answers (201 created, 200 updated).
         return updateDataverseRecord(service, store, entity, p, values, rows);
       }
       case 'DeleteRecord':
@@ -921,9 +1090,16 @@ function failLoopbackCall(error, deadline, callerSignal) {
 // A flow run that joined its caller's transaction keeps it open while it waits; any other run holds none (flow-runtime.mjs
 // flowCommit). Before a wait for something outside it (a service, a pack handler, a script, a retry), record requests of
 // others get to commit beside that transaction, as beside a waiting CLR step.
-export const waitOutside = (store) => {
-  if (store?.inTransaction?.()) store.isolatePluginTransaction?.();
-};
+const waitOutside = (store, facts) => (store?.inTransaction?.() ? store.isolatePluginTransaction?.(facts) : undefined);
+/** Calls something outside the run, which can call back before it answers (data.mjs isolatePluginTransaction). */
+export async function askOutside(store, correlationId, call) {
+  const answered = waitOutside(store, { correlationId, service: true });
+  try {
+    return await call();
+  } finally {
+    answered?.();
+  }
+}
 
 // A URL that no service answers anywhere: text that is no URL, or a host of the reserved domain .invalid (RFC 2606).
 function unreachable(url) {
@@ -1458,8 +1634,7 @@ function tokenExpiry(body, at) {
   return isDateTime(expiresAt) ? expiresAt : null;
 }
 const isDateTime = (ms) => ms != null && !Number.isNaN(new Date(ms).getTime());
-// A token stored by an earlier version can hold a time that is no date.
-const expiryText = (expiresAt) => (isDateTime(expiresAt) ? new Date(expiresAt).toISOString() : null);
+const expiryText = (expiresAt) => (expiresAt == null ? null : new Date(expiresAt).toISOString());
 
 // The query of a request to the sign-in's redirect address: null for another path, undefined for a target that is no URL.
 function callbackQuery(target, redirectUri) {
@@ -2004,6 +2179,18 @@ const MAX_POLLS = 100;
 
 // ---- runtime
 
+const triggerProfiles = new WeakSet();
+/**
+ * The profile of a trigger's connection, which a run carries. resolve() gives it only to an action that names no connection:
+ * every other action has the identity of its own. It is a copy, because a pack can name one profile object for a connection
+ * and in flowIdentities, where it does replace the identity of every action.
+ */
+export function triggerProfile(profile) {
+  const copy = { ...profile };
+  triggerProfiles.add(copy);
+  return copy;
+}
+
 function principals(packs) {
   const result = [];
   for (const pack of packs)
@@ -2100,10 +2287,11 @@ function dispatchConnectorCall({
   };
   const request = { connectorId, operationId, parameters };
   const once = connectorCallOnce(provider, request, ctx, context, followAsync);
-  if (provider.outside) waitOutside(store); // the providers that answer from outside the transaction
   const dispatch = () =>
     dispatchConnectorResponse({ provider, request, ctx, pagination, retry, span, retried, paginate, once });
-  return span ? traces.run(span, dispatch) : dispatch();
+  const run = () => (span ? traces.run(span, dispatch) : dispatch());
+  // The providers that answer from outside the transaction.
+  return provider.outside ? askOutside(store, ctx.correlationId, run) : run();
 }
 
 // The merged body: every page's items, and the body's continuation key(s) naming `link` (the latest page's), or none.
@@ -2136,7 +2324,7 @@ export function createConnectorRuntime({
   scheduler = null,
   customConnectors = [],
   stateDirectory = null,
-  dotnet = 'dotnet',
+  dotnet,
   trustedScripts = [],
   // The capture-only outbox (organization-host.mjs providers.outbox) that pack connectors record into.
   outbox = null,
@@ -2169,7 +2357,9 @@ export function createConnectorRuntime({
   const tokens = {
     get(id) {
       const sealed = store?.state ? ownValue(store.state.simulator?.connectionTokens, id) : memoryTokens.get(id);
-      return sealed ? (vault.open(sealed) ?? null) : null;
+      const token = sealed ? (vault.open(sealed) ?? null) : null;
+      // An expiry that is no date is one that has passed: the next call fetches another token.
+      return token?.expiresAt == null || isDateTime(token.expiresAt) ? token : { ...token, expiresAt: 0 };
     },
     /** The committed token of a connection, for a call: a flow run's own copy of the state can hold an older one. */
     latest: async (id) => (store?.serviceRead ? store.serviceRead(() => tokens.get(id)) : tokens.get(id)),
@@ -2339,21 +2529,18 @@ export function createConnectorRuntime({
     Boolean(outbox) && Boolean(OUTBOX_OPERATIONS[connectorId]?.includes(operationId)) && !defaultProvider(connectorId);
   const defaultProviderId = (connectorId, operationId) =>
     defaultProvider(connectorId)?.id ?? (capturedByDefault(connectorId, operationId) ? 'outbox' : null);
-  const roleProfiles = new WeakSet();
   const principalOf = (value, provider, connectorId) => {
     if (value == null) return null;
     if (value.objectId != null) {
       const user = store?.recordPipeline?.organizationApi?.principals?.byObjectId(value.objectId);
       if (provider !== 'dataverse' || connectorId !== DATAVERSE_CONNECTOR || !user || user.isdisabled)
         fail('ConnectionUnauthorized', 'A Dataverse connection requires an enabled local organization user.');
-      const profile = {
+      return {
         userId: user.systemuserid,
         evidence: 'Dataverse connection user roles',
         grants: [],
         dataverseSecurity: user,
       };
-      roleProfiles.add(profile);
-      return profile;
     }
     const name = typeof value === 'string' ? value : value.identity,
       pack = typeof value === 'string' ? null : (value.pack ?? null);
@@ -2386,8 +2573,8 @@ export function createConnectorRuntime({
     syncCustom();
     if (principal?.unresolved) fail('ConnectionUnauthorized', principal.unresolved);
     const referenceLogicalName = referenceOf(connectionReferences, connectionName);
-    // A row trigger passes its profile through the run. Only a pack override may replace an action’s own binding.
-    if (connectionName != null && roleProfiles.has(principal)) principal = null;
+    // Only a pack override may replace an action’s own binding.
+    if (connectionName != null && triggerProfiles.has(principal)) principal = null;
     const result = (provider, connection, id) => {
       if (!registry.has(provider))
         fail('ConnectorNotConfigured', 'The connection names a provider that is not registered.');
@@ -2693,6 +2880,8 @@ export function createConnectorRuntime({
     hasDefinition: (connectorId) => definitions.has(connectorId),
     invoke,
     unsupportedReason,
+    /** The parameters of a Dataverse action that its operation does not define (unknownFields). */
+    unknownFields: (operationId, parameters) => unknownFields(store, operationId, parameters),
     /** Pack flowActions handlers by action type (flow-actions.mjs). */
     flowActions: () => flowActions,
     /** The pack flowTriggers entry { pack, subscribe, unsubscribe, poll? } for a connector trigger operation, or null. */

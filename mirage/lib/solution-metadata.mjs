@@ -29,12 +29,14 @@ import {
 } from './solution-xml.mjs';
 import { scanSolutionSources, buildSolutionSchema, tableFields } from './solution-schema.mjs';
 import { mapLimit } from './solution-cache.mjs';
+import { copyPlainGraph } from './state-clone.mjs';
 import { isManagedLayer } from './solution-managed-source.mjs';
 import { importSolutionPlugins, resolvePluginSourceFiles } from './solution-plugin-metadata.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { pluginBuildSourceCheck } from './plugin-build-sources.mjs';
 import { unknownPluginTypeFindings } from './custom-api-plugin-type.mjs';
 import { matchingSystemForms, portalFormEligible } from './system-form-selection.mjs';
+import { isFormDifferential, mergeFormLayers, stackedFormLayers } from './form-layers.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { standardFields } from './dataverse-standard.mjs';
 
@@ -284,6 +286,7 @@ function quickFormCell(cell, control, quickForms, context) {
         )
       : null,
     label: label(child(cell, 'labels'), lcid),
+    ...(cell.attrs.showlabel === 'false' ? { showLabel: false } : {}),
     colspan: Number(cell.attrs.colspan) || 1,
   };
 }
@@ -398,6 +401,12 @@ function buildFormCell(cell, context, fields) {
   return fieldCell(cell, control, parameters, context, fields);
 }
 
+// A section without a number of columns names no widths (recorded: an empty <colgroup> in the hosted profile form).
+function sectionColumnWidths(columns) {
+  if (columns === undefined) return [];
+  return /^1{1,4}$/.test(columns) ? [...columns].map(() => 100 / columns.length) : undefined;
+}
+
 function buildFormSection(section, context, fields) {
   if (section.attrs.visible === 'false') return { name: section.attrs.name, hidden: true, rows: [] };
   const rows = [];
@@ -410,9 +419,7 @@ function buildFormSection(section, context, fields) {
     name: section.attrs.name,
     label: label(child(section, 'labels'), context.lcid),
     showLabel: section.attrs.showlabel === 'true',
-    columnWidths: /^1{1,4}$/.test(section.attrs.columns ?? '')
-      ? [...section.attrs.columns].map(() => 100 / section.attrs.columns.length)
-      : undefined,
+    columnWidths: sectionColumnWidths(section.attrs.columns),
     rows,
   };
 }
@@ -711,14 +718,18 @@ async function includeFormDependencies(names, layers, filesByLayer, parse) {
       completeness: table.completeness,
     };
   }
+  const mergeLayers = memoizedFormLayers();
   const dedupe = (rows, kind) => {
     const map = new Map();
     for (const row of rows) {
       const key = `${row.entity}/${row.id}`;
       const before = map.get(key);
-      // One source file read both as an embedded component and as a parsed file is not a layer variant.
+      // A differential form does not replace the layers below it: they are merged. One source file read both as an embedded
+      // component and as a parsed file is not a layer variant.
+      const isMerged = kind === 'form' && isFormDifferential(row.xml);
       if (
         before &&
+        !isMerged &&
         before.file !== row.file &&
         (kind === 'form' ? before.xml !== row.xml : before.fetchXml !== row.fetchXml)
       )
@@ -732,9 +743,13 @@ async function includeFormDependencies(names, layers, filesByLayer, parse) {
           message:
             'Multiple source layers provide this component; the last selected root and source file wins. This does not identify the deployed layer.',
         });
-      map.set(key, row);
+      if (!isMerged) map.set(key, row);
+      else {
+        const below = (before?.layers ?? (before ? [before] : [])).filter((layer) => layer.file !== row.file);
+        map.set(key, { ...row, layers: [...below, row] });
+      }
     }
-    return [...map.values()];
+    return [...map.values()].map((row) => (row.layers ? layeredForm(row, mergeLayers, diagnostics) : row));
   };
   const plugins = await resolvePluginSourceFiles(
     attachSolutionAssemblyContent(
@@ -754,7 +769,7 @@ async function includeFormDependencies(names, layers, filesByLayer, parse) {
   diagnostics.push(...plugins.diagnostics, ...unknownPluginTypeFindings(scan.layers, plugins.types));
   // The merged schema also reaches trusted pack code (presets, dataset). The definitions are kept between reloads, so
   // they share no object with it: a pack that edits what it was given changes no page. Copied once per Solution read.
-  const kept = structuredClone({ layers: schema.layers, tables });
+  const kept = copyPlainGraph({ layers: schema.layers, tables });
   const metadata = {
     lcid,
     // Hashes belong to the bytes actually parsed, not a later filesystem read.
@@ -773,7 +788,7 @@ async function includeFormDependencies(names, layers, filesByLayer, parse) {
     requestedTables: names ? [...names] : null,
     forms: dedupe(forms, 'form'),
     views: dedupe(views, 'view'),
-    sourceComponents: sourceComponentsOf(scan.layers, lcid),
+    sourceComponents: sourceComponentsOf(scan.layers, lcid, mergeLayers),
     plugins,
     diagnostics,
     filesRead: candidates.length,
@@ -783,15 +798,55 @@ async function includeFormDependencies(names, layers, filesByLayer, parse) {
   return portal ? withPortalLayouts(portal, metadata) : metadata;
 }
 
+// Forms and systemform records of one import come from the same layers, so each merge is done once.
+function memoizedFormLayers() {
+  const results = new Map();
+  return (layers) => {
+    const key = layers.join('\0');
+    if (!results.has(key)) results.set(key, mergeFormLayers(layers));
+    return results.get(key);
+  };
+}
+
+// The form that its layers, the last one a differential, add up to. `lowerFiles` are the sources of the layers below it, the
+// nearest first: an element that the differential does not mention is defined there.
+function layeredForm({ layers, ...row }, mergeLayers, diagnostics) {
+  const { xml, baseMissing } = mergeLayers(layers.map((layer) => layer.xml));
+  const name = layers.findLast((layer) => layer.name)?.name ?? '';
+  if (baseMissing)
+    diagnostics.push({
+      code: 'SOLUTION_FORM_BASE_MISSING',
+      kind: 'form',
+      id: row.id,
+      entity: row.entity,
+      name,
+      file: row.file,
+      message:
+        `Form '${name}' (${row.id}) of table ${row.entity} is exported only as changes to a form that the selected Solutions do not ` +
+        'contain, so only what these changes add or modify is drawn. Add the Solution that holds the whole form to solutionRoots, ' +
+        'before the ones that change it, or a folder with the whole FormXml of this systemform as the last one.',
+    });
+  const lowerFiles = [...new Set(layers.slice(0, -1).map((layer) => layer.file))].reverse();
+  return { ...row, name, xml, ...(lowerFiles.length ? { lowerFiles } : {}) };
+}
+
 // The records of the documents, one for each component: the later layer's definition wins.
-function sourceComponentsOf(layers, lcid) {
+function sourceComponentsOf(layers, lcid, mergeLayers) {
   const components = new Map();
+  const formLayers = new Map();
   for (const layer of layers)
     for (const component of layer.documents.flatMap((document) => document.facts.recordComponents ?? [])) {
       const key = `${component.kind}/${component.id}`;
       const ismanaged = isManagedLayer(layer) || components.get(key)?.row.ismanaged === true;
       const name = pickLabel(component.labels, lcid) ?? component.row.name;
-      components.set(key, { ...component, row: { ...component.row, name, ismanaged } });
+      const row = { ...component.row, name, ismanaged };
+      if (component.kind === 'systemform' && row.formxml) {
+        // As layeredForm: changes that name no form keep the name of the layer below.
+        if (isFormDifferential(row.formxml)) row.name = name || (components.get(key)?.row.name ?? '');
+        formLayers.set(key, stackedFormLayers(formLayers.get(key) ?? [], row.formxml));
+        row.formxml = mergeLayers(formLayers.get(key)).xml;
+      }
+      components.set(key, { ...component, row });
     }
   return [...components.values()];
 }
@@ -1162,6 +1217,8 @@ export function applySolutionMetadata(portal, metadata) {
 // file has the registered identity (name, version, public key token); its bytes join the fingerprint here.
 const registeredToken = (assembly) =>
   /(?:^|,)\s*PublicKeyToken\s*=\s*([^,\s]+)/i.exec(assembly.fullName ?? '')?.[1]?.toLowerCase();
+const registeredCulture = (assembly) =>
+  /(?:^|,)\s*Culture\s*=\s*([^,\s]+)/i.exec(assembly.fullName ?? '')?.[1]?.toLowerCase();
 
 /**
  * The plug-in assemblies the Solutions register, by name: `{ id, name, version, publicKeyToken, sourceFile, binaryPath }`.
@@ -1172,24 +1229,57 @@ export async function readSolutionPluginAssemblies(
   { order = 'explicit', ...unknown } = {},
 ) {
   assertKnownOptions('readSolutionPluginAssemblies(roots, options)', unknown, ['order']);
-  const scan = await scanSolutionSources([roots].flat(), { order });
+  return (await registeredAssemblies([roots].flat(), order)).map((assembly) => {
+    const token = registeredToken(assembly);
+    return {
+      id: assembly.id,
+      name: assembly.name,
+      version: assembly.version,
+      publicKeyToken: token === 'null' ? null : (token ?? null),
+      sourceFile: assembly.sourceFile,
+      binaryPath: assembly.binaryPath,
+    };
+  });
+}
+
+/** The plug-in and workflow types that the Solutions register for an assembly, by full name. */
+function registeredTypeNames(plugins, assembly) {
+  const own = (items) => (items ?? []).filter((item) => item.assemblyId === assembly.id);
+  const names = [
+    ...own(plugins.types).map(({ name }) =>
+      String(name ?? '')
+        .split(',')[0]
+        .trim(),
+    ),
+    ...own(plugins.steps).map(stepTypeName),
+  ];
+  return [...new Set(names.filter(Boolean))];
+}
+
+/** The plug-in assembly registrations of the Solutions, by name, each with the `typeNames` registered for it. */
+export async function registeredAssemblies(roots, order) {
+  const scan = await scanSolutionSources(roots, { order });
   try {
-    return importSolutionPlugins(scan.layers)
-      .assemblies.map((assembly) => {
-        const token = registeredToken(assembly);
-        return {
-          id: assembly.id,
-          name: assembly.name,
-          version: assembly.version,
-          publicKeyToken: token === 'null' ? null : (token ?? null),
-          sourceFile: assembly.sourceFile,
-          binaryPath: assembly.binaryPath,
-        };
-      })
-      .sort((left, right) => left.name.localeCompare(right.name, 'en') || left.id.localeCompare(right.id, 'en'));
+    const plugins = importSolutionPlugins(scan.layers);
+    return plugins.assemblies
+      .map((assembly) => ({ ...assembly, typeNames: registeredTypeNames(plugins, assembly) }))
+      .toSorted((left, right) => left.name.localeCompare(right.name, 'en') || left.id.localeCompare(right.id, 'en'));
   } finally {
     scan.cache?.release();
   }
+}
+
+/** Why `<folder>/<assembly name>.dll` cannot stand in for the registered assembly, or null. */
+export function assemblyBuildProblem(folder, assembly) {
+  const build = readAssemblyBuild(folder, assembly);
+  if (!build) return `${path.join(folder, assembly.name + '.dll')} does not exist`;
+  return build.invalid ? `${build.file} ${build.invalid}` : null;
+}
+
+/** The registered types that a usable build of the assembly does not define: their steps cannot run from it. */
+export function typesMissingFromBuild(folder, assembly) {
+  const defined = new Set(readAssemblyBuild(folder, assembly)?.facts?.types.map((type) => type.fullName));
+  return defined.size ? assembly.typeNames.filter((name) => !defined.has(name)) : [];
 }
 
 // Pin the DLL itself to the selected worktree. A link replacing the entire builds
@@ -1225,10 +1315,12 @@ function readAssemblyBuild(folder, assembly, selectedPluginRoot) {
       invalid: error instanceof InvalidAssembly ? 'is not a .NET assembly' : `cannot be inspected (${error.message})`,
     };
   }
-  const token = registeredToken(assembly);
+  const token = registeredToken(assembly),
+    culture = registeredCulture(assembly);
   const mismatch = [
     String(facts.name).toLowerCase() !== simple.toLowerCase() && `name ${facts.name}`,
     assembly.version && facts.version !== assembly.version && `version ${facts.version}`,
+    culture !== undefined && facts.culture.toLowerCase() !== culture && `culture ${facts.culture}`,
     token !== undefined &&
       (facts.publicKeyToken ?? 'null') !== token &&
       `public key token ${facts.publicKeyToken ?? 'null'}`,
@@ -1240,8 +1332,8 @@ function readAssemblyBuild(folder, assembly, selectedPluginRoot) {
   return { file, bytes, facts };
 }
 
-// The exported assembly files of each Solution layer, by lower-case name, listed once per layer.
-function exportedAssemblyFiles() {
+/** The exported assembly files of each Solution layer, by lower-case name, listed once per layer. */
+export function exportedAssemblyFiles() {
   const filesOf = new Map();
   return (layer) => {
     if (!filesOf.has(layer))
@@ -1324,6 +1416,7 @@ function attachAssemblyContent(assembly, build, { plugins, layers, layerFiles, d
   }
   const { bytes, facts } = local ?? exported;
   if (local) reportLocalAssemblyBuild(plugins, assembly, { local, exported, name });
+  if (facts.httpTypes.length) assembly.httpTypes = facts.httpTypes;
   digest.update(assembly.id).update(bytes);
   addAssemblyContent(plugins, assembly, { bytes, facts, local, name });
 }

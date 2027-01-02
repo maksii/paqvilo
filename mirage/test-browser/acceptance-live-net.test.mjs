@@ -201,3 +201,59 @@ test('a live acceptance flow stops the writes of popups another debugging client
   );
   assert.ok(!endpoint.paused.has(AFTER_WRITE), 'no debugging client of the run paused a request after the run');
 });
+
+// @test-kind contract: a local correction changes nothing on the hosted site, so a live flow is judged by every expected entry (docs/public-api.md)
+test('a correction that applies locally does not change what a live flow expects', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-acceptance-live-corrections-'));
+  const message = 'Sample title is broken';
+  let hostedDefect, applied;
+  const answerPage = (res, defect) => {
+    res.setHeader('content-type', 'text/html; charset=utf-8');
+    const script = defect ? `<script>console.error('${message}')</script>` : '';
+    res.end(`<!doctype html><link rel="icon" href="data:,"><title>Orders</title><main>Orders</main>${script}`);
+  };
+  const { key, cert } = createSelfSignedCertificate({ hosts: ['127.0.0.1'] });
+  const live = https.createServer({ key, cert }, (_req, res) => answerPage(res, hostedDefect));
+  const simulator = http.createServer((req, res) => {
+    const { pathname } = new URL(req.url, 'http://fixture');
+    if (!pathname.startsWith('/__sim/')) return answerPage(res, !applied.length);
+    if (pathname !== '/__sim/api/state') return res.writeHead(404).end();
+    res.setHeader('content-type', 'application/json');
+    const corrections = { apply: 'all', configured: 1, applied };
+    res.end(
+      JSON.stringify({
+        config: { mode: 'local', pageMode: 'local', endpoints: [] },
+        status: { sourceFingerprint: 'synthetic', implementationFingerprint: 'synthetic', corrections },
+      }),
+    );
+  });
+  for (const server of [live, simulator]) await once(server.listen(0, '127.0.0.1'), 'listening');
+  const { context: owner, cdpUrl } = await launchAttachedBrowser(path.join(directory, 'profile'));
+  ownedFixture(t).add(async () => {
+    await owner.close();
+    await closeServer(live);
+    await closeServer(simulator);
+    await removeFixtureDirectory(directory);
+  });
+  const run = async (modes, defect, corrected) => {
+    hostedDefect = defect;
+    applied = corrected ? ['title-quotes'] : [];
+    const result = await runAcceptance({
+      localUrl: `http://127.0.0.1:${simulator.address().port}`,
+      liveOrigin: `https://127.0.0.1:${live.address().port}/`,
+      cdpUrl,
+      outputDir: path.join(directory, 'evidence'),
+      timeout: ACCEPTANCE_HANG_GUARD_MS,
+      flows: modes.map((mode) => ({ name: mode, mode, steps: [{ action: 'navigate', path: '/' }] })),
+      expectedConsole: [{ id: 'title', message, evidence: 'Invented.', correctedBy: 'title-quotes' }],
+    });
+    assert.equal(result.error, undefined);
+    return [result.passed, result.unmatchedExpectedConsole, result.allowancesCorrected?.map(({ id }) => id)];
+  };
+  for (const corrected of [false, true]) {
+    assert.deepEqual(await run(['live'], true, corrected), [true, [], undefined], `corrected locally: ${corrected}`);
+    assert.deepEqual(await run(['live'], false, corrected), [false, ['title'], undefined], `stale: ${corrected}`);
+  }
+  assert.deepEqual(await run(['local', 'live'], true, true), [true, [], ['title']]);
+  assert.deepEqual(await run(['local'], true, true), [true, undefined, ['title']]);
+});

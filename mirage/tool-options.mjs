@@ -13,6 +13,12 @@ const catalogue = {
   env: string('ID'),
   repo: string('DIR'),
 };
+/** What an inventory reads: the export as a start of the site uses it, or another state. */
+const inventoryState = {
+  'deployment-profile': string('NAME'),
+  corrections: string('all|faithful|none'),
+  bare: flag(),
+};
 /** Operations, scenes and time target a running runtime by address, project or catalogue site. */
 export const RUNTIME_SELECTION = { ...catalogue, origin: string('LOOPBACK_ORIGIN'), project: string('FILE') };
 
@@ -40,6 +46,8 @@ export const TOOL_SCHEMAS = {
     portal: string('ID'),
     'deployment-profile': string('NAME'),
     'data-model': string('standard|enhanced'),
+    'authorization-model': string('standard|enhanced'),
+    'bootstrap-version': string('3|5'),
     lcid: string('N'),
     json: flag(),
     summary: flag(),
@@ -138,14 +146,22 @@ export const TOOL_SCHEMAS = {
     'local-role': string('NAME', { multiple: true }),
     'local-configured-persona': flag(),
   },
-  'query-inventory': { portal: string('DIR'), json: flag() },
+  'query-inventory': { ...catalogue, portal: string('DIR'), ...inventoryState, json: flag() },
   'functions-host': {
     app: string('DIR'),
     port: string('PORT'),
     timer: string('NAME=INTERVAL', { multiple: true }),
     to: string('TOPIC/SUBSCRIPTION=VALUE', { multiple: true }),
     'max-delivery-count': string('N'),
+    cors: string('ORIGIN,ORIGIN'),
+    'cors-credentials': flag(),
+    'cors-expose-headers': string('NAME,NAME'),
+    auth: string('require'),
+    'auth-audience': string('AUDIENCE,AUDIENCE'),
+    'auth-authority': string('URL'),
+    'auth-issuer': string('ORIGIN,ORIGIN'),
     services: string('FILE'),
+    'service-client': string('ORIGIN'),
     'service-bus': string('runtime|in-process'),
     broker: string('FILE'),
   },
@@ -168,11 +184,103 @@ export const TOOL_SCHEMAS = {
     json: flag(),
     strict: flag(),
     'no-rich-text': flag(),
+    'only-rich-text': flag(),
+  },
+  'compare-profiles': {
+    ...catalogue,
+    project: string('FILE'),
+    portal: string('ID'),
+    profiles: string('ID,ID'),
+    exported: flag(),
+    suggest: string('PROFILE=PROFILE'),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'app-inventory': {
+    ...catalogue,
+    project: string('FILE'),
+    portal: string('ID'),
+    app: string('NAME'),
+    strict: flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  reset: {
+    ...catalogue,
+    project: string('FILE'),
+    portal: string('ID'),
+    state: string('FILE'),
+    'dry-run': flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'capture-configuration': {
+    ...catalogue,
+    organisation: string('HTTPS_ORIGIN'),
+    cdp: string('LOOPBACK_URL'),
+    website: string('ID'),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'compare-hosted': {
+    ...catalogue,
+    profiles: string('ID,ID'),
+    'max-age': string('DAYS'),
+    'fail-on': string('none|error|warning|hint'),
+    'fail-on-rule': string('CODE[,CODE]', { multiple: true }),
+    draft: string('FILE'),
+    report: string('FILE', { needs: 'the name of a .md or .json file' }),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'capture-data': {
+    ...catalogue,
+    organisation: string('HTTPS_ORIGIN'),
+    cdp: string('LOOPBACK_URL'),
+    website: string('ID'),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'compare-data': {
+    ...catalogue,
+    'max-age': string('DAYS'),
+    'fail-on': string('none|error|warning|hint'),
+    'fail-on-rule': string('CODE[,CODE]', { multiple: true }),
+    draft: flag(),
+    'draft-corrections': string('FILE'),
+    report: string('FILE', { needs: 'the name of a .md or .json file' }),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  corrections: {
+    ...catalogue,
+    source: string('DIR'),
+    'solution-root': string('DIR', { multiple: true }),
+    project: string('FILE'),
+    portal: string('ID'),
+    state: string('FILE'),
+    'deployment-profile': string('NAME'),
+    check: flag(),
+    report: string('FILE', { needs: 'the name of a .md or .json file' }),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'capture-web-files': {
+    ...catalogue,
+    project: string('FILE'),
+    portal: string('ID'),
+    path: string('/PATH', { multiple: true }),
+    cdp: string('LOOPBACK_URL'),
+    list: flag(),
+    refresh: flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
   },
 
   'liquid-inventory': {
     ...catalogue,
     portal: string('DIR'),
+    ...inventoryState,
     out: string('FILE'),
     json: flag(),
     summary: flag(),
@@ -184,6 +292,7 @@ export const TOOL_SCHEMAS = {
   'webapi-inventory': {
     ...catalogue,
     portal: string('DIR'),
+    ...inventoryState,
     'solution-root': string('DIR', { multiple: true }),
     'client-wrapper': string('NAME', { multiple: true }),
     json: flag(),
@@ -197,6 +306,7 @@ export const TOOL_SCHEMAS = {
     portal: string('ID'),
     persona: string('NAME'),
     preset: string('NAME'),
+    corrections: string('all|faithful|none'),
     state: string('FILE'),
     out: string('DIR'),
     path: string('PREFIX'),
@@ -278,6 +388,33 @@ export const TOOL_SCHEMAS = {
     'trace-end': flag(),
     latest: flag(),
     utc: flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  plugins: {
+    ...catalogue,
+    project: string('FILE'),
+    assembly: string('NAME', { multiple: true }),
+    configuration: string('NAME'),
+    force: flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'dotnet-builds': {
+    config: string('FILE'),
+    site: string('ID'),
+    repo: string('DIR'),
+    project: string('FILE'),
+    name: string('NAME', { multiple: true }),
+    force: flag(),
+    json: flag(),
+    help: { ...flag(), short: 'h' },
+  },
+  'local-resources': {
+    ...RUNTIME_SELECTION,
+    out: string('DIR'),
+    refresh: flag(),
+    missing: flag(),
     json: flag(),
     help: { ...flag(), short: 'h' },
   },
@@ -426,9 +563,19 @@ const TOOL_PATHS = {
   acceptance: { plan: 'file' },
   'enrich-reference': { state: 'file', plan: 'file' },
   'reference-parity': { plan: 'file' },
-  'query-inventory': { portal: 'dir' },
+  'query-inventory': { ...catalogueInputs, portal: 'dir' },
   'functions-host': { app: 'dir', services: 'file', broker: 'file' },
   'capture-shell': { config: 'file' },
+  'compare-profiles': runtimeInputs,
+  'app-inventory': runtimeInputs,
+  // The state file may be missing: there is nothing to reset then.
+  reset: runtimeInputs,
+  'capture-configuration': catalogueInputs,
+  'compare-hosted': catalogueInputs,
+  'capture-data': catalogueInputs,
+  'compare-data': catalogueInputs,
+  corrections: { ...runtimeInputs, source: 'dir', 'solution-root': 'solution-root', state: 'file' },
+  'capture-web-files': runtimeInputs,
   'liquid-inventory': { ...catalogueInputs, portal: 'dir' },
   'webapi-inventory': { ...catalogueInputs, portal: 'dir', 'solution-root': 'solution-root' },
   'render-sweep': {
@@ -441,6 +588,9 @@ const TOOL_PATHS = {
   },
   'portal-matrix': { ...catalogueInputs, project: 'file', samples: 'dir' },
   trace: { config: 'file', project: 'file' },
+  plugins: runtimeInputs,
+  'dotnet-builds': runtimeInputs,
+  'local-resources': runtimeInputs,
   operations: runtimeInputs,
   scene: runtimeInputs,
   time: runtimeInputs,
@@ -498,17 +648,23 @@ export function assertSourceProfileFlags(args) {
   if (name && name !== 'default' && args.project) throw new Error('Use either --source-profile NAME or --project.');
 }
 
+/** What the value of an option must be, where the option says so, as the end of a refusal. */
+const needsOf = (name, key) => {
+  const { needs } = TOOL_SCHEMAS[name][key] ?? {};
+  return needs ? `: ${needs}` : '';
+};
+
 /** The parsed { values, positionals } of a tool that takes positional arguments (allowPositionals). */
 export function parseToolCommand(name, args, { allowPositionals = false, help = false } = {}) {
   const options = Object.fromEntries(
-    Object.entries(TOOL_SCHEMAS[name]).map(([key, { label, ...definition }]) => [key, definition]),
+    Object.entries(TOOL_SCHEMAS[name]).map(([key, { label, needs, ...definition }]) => [key, definition]),
   );
   if (help) Object.assign(options, { help: { type: 'boolean', short: 'h' }, json: { type: 'boolean' } });
   args = joinNegativeValues(name === 'time' ? withNegativeDurations(args, options) : args, options);
   for (let i = 0; i < args.length && args[i] !== '--'; i++) {
     const key = args[i].startsWith('--') ? args[i].slice(2) : null;
     if (options[key]?.type === 'string' && (args[i + 1] == null || args[i + 1].startsWith('--')))
-      throw new Error(`--${key} requires a value`);
+      throw new Error(`--${key} requires a value${needsOf(name, key)}`);
   }
   const parsed = parseRaw({ args, options, tokens: true, allowPositionals });
   if (!help) assertSourceProfileFlags(parsed.values);
@@ -548,6 +704,9 @@ export const TOOL_ACTIONS = {
   data: ['generate', 'scaffold'],
   'baseline-suite': ['capture', 'compare'],
   trace: ['list', 'show', 'spans', 'stats', 'settings', 'clear', 'flush', 'export', 'watch'],
+  plugins: ['build', 'check'],
+  'dotnet-builds': ['build', 'check'],
+  'local-resources': ['list', 'fetch'],
   operations: ['list', 'set'],
   scene: ['list', 'start', 'status', 'stop'],
   time: ['show', 'set', 'shift', 'freeze', 'resume', 'advance', 'records', 'apply', 'reset'],
@@ -556,6 +715,7 @@ export const TOOL_ACTIONS = {
 /** How many values follow an action; every action not named here takes none. */
 const ACTION_VALUES = {
   'trace show': 1,
+  'local-resources fetch': 20,
   'operations set': 1,
   'scene start': 1,
   'scene status': 1,
@@ -585,11 +745,28 @@ export function parseToolHelp(name, args) {
   return parsed;
 }
 
+/** The action of a tool that takes one of TOOL_ACTIONS; refuses a missing or an unknown one. */
+export function toolAction(name, [action]) {
+  const actions = TOOL_ACTIONS[name];
+  if (actions.includes(action)) return action;
+  const next = ` Run paqvilo mirage ${name} --help for options.`;
+  if (action === undefined) throw new Error(`Missing ${name} action; use ${actions.join(' or ')}.${next}`);
+  throw unknownNameError(`Unknown ${name} action "${action}"; use ${actions.join(' or ')}.`, {
+    kind: 'action',
+    name: action,
+    names: actions,
+    next,
+  });
+}
+
 /** Resolve inventory sources from an explicit export or the same catalogue as lifecycle commands. */
 export async function inventoryInputs(options) {
   if (options.portal && (options.config || options.site || options['source-profile']))
     throw new Error('Use --portal DIR or --config FILE --site ID.');
-  if (options.portal) return { sourceDir: options.portal, solutionRoots: options['solution-root'] ?? [] };
+  if (options.portal && options.corrections)
+    throw new Error('--corrections needs --site: --portal reads an export without a configuration.');
+  const state = { requested: options['deployment-profile'], bare: options.bare, apply: options.corrections };
+  if (options.portal) return { sourceDir: options.portal, solutionRoots: options['solution-root'] ?? [], state };
   const { loadConfig } = await import('../lense/config.mjs');
   const cfg = await loadConfig({
     config: options.config,
@@ -605,10 +782,30 @@ export async function inventoryInputs(options) {
     catalogue: cfg.mirageConfig,
     explicitRoots: options['solution-root'],
   });
+  const { project, ...configured } = await siteState(cfg);
   return {
     sourceDir: cfg.sourceDir,
     solutionRoots: roots.roots,
     configFile: cfg.configFile,
+    // The linked project: loaded when the state needed it, otherwise its path.
+    project: project ?? cfg.mirageConfig?.project ?? null,
     platform: cfg.mirageConfig?.platform,
+    state: { ...state, ...configured },
+  };
+}
+
+/** The deployment profiles and corrections of a site, which the portal of its project file can state instead. */
+async function siteState({ mirageConfig, sourceDir }) {
+  const { deploymentProfiles, corrections, project: file } = mirageConfig ?? {};
+  if (!file || (deploymentProfiles && corrections)) return { profiles: deploymentProfiles, corrections };
+  const { loadProjectConfig } = await import('./lib/project-config.mjs');
+  const project = await loadProjectConfig(file, { allowMissingSolutions: true });
+  const portal =
+    project.portals.find((item) => item.sourceDir === sourceDir) ??
+    project.portals.find(({ id }) => id === project.defaultPortal);
+  return {
+    project,
+    profiles: deploymentProfiles ?? portal?.deploymentProfiles,
+    corrections: corrections ?? portal?.corrections,
   };
 }

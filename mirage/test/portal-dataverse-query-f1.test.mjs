@@ -18,12 +18,9 @@ import { DataStore, emptyState } from '../lib/data.mjs';
 // The replay suites' observed settings (hosted F1 converter OBSERVED).
 const OBSERVED = {
   tablePermissionQueryPipeline: 'native-classic',
-  portalFetchXmlAuthoring: 'portal-classic',
   portalFetchIdentityOperators: 'application-user',
   webApiFetchXmlLinkTypes: 'portal-classic',
   liquidFetchXmlLinkTypes: 'portal-classic',
-  liquidFetchErrorMessage: 'target-invocation',
-  liquidFetchExecution: 'lazy-query-drop',
   webApiCdsErrorMessage: 'Common Data Service error occurred.',
   webApiCdsErrorCode: 'cdscode',
   portalApplicationUserId: 'a1a1a1a1-0000-4000-8000-000000009004',
@@ -69,18 +66,6 @@ test('rowaggregate, datasource and options are dropped from portal FetchXML; the
   const bin = await runner.run({ lane: 'webapi', path: webApi(items('', ' datasource="bin"')), observed: OBSERVED });
   assert.equal(bin.status, 200);
   assert.deepEqual(itemNames(bin), ITEM_ROWS);
-});
-
-// @test-kind contract: a project that keeps the authored FetchXML gets Mirage's documented Dataverse refusals
-test('with portalFetchXmlAuthoring local the portal keeps the Dataverse refusals of rowaggregate and datasource bin', async (t) => {
-  const runner = await session(t);
-  const observed = { ...OBSERVED, portalFetchXmlAuthoring: 'local' };
-  const answer = await runner.run({
-    lane: 'webapi',
-    path: webApi(items('', ' datasource="bin"')),
-    observed,
-  });
-  assert.equal(answer.status, 400);
 });
 
 test('identity operators of portal FetchXML compare with the site application user', async (t) => {

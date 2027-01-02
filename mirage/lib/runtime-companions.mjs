@@ -52,6 +52,7 @@ export async function launchRuntimeCompanions(
     handleSignals: Boolean(onShutdown),
     onFailure: (failure) => {
       for (const entry of portals) {
+        entry.browserOrigins = [];
         if (portals.length > 1) entry.startupPreset.organizationCompanions = 'stopped';
         if (entry.services.length) entry.startupPreset.companionServices = 'stopped';
       }
@@ -64,6 +65,7 @@ export async function launchRuntimeCompanions(
   for (const entry of portals) {
     if (portals.length > 1) entry.startupPreset.organizationCompanions ??= 'ready';
     if (entry.services.length) entry.startupPreset.companionServices ??= 'ready';
+    if (companions.running()) entry.browserOrigins = companions.browserOrigins(entry);
     const logs = companions.logFiles(entry);
     if (Object.keys(logs).length) entry.startupPreset.companionLogs = logs;
   }

@@ -9,12 +9,15 @@ const unreported = (count) =>
   `Requests of a new window were not observed: ${count} request${count === 1 ? ' belongs' : 's belong'} to a window ` +
   'that was not reported as a page.';
 const NO_CONTENT = new Set([204, 205]);
+const ABORTED = 'net::ERR_ABORTED';
 const REQUEST_EVENTS = ['request', 'response', 'requestfinished', 'requestfailed'];
 
 /** The error of a page whose attachment has not ended in time. */
 export const UNANSWERED = 'A page could not be observed: the browser did not answer.';
 // A page whose script never ends answers nothing, so what needs its answer at the end of an observation is bounded.
 const DETACH_MS = 3000;
+/** The most that stop() needs of a shared limit: one round for all pages, one for those that attached meanwhile. */
+export const CLEANUP_MS = 2 * DETACH_MS;
 
 const pageOf = (request) => {
   try {
@@ -23,6 +26,39 @@ const pageOf = (request) => {
     return null;
   }
 };
+
+const withoutFragment = (url) => url.split('#', 1)[0];
+
+/**
+ * Finds the request of each file the browser saves. `observe(event, value)` takes the request events of a context. The
+ * browser answers the request of such a document, aborts it and then reports the download, on the page of the request or,
+ * while a new window is not reported yet, on the page that opened it. An abandoned request has no answer. So a download
+ * belongs to the last such request of its address and page, and to no other.
+ */
+function savedDocuments() {
+  const answered = new Set();
+  const aborted = (request) => request.failure()?.errorText === ABORTED;
+  return {
+    observe(event, value) {
+      if (event === 'response') {
+        const request = value.request();
+        if (request.isNavigationRequest() && !NO_CONTENT.has(value.status())) answered.add(request);
+      } else if (event === 'requestfinished' || (event === 'requestfailed' && answered.has(value) && !aborted(value)))
+        answered.delete(value);
+    },
+    /** The request that `download` saved, once; undefined for a file that a page saved without a document request. */
+    take(download) {
+      const url = withoutFragment(download.url());
+      const page = download.page();
+      const requests = [...answered].filter(
+        (request) => withoutFragment(request.url()) === url && [page, null].includes(pageOf(request)),
+      );
+      const saved = requests.findLast(aborted) ?? requests.at(-1);
+      answered.delete(saved);
+      return saved;
+    },
+  };
+}
 
 /** Resolves with { value } of `promise`, or with { late: true } when `deadline` comes first. */
 export async function answerBy(promise, deadline) {
@@ -58,8 +94,7 @@ const isBrowserPage = ({ page, observer }) =>
 /**
  * Watches `context` until stop(). `observe(page)` creates the page observer (page-observer.mjs) of a page; the pages in
  * `ignored` get none, and none opens while `admits()` is false. `text` redacts the message of a page that could not be
- * observed. The URL of every download of the context is added to `downloads`: the browser reports the download of a new
- * window on the page that opened it, before it reports the window.
+ * observed. The request of every document that the browser saved as a file is added to `downloads`.
  */
 export function watchPages(context, { observe, text, ignored = [], admits = () => true, downloads = new Set() }) {
   const entries = new Map();
@@ -69,6 +104,7 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
   const skipped = new Set(ignored);
   // The requests for a new window that were answered without a document: the browser never reports such a window.
   const empty = new WeakSet();
+  const saved = savedDocuments();
   let early = [];
   let stopped = false;
   const expected = () => early.filter(({ request }) => !empty.has(request));
@@ -98,13 +134,17 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
     on(event, (value) => {
       const request = event === 'response' ? value.request() : value;
       if (request.serviceWorker?.()) return;
+      saved.observe(event, value);
       const page = pageOf(request);
       if (skipped.has(page) || entries.has(page)) return;
       if (event === 'response' && request.isNavigationRequest() && NO_CONTENT.has(value.status())) empty.add(request);
       if (early.length < MAX_EARLY_EVENTS) early.push({ event, value, request });
       else if (!errors.includes(LOST_EVENTS)) errors.push(LOST_EVENTS);
     });
-  on('download', (download) => downloads.add(download.url()));
+  on('download', (download) => {
+    const request = saved.take(download);
+    if (request) downloads.add(request);
+  });
   on('page', attach);
   for (const page of context.pages()) attach(page);
 
@@ -115,15 +155,17 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
   const report = (list, error) => {
     if (!list.includes(error)) list.push(error);
   };
-  /** Removes what the observers added to their pages, and names in `left` the pages that did not answer in time. */
-  const detachAll = (left) =>
-    Promise.allSettled(
+  /** Removes what the observers added to their pages, and names in `left` the pages that may have kept some of it. */
+  const detachAll = (left, deadline) =>
+    Promise.all(
       [...entries.values()].map(async ({ page, observer }) => {
-        if ((await observer.detach(DETACH_MS)) === false && !page.isClosed() && !ofBrowser(page))
-          report(
-            left,
-            `The page ${pageAddress(page, observer.observation)} did not answer when its observation ended.`,
-          );
+        const kept = await observer.detach(Math.min(DETACH_MS, deadline - Date.now())).then(
+          (answered) => answered === false && 'did not answer when its observation ended.',
+          (error) => `could not be released when its observation ended: ${text(error.message)}`,
+        );
+        // A page that is gone keeps nothing.
+        if (kept && !page.isClosed() && !ofBrowser(page))
+          report(left, `The page ${pageAddress(page, observer.observation)} ${kept}`);
       }),
     );
   return {
@@ -148,19 +190,20 @@ export function watchPages(context, { observe, text, ignored = [], admits = () =
     },
     /**
      * Removes the listeners and everything the observers added to their pages. It ends also when a page answers nothing:
-     * it resolves with an error for each page that kept what was added to it.
+     * it resolves with an error for each page that may have kept what was added to it. Nothing is awaited after `limit`.
      */
-    async stop() {
+    async stop(limit = Infinity) {
       stopped = true;
       for (const [event, handler] of listeners.splice(0)) context.off(event, handler);
       early = [];
       const left = [];
       const running = attaching.size > 0;
-      await detachAll(left);
+      await detachAll(left, limit);
       if (!running) return left;
       // An attachment that was still running has added its own listeners and session meanwhile.
-      const late = attached().then(() => detachAll(left));
-      if ((await answerBy(late, Date.now() + 2 * DETACH_MS)).late) report(left, UNANSWERED);
+      const deadline = Math.min(Date.now() + CLEANUP_MS, limit);
+      const late = attached().then(() => detachAll(left, deadline));
+      if ((await answerBy(late, deadline)).late) report(left, UNANSWERED);
       return [...left];
     },
   };

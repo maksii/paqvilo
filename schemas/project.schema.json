@@ -5,11 +5,10 @@
   "type": "object",
   "properties": {
     "version": { "description": "Project file version (2 accepts every current key).", "enum": [2, 1, null] },
-    "catalogue": {
+    "extends": {
       "description": "Catalogue whose site gives a standalone project its settings, relative to the project file.",
       "type": ["string", "null"]
     },
-    "extends": { "description": "Other name of catalogue.", "type": ["string", "null"] },
     "site": { "description": "Site of the catalogue.", "type": ["string", "null"] },
     "defaultPortal": { "description": "Portal used when a command names none.", "type": ["string", "null"] },
     "default_portal": { "description": "Other name of defaultPortal.", "type": ["string", "null"] },
@@ -46,8 +45,12 @@
               "externalFrameOrigins": { "$ref": "#/definitions/externalFrameOrigins" },
               "observed": { "$ref": "#/definitions/observed" },
               "dataModel": { "$ref": "#/definitions/dataModel" },
+              "authorizationModel": { "$ref": "#/definitions/authorizationModel" },
+              "bootstrapVersion": { "$ref": "#/definitions/bootstrapVersion" },
               "sourceMaps": { "$ref": "#/definitions/sourceMaps" },
               "deploymentProfiles": { "$ref": "#/definitions/deploymentProfiles" },
+              "corrections": { "$ref": "#/definitions/corrections" },
+              "acceptedFindings": { "$ref": "#/definitions/acceptedFindings" },
               "platform": { "$ref": "#/definitions/platform" },
               "publicOrigins": { "$ref": "#/definitions/publicOrigins" }
             },
@@ -127,6 +130,10 @@
     },
     "lcid": { "description": "Locale id of the simulated organization.", "type": ["integer", "null"], "minimum": 1 },
     "watch": { "description": "Reload when sources change.", "type": ["boolean", "null"] },
+    "worktreeSources": {
+      "description": "In a linked Git worktree: use the sources of the main checkout for configured folders that do not exist.",
+      "enum": ["own", "main-checkout", null]
+    },
     "stateDirectory": { "description": "Folder for local runtime state.", "type": ["string", "null"] },
     "state_directory": { "description": "Other name of stateDirectory.", "type": ["string", "null"] },
     "solutionOrder": { "$ref": "#/definitions/solutionOrder" },
@@ -138,6 +145,7 @@
     "startupTimeout": { "$ref": "#/definitions/startupTimeout" },
     "preStart": { "$ref": "#/definitions/preStart" },
     "nodeHeapMb": { "$ref": "#/definitions/nodeHeapMb" },
+    "dotnetBuilds": { "$ref": "#/definitions/dotnetBuilds" },
     "companionServices": { "$ref": "#/definitions/companionServices" },
     "operations": { "$ref": "#/definitions/operations" },
     "operationGroups": { "$ref": "#/definitions/operationGroups" },
@@ -154,6 +162,9 @@
     "logs": { "$ref": "#/definitions/logs" },
     "sourceMaps": { "$ref": "#/definitions/sourceMaps" },
     "deploymentProfiles": { "$ref": "#/definitions/deploymentProfiles" },
+    "corrections": { "$ref": "#/definitions/corrections" },
+    "acceptedFindings": { "$ref": "#/definitions/acceptedFindings" },
+    "plainValues": { "$ref": "#/definitions/plainValues" },
     "platform": { "$ref": "#/definitions/platform" },
     "pluginOutbound": { "$ref": "#/definitions/pluginOutbound" },
     "publicOrigins": { "$ref": "#/definitions/publicOrigins" },
@@ -260,15 +271,114 @@
       "maximum": 600000
     },
     "preStart": {
-      "description": "Trusted commands (argument lists) that mirage start and dev run first; a failure stops the start.",
+      "description": "Trusted commands that mirage start and dev run first, each a list of arguments or an object with command, inputs, outputs, passEnv and plainEnv; an input { sourceRoot: path } follows the checkout; a failure stops the start.",
       "type": ["array", "null"],
-      "items": { "type": "array", "items": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$" }, "minItems": 1 }
+      "items": {
+        "anyOf": [
+          { "type": "array", "items": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$" }, "minItems": 1 },
+          {
+            "type": "object",
+            "properties": {
+              "command": {
+                "type": ["array", "null"],
+                "items": { "type": "string", "pattern": "^[^\\u0000\\r\\n]*$" },
+                "minItems": 1
+              },
+              "inputs": {
+                "type": ["array", "null"],
+                "items": {
+                  "anyOf": [
+                    { "type": "string" },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "sourceRoot": {
+                          "type": "string",
+                          "pattern": "^(?!!?(?:[\\\\/]|[A-Za-z]:|\\s*$))(?!.*[*?].*[\\\\/]\\.\\.(?:[\\\\/]|$))[^\\u0000\\r\\n]*$"
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": ["sourceRoot"]
+                    }
+                  ]
+                },
+                "minItems": 1
+              },
+              "outputs": { "type": ["array", "null"], "items": { "type": "string" }, "minItems": 1 },
+              "passEnv": {
+                "type": ["array", "null"],
+                "items": {
+                  "type": "string",
+                  "pattern": "^(?!(?:[Pp][Aa][Qq][Vv][Ii][Ll][Oo]|[Mm][Ii][Rr][Aa][Gg][Ee]|[Ll][Dd]|[Dd][Yy][Ll][Dd]|[Cc][Oo][Mm][Pp][Ll][Uu][Ss]|[Dd][Oo][Tt][Nn][Ee][Tt]_[Ss][Tt][Aa][Rr][Tt][Uu][Pp]|[Nn][Oo][Dd][Ee])_)(?!(?:[Pp][Oo][Rr][Tt]|__[Pp][Rr][Oo][Tt][Oo]__|[Cc][Oo][Nn][Ss][Tt][Rr][Uu][Cc][Tt][Oo][Rr]|[Pp][Rr][Oo][Tt][Oo][Tt][Yy][Pp][Ee]|[Ee][Nn][Vv]|[Bb][Aa][Ss][Hh]_[Ee][Nn][Vv]|[Pp][Yy][Tt][Hh][Oo][Nn][Pp][Aa][Tt][Hh]|[Rr][Uu][Bb][Yy][Oo][Pp][Tt]|[Pp][Ee][Rr][Ll]5[Oo][Pp][Tt]|[Jj][Aa][Vv][Aa]_[Tt][Oo][Oo][Ll]_[Oo][Pp][Tt][Ii][Oo][Nn][Ss]|[Pp][Aa][Tt][Hh]|[Pp][Aa][Tt][Hh][Ee][Xx][Tt]|[Cc][Oo][Mm][Ss][Pp][Ee][Cc]|[Ss][Yy][Ss][Tt][Ee][Mm][Rr][Oo][Oo][Tt])$)[A-Za-z_][A-Za-z0-9_]*$"
+                }
+              },
+              "plainEnv": { "type": ["array", "null"], "items": { "type": "string" } }
+            },
+            "additionalProperties": false,
+            "required": ["command"]
+          }
+        ]
+      }
     },
     "nodeHeapMb": {
       "description": "Heap limit of the runtime's Node process in MB (256 to 1048576).",
       "type": ["integer", "null"],
       "minimum": 256,
       "maximum": 1048576
+    },
+    "dotnetBuilds": {
+      "description": ".NET projects that companion services run ({ project, root, configuration, framework, output, inputs } by name). mirage start and dev build those that the services name in builds. See mirage/docs/companion-builds.md.",
+      "type": ["object", "null"],
+      "additionalProperties": {
+        "type": "object",
+        "properties": {
+          "project": {
+            "type": ["string", "null"],
+            "pattern": "^(?![\\\\/]|[A-Za-z]:|\\s*$)(?!(?:.*[\\\\/])?\\.\\.(?:[\\\\/]|$))[^\\u0000\\r\\n]*\\.(?:\\w+[pP][rR][oO][jJ]|[sS][lL][nN][xX]?)$"
+          },
+          "root": {
+            "anyOf": [
+              { "type": "string" },
+              {
+                "type": "object",
+                "properties": {
+                  "sourceRoot": {
+                    "type": ["string", "null"],
+                    "pattern": "^(?![\\\\/]|[A-Za-z]:|\\s*$)[^\\u0000\\r\\n]*$"
+                  },
+                  "variable": { "type": ["string", "null"], "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" }
+                },
+                "additionalProperties": false,
+                "required": ["sourceRoot"]
+              },
+              {
+                "type": "object",
+                "properties": { "variable": { "type": ["string", "null"], "pattern": "^[A-Za-z_][A-Za-z0-9_]*$" } },
+                "additionalProperties": false,
+                "required": ["variable"]
+              },
+              { "type": "null" }
+            ]
+          },
+          "configuration": { "type": ["string", "null"], "pattern": "^\\w[\\w.-]*$" },
+          "framework": { "type": ["string", "null"], "pattern": "^\\w[\\w.-]*$" },
+          "output": {
+            "type": ["string", "null"],
+            "pattern": "^(?![\\\\/]|[A-Za-z]:|\\s*$)(?!(?:.*[\\\\/])?\\.\\.(?:[\\\\/]|$))[^\\u0000\\r\\n]*$"
+          },
+          "inputs": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string",
+              "pattern": "^(?![\\\\/]|[A-Za-z]:|\\s*$)(?!(?:.*[\\\\/])?\\.\\.(?:[\\\\/]|$))[^\\u0000\\r\\n]*$"
+            },
+            "minItems": 1
+          }
+        },
+        "additionalProperties": false,
+        "required": ["project"]
+      },
+      "propertyNames": { "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" }
     },
     "companionServices": {
       "description": "Trusted local companions of a catalogue site or standalone version 2 project.",
@@ -338,7 +448,9 @@
               { "type": "null" }
             ]
           },
+          "serviceClient": { "type": ["boolean", "null"] },
           "admin": { "type": ["boolean", "null"] },
+          "browserAccess": { "type": ["boolean", "null"] },
           "operations": { "$ref": "#/definitions/operations" },
           "operationGroups": {
             "type": ["array", "null"],
@@ -349,6 +461,10 @@
             "type": ["object", "null"],
             "additionalProperties": { "type": ["string", "number", "boolean"] },
             "propertyNames": { "pattern": "^[A-Za-z][\\w.]*$" }
+          },
+          "builds": {
+            "type": ["array", "null"],
+            "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" }
           }
         },
         "additionalProperties": false,
@@ -364,6 +480,39 @@
           "type": "object",
           "properties": {
             "mode": { "enum": ["placeholder", "mock", "handler", "disabled", "clr", null] },
+            "cases": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "when": { "type": ["string", "null"], "maxLength": 4000, "pattern": "\\S" },
+                  "targetHas": {
+                    "type": ["array", "null"],
+                    "items": { "type": "string", "pattern": "^[a-z]\\w*$" },
+                    "minItems": 1,
+                    "maxItems": 100
+                  },
+                  "targetLacks": {
+                    "type": ["array", "null"],
+                    "items": { "type": "string", "pattern": "^[a-z]\\w*$" },
+                    "minItems": 1,
+                    "maxItems": 100
+                  },
+                  "message": {
+                    "type": ["string", "null"],
+                    "pattern": "^(?:[Cc][Rr][Ee][Aa][Tt][Ee]|[Uu][Pp][Dd][Aa][Tt][Ee]|[Dd][Ee][Ll][Ee][Tt][Ee]|[Cc][Rr][Ee][Aa][Tt][Ee][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Ee]|[Uu][Pp][Dd][Aa][Tt][Ee][Mm][Uu][Ll][Tt][Ii][Pp][Ll][Ee])$"
+                  },
+                  "stage": { "enum": [10, 20, 40, null] },
+                  "mode": { "enum": ["placeholder", "mock", "handler", "disabled", "clr", null] },
+                  "status": { "type": ["integer", "null"], "minimum": 200, "maximum": 599 },
+                  "body": {}
+                },
+                "additionalProperties": false,
+                "required": ["mode"]
+              },
+              "minItems": 1,
+              "maxItems": 50
+            },
             "status": { "type": ["integer", "null"], "minimum": 200, "maximum": 599 },
             "body": {}
           },
@@ -446,7 +595,7 @@
           },
           {
             "type": "object",
-            "properties": { "standIn": { "enum": ["telemetry", "report-embed", null] } },
+            "properties": { "standIn": { "enum": ["telemetry", "report-embed", "none", null] } },
             "additionalProperties": false,
             "required": ["standIn"]
           }
@@ -461,74 +610,48 @@
         "formSubmissionErrorMarkup": { "enum": ["inline", "paragraph", null] },
         "webApiInnerError": { "enum": ["all-errors", "dataverse-errors", null] },
         "webApiUpdatePermissionQuery": { "enum": ["native-classic", null] },
-        "webApiMutationPermissionText": { "enum": ["table", null] },
         "webApiCdsErrorMessage": { "enum": ["Common Data Service error occurred.", "CDS error occurred.", null] },
         "webApiCdsErrorCode": { "enum": ["cdscode", "innererror", null] },
         "webApiAntiForgery": { "enum": ["cookie-mismatch-403", "decryption-401", null] },
-        "webApiReferenceErrors": { "enum": ["dataverse", "unexpected", null] },
-        "webApiInvalidDate": { "enum": ["invalid-format", "crm-minimum", null] },
-        "webApiDateParsing": { "enum": ["iso", "month-first", null] },
-        "webApiErrorDetails": { "enum": ["diagnostic", "odata-wrapper", null] },
         "webApiCollectionUnlink": { "enum": ["navigation", "lookup", null] },
         "webApiEntityDefinitions": { "enum": ["refused", "answered", null] },
-        "webApiWriteHeaders": { "enum": ["local", "ignored", null] },
-        "webApiWriteResponse": { "enum": ["local", "portal-classic", "portal-empty-204", null] },
-        "webApiReadResponse": { "enum": ["local", "jsonnet-indented", null] },
-        "serverLogicResponse": { "enum": ["local", "hosted", null] },
-        "azureFileResponse": { "enum": ["local", "hosted", null] },
-        "webApiFileDownload": { "enum": ["local", "portal-range", null] },
+        "webApiWriteResponse": { "enum": ["portal-classic", "portal-empty-204", null] },
         "webApiMemberReads": { "enum": ["refused", "served", null] },
-        "webApiCountSegment": { "enum": ["count", "select-error", null] },
         "webApiRequestBody": { "enum": ["strict", "portal-classic", null] },
         "anonymousDataAccess": { "enum": ["allowed", "blocked", null] },
         "tablePermissionOrphans": { "enum": ["closed", "unrestricted", null] },
         "tablePermissionParentWithoutRelationship": { "enum": ["unfiltered-collections", null] },
         "tablePermissionQueryPipeline": { "enum": ["row-filtered", "native-classic", null] },
         "portalFetchLookupDisplayProjection": { "enum": ["omit-scalars", null] },
-        "portalFetchTextInequality": { "enum": ["include-explicit-null", null] },
         "webApiFetchXmlLinkTypes": { "enum": ["dataverse", "portal-classic", null] },
         "liquidFetchXmlLinkTypes": { "enum": ["dataverse", "portal-classic", null] },
-        "fetchAllWithoutFilter": { "enum": ["modeled", "sql-error", null] },
         "fetchLinkBudgetError": { "enum": ["documented", "reported-counts", null] },
         "odataPermissionQueryPipeline": { "enum": ["modeled", "native-classic", null] },
         "odataSameTableParentAnchor": { "enum": ["shared-root", null] },
         "odataGlobalGrantParentPaths": { "enum": ["unbound", "nested-lookup-error", null] },
-        "liquidFetchExecution": { "enum": ["eager", "lazy-query-drop", null] },
-        "liquidFetchTop": { "enum": ["drop-valid", null] },
-        "portalFetchXmlAuthoring": { "enum": ["local", "portal-classic", null] },
         "portalFetchIdentityOperators": { "enum": ["application-user", null] },
         "liquidFetchRights": { "enum": ["read-only", "native-classic", null] },
-        "liquidFetchErrorMessage": { "enum": ["diagnostic", "target-invocation", null] },
         "sharePointIntegration": { "enum": ["storage", "off", null] },
-        "redirect301": { "enum": ["configured", "temporary", null] },
-        "webTemplateResponseNewline": { "enum": ["none", "crlf", null] },
         "webFileMimeCharset": { "enum": ["utf8", "source", null] },
-        "siteMarkerRedirect": { "enum": ["resolve", "null-reference", null] },
+        "webFileLastModified": { "enum": ["none", "content", null] },
         "nativeFormTransport": { "enum": ["json", "postback", null] },
         "nativeNumberCultures": { "enum": ["captured", "locale-data", null] },
         "executeWorkflowAccess": { "enum": ["list-action", "any-on-demand", null] },
         "registrationDuplicateMessages": { "enum": ["generic", "named", null] },
         "confirmationLinkReuse": { "enum": ["one-time", "reusable", null] },
         "privateSiteAdmissionLifetime": { "enum": ["application-cookie", "fixed-day", null] },
-        "powerPagesFlowTriggerSchema": { "enum": ["enforced", "not-enforced", null] },
         "listODataFeeds": { "enum": ["removed", "served", null] },
         "modalLoadOrdering": { "enum": ["ready", "immediate", null] },
-        "modalFormShell": { "enum": ["signed-in-zero-website", "signed-in-exported-or-zero-website", null] },
-        "modalFormWebsite": { "enum": ["exported-or-zero", "any-segment", null] },
         "webApiFetchJoinFields": { "enum": ["listed", "structural", null] },
-        "webApiFetchNameAttributes": { "enum": ["checked", "ignored", null] },
         "parentScopeUnboundCreate": { "enum": ["parent-required", "global-chain", null] },
-        "contactScopeUnboundCreate": { "enum": ["contact-required", "admit", null] },
+        "contactScopeUnboundCreate": { "enum": ["admit", null] },
         "webApiManyToManyParentChain": { "enum": ["unexpected-error", null] },
-        "webApiNavigationListing": { "enum": ["local", "by-name", null] },
         "webApiPagingCursor": { "enum": ["keyset", null] },
         "webApiGlobalPaging": { "enum": ["maxpagesize", null] },
-        "webApiApply": { "enum": ["local", "rows-only", null] },
-        "webApiFieldListCase": { "enum": ["local", "exact", null] },
-        "webApiFetchAllAttributes": { "enum": ["refused", null] },
         "richTextEmptyValue": { "enum": ["json-string", "absent", null] },
         "richTextReadyEvent": { "enum": ["absent", "sent", null] },
         "gridDisableSorting": { "enum": ["honoured", "ignored", null] },
+        "pageControlListMobileView": { "enum": ["scroll", "fold", null] },
         "hostDirectories": { "enum": ["portal", "host-answers", null] },
         "legacyJqueryUiScript": { "enum": ["dialog-adapter", "empty", null] },
         "servicesAbout": { "enum": ["not-served", "status-page", null] },
@@ -537,7 +660,6 @@
         "dataverseErrorStacks": { "enum": ["diagnostic", "response-template", null] },
         "dataverseBulkTargetType": { "enum": ["inferred", "required", null] },
         "dataverseChoiceCursor": { "enum": ["value", "label", null] },
-        "dataverseExpandLimit": { "enum": ["root", "joined", null] },
         "bootstrapStylesheet": { "enum": ["platform", "web-file", null] },
         "siteVisibility": { "enum": ["public", "private", null] },
         "contentDeliveryNetwork": { "enum": ["disabled", "enabled", "azure-front-door-static", null] },
@@ -545,28 +667,20 @@
         "scriptNonceScope": { "enum": ["proven", "every-script", null] },
         "webApiWildcard": { "enum": ["enforced", "exempt", null] },
         "webApiLookupFields": { "enum": ["explicit-wire", "logical-aliases", null] },
-        "liquidDecimalStringMultiply": { "enum": ["dotliquid", "convert", null] },
-        "liquidTimesDispatch": { "enum": ["dotliquid", "observed", null] },
-        "liquidFilterErrors": { "enum": ["dotliquid", "observed", null] },
-        "liquidServiceTags": { "enum": ["dotliquid", "observed", null] },
         "powerBiOutput": { "enum": ["empty", "placeholder", null] },
         "siteUserGenerativeAi": { "enum": ["enabled", "disabled", null] },
         "searchUnpublishedPages": { "enum": ["excluded", "listed", null] },
+        "searchPage": { "enum": ["keyword", "summary", null] },
         "knowledgeEntitiesContentAccess": { "enum": ["filtered", "unfiltered", null] },
         "rollupCreateState": { "enum": ["calculated", "not-calculated", null] },
         "liquidObjectCompatibility": { "enum": ["dotliquid", "observed", null] },
-        "liquidHtmlVoidSerialization": { "enum": ["dotliquid", "html", null] },
         "liquidHtmlSafeInput": { "enum": ["excluded", "observed", null] },
-        "liquidPathAndQueryFragment": { "enum": ["uri", "query", null] },
-        "liquidRelativeQueryResolution": { "enum": ["preserve", "root", null] },
         "liquidRuntimeCompatibility": { "enum": ["dotliquid", "observed", null] },
-        "liquidFilterRegistration": { "enum": ["dotliquid", "observed", null] },
         "liquidEscapeOnce": { "enum": ["dotliquid", "passthrough", null] },
         "liquidStripHtmlScriptText": { "enum": ["remove", "preserve", null] },
         "liquidEditableMetadata": { "enum": ["minimal", "observed", null] },
         "liquidMissingData": { "enum": ["diagnostic", "empty", null] },
         "requestValidation": { "enum": ["diagnostic", "aspnet-query", null] },
-        "pageErrorPresentation": { "enum": ["diagnostic", "generic-error", null] },
         "customErrors": { "enum": ["enabled", "disabled", null] },
         "loginPath": { "type": ["string", "null"] },
         "portalApplicationUser": { "type": ["string", "number", "boolean", "null"] },
@@ -934,6 +1048,490 @@
           "type": ["string", "null"],
           "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
         },
+        "profiles": {
+          "description": "Observed settings per deployment profile ID. The values of the active profile lie over those of the site; null removes a value of the site.",
+          "type": ["object", "null"],
+          "additionalProperties": {
+            "type": ["object", "null"],
+            "properties": {
+              "formSubmissionErrorMarkup": { "enum": ["inline", "paragraph", null] },
+              "webApiInnerError": { "enum": ["all-errors", "dataverse-errors", null] },
+              "webApiUpdatePermissionQuery": { "enum": ["native-classic", null] },
+              "webApiCdsErrorMessage": { "enum": ["Common Data Service error occurred.", "CDS error occurred.", null] },
+              "webApiCdsErrorCode": { "enum": ["cdscode", "innererror", null] },
+              "webApiAntiForgery": { "enum": ["cookie-mismatch-403", "decryption-401", null] },
+              "webApiCollectionUnlink": { "enum": ["navigation", "lookup", null] },
+              "webApiEntityDefinitions": { "enum": ["refused", "answered", null] },
+              "webApiWriteResponse": { "enum": ["portal-classic", "portal-empty-204", null] },
+              "webApiMemberReads": { "enum": ["refused", "served", null] },
+              "webApiRequestBody": { "enum": ["strict", "portal-classic", null] },
+              "anonymousDataAccess": { "enum": ["allowed", "blocked", null] },
+              "tablePermissionOrphans": { "enum": ["closed", "unrestricted", null] },
+              "tablePermissionParentWithoutRelationship": { "enum": ["unfiltered-collections", null] },
+              "tablePermissionQueryPipeline": { "enum": ["row-filtered", "native-classic", null] },
+              "portalFetchLookupDisplayProjection": { "enum": ["omit-scalars", null] },
+              "webApiFetchXmlLinkTypes": { "enum": ["dataverse", "portal-classic", null] },
+              "liquidFetchXmlLinkTypes": { "enum": ["dataverse", "portal-classic", null] },
+              "fetchLinkBudgetError": { "enum": ["documented", "reported-counts", null] },
+              "odataPermissionQueryPipeline": { "enum": ["modeled", "native-classic", null] },
+              "odataSameTableParentAnchor": { "enum": ["shared-root", null] },
+              "odataGlobalGrantParentPaths": { "enum": ["unbound", "nested-lookup-error", null] },
+              "portalFetchIdentityOperators": { "enum": ["application-user", null] },
+              "liquidFetchRights": { "enum": ["read-only", "native-classic", null] },
+              "sharePointIntegration": { "enum": ["storage", "off", null] },
+              "webFileMimeCharset": { "enum": ["utf8", "source", null] },
+              "webFileLastModified": { "enum": ["none", "content", null] },
+              "nativeFormTransport": { "enum": ["json", "postback", null] },
+              "nativeNumberCultures": { "enum": ["captured", "locale-data", null] },
+              "executeWorkflowAccess": { "enum": ["list-action", "any-on-demand", null] },
+              "registrationDuplicateMessages": { "enum": ["generic", "named", null] },
+              "confirmationLinkReuse": { "enum": ["one-time", "reusable", null] },
+              "privateSiteAdmissionLifetime": { "enum": ["application-cookie", "fixed-day", null] },
+              "listODataFeeds": { "enum": ["removed", "served", null] },
+              "modalLoadOrdering": { "enum": ["ready", "immediate", null] },
+              "webApiFetchJoinFields": { "enum": ["listed", "structural", null] },
+              "parentScopeUnboundCreate": { "enum": ["parent-required", "global-chain", null] },
+              "contactScopeUnboundCreate": { "enum": ["admit", null] },
+              "webApiManyToManyParentChain": { "enum": ["unexpected-error", null] },
+              "webApiPagingCursor": { "enum": ["keyset", null] },
+              "webApiGlobalPaging": { "enum": ["maxpagesize", null] },
+              "richTextEmptyValue": { "enum": ["json-string", "absent", null] },
+              "richTextReadyEvent": { "enum": ["absent", "sent", null] },
+              "gridDisableSorting": { "enum": ["honoured", "ignored", null] },
+              "pageControlListMobileView": { "enum": ["scroll", "fold", null] },
+              "hostDirectories": { "enum": ["portal", "host-answers", null] },
+              "legacyJqueryUiScript": { "enum": ["dialog-adapter", "empty", null] },
+              "servicesAbout": { "enum": ["not-served", "status-page", null] },
+              "subgridLabelMarkup": { "enum": ["encoded", "sanitized", null] },
+              "webApiErrorStacks": { "enum": ["diagnostic", "response-template", null] },
+              "dataverseErrorStacks": { "enum": ["diagnostic", "response-template", null] },
+              "dataverseBulkTargetType": { "enum": ["inferred", "required", null] },
+              "dataverseChoiceCursor": { "enum": ["value", "label", null] },
+              "bootstrapStylesheet": { "enum": ["platform", "web-file", null] },
+              "siteVisibility": { "enum": ["public", "private", null] },
+              "contentDeliveryNetwork": { "enum": ["disabled", "enabled", "azure-front-door-static", null] },
+              "defaultContentSecurityPolicy": { "enum": ["none", "platform", null] },
+              "scriptNonceScope": { "enum": ["proven", "every-script", null] },
+              "webApiWildcard": { "enum": ["enforced", "exempt", null] },
+              "webApiLookupFields": { "enum": ["explicit-wire", "logical-aliases", null] },
+              "powerBiOutput": { "enum": ["empty", "placeholder", null] },
+              "siteUserGenerativeAi": { "enum": ["enabled", "disabled", null] },
+              "searchUnpublishedPages": { "enum": ["excluded", "listed", null] },
+              "searchPage": { "enum": ["keyword", "summary", null] },
+              "knowledgeEntitiesContentAccess": { "enum": ["filtered", "unfiltered", null] },
+              "rollupCreateState": { "enum": ["calculated", "not-calculated", null] },
+              "liquidObjectCompatibility": { "enum": ["dotliquid", "observed", null] },
+              "liquidHtmlSafeInput": { "enum": ["excluded", "observed", null] },
+              "liquidRuntimeCompatibility": { "enum": ["dotliquid", "observed", null] },
+              "liquidEscapeOnce": { "enum": ["dotliquid", "passthrough", null] },
+              "liquidStripHtmlScriptText": { "enum": ["remove", "preserve", null] },
+              "liquidEditableMetadata": { "enum": ["minimal", "observed", null] },
+              "liquidMissingData": { "enum": ["diagnostic", "empty", null] },
+              "requestValidation": { "enum": ["diagnostic", "aspnet-query", null] },
+              "customErrors": { "enum": ["enabled", "disabled", null] },
+              "loginPath": { "type": ["string", "null"] },
+              "portalApplicationUser": { "type": ["string", "number", "boolean", "null"] },
+              "portalApplicationUserId": {
+                "type": ["string", "null"],
+                "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+              },
+              "headers": {
+                "type": ["object", "null"],
+                "properties": {
+                  "page": {
+                    "type": ["object", "null"],
+                    "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+                  },
+                  "webFile": {
+                    "type": ["object", "null"],
+                    "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+                  },
+                  "webApi": {
+                    "type": ["object", "null"],
+                    "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+                  },
+                  "webApiValue": {
+                    "type": ["object", "null"],
+                    "additionalProperties": { "type": ["string", "number", "boolean", "null"] }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "azureAdAuthority": { "type": ["string", "null"] },
+              "codeComponents": { "type": ["object", "null"], "additionalProperties": { "type": ["string", "null"] } },
+              "canvasDisplay": {
+                "type": ["object", "null"],
+                "additionalProperties": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "designWidth": { "type": ["integer", "null"], "minimum": 1, "maximum": 8192 },
+                    "designHeight": { "type": ["integer", "null"], "minimum": 1, "maximum": 8192 },
+                    "scaleToFit": { "type": ["boolean", "null"] },
+                    "lockAspectRatio": { "type": ["boolean", "null"] },
+                    "lockOrientation": { "type": ["boolean", "null"] },
+                    "orientation": { "enum": ["Portrait", "Landscape", null] }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "sdkMessages": {
+                "type": ["object", "null"],
+                "additionalProperties": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "name": { "type": ["string", "null"] },
+                    "evidence": {
+                      "description": "No effect. Delete it, or keep it as a YAML comment.",
+                      "deprecated": true
+                    },
+                    "availability": { "enum": [0, 1, 2, null] },
+                    "filterAvailability": {
+                      "type": ["object", "null"],
+                      "additionalProperties": { "enum": [0, 1, 2, null] }
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "businessLogicOwnership": {
+                "type": ["object", "null"],
+                "additionalProperties": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "kind": { "enum": ["system", "microsoft", "custom", "unknown", null] },
+                    "evidence": {
+                      "description": "No effect. Delete it, or keep it as a YAML comment.",
+                      "deprecated": true
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "pluginSources": {
+                "type": ["object", "null"],
+                "additionalProperties": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "path": { "type": ["string", "null"] },
+                    "evidence": {
+                      "description": "No effect. Delete it, or keep it as a YAML comment.",
+                      "deprecated": true
+                    },
+                    "root": { "type": ["string", "null"] }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "formSubmissionErrorMessage": { "type": ["string", "null"] },
+              "fetchPreOperationSerialization": {
+                "type": ["object", "null"],
+                "additionalProperties": { "enum": ["compact", null] }
+              },
+              "webApiGlobalMetadataVersion": { "type": ["string", "null"], "pattern": "^\\d{1,20}$" },
+              "webApiWildcardExpiresAt": { "type": ["string", "null"] },
+              "tablePermissionGrantOrder": {
+                "type": ["object", "null"],
+                "properties": {
+                  "normalizedGraphHash": { "type": ["string", "null"] },
+                  "tables": {
+                    "type": ["object", "null"],
+                    "additionalProperties": {
+                      "type": ["array", "null"],
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+                        }
+                      }
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "odataPermissionGrantOrder": {
+                "type": ["object", "null"],
+                "properties": {
+                  "normalizedGraphHash": { "type": ["string", "null"] },
+                  "tables": {
+                    "type": ["object", "null"],
+                    "additionalProperties": {
+                      "type": ["array", "null"],
+                      "items": {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+                        }
+                      }
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "webApiTwoDigitYearMax": { "type": ["integer", "null"], "minimum": 99, "maximum": 9999 },
+              "recordFilterDelaySeconds": { "type": ["integer", "null"], "minimum": 0, "maximum": 86400 },
+              "enhancedReadGrants": {
+                "type": ["array", "null"],
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "webRoleId": {
+                      "type": "string",
+                      "pattern": "^[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}$"
+                    },
+                    "privilege": {
+                      "type": "string",
+                      "pattern": "^[Pp][Rr][Vv][Rr][Ee][Aa][Dd][A-Za-z_][A-Za-z0-9_]{0,127}$"
+                    },
+                    "state": { "enum": ["granted", "missing", "invalid-filter"] }
+                  },
+                  "required": ["webRoleId", "privilege", "state"],
+                  "additionalProperties": false
+                },
+                "maxItems": 5000
+              },
+              "webApiFetchXmlTransport": {
+                "type": ["object", "null"],
+                "properties": {
+                  "encoding": { "enum": ["double-rfc3986", null] },
+                  "maxHeaderXmlBytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 4000000 },
+                  "maxUrlXmlBytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 4000000 },
+                  "maxConstructedXmlBytes": { "type": ["integer", "null"], "minimum": 1, "maximum": 4000000 }
+                },
+                "additionalProperties": false
+              },
+              "webApiReadCache": {
+                "type": ["object", "null"],
+                "properties": {
+                  "seconds": { "type": ["integer", "null"], "minimum": 195, "maximum": 414 },
+                  "externalUpdates": { "enum": ["stale", null] }
+                },
+                "additionalProperties": false
+              },
+              "webApiSelfNnPermissionErrors": {
+                "type": ["object", "null"],
+                "additionalProperties": { "enum": ["native-classic", null] }
+              },
+              "serverLogicTimeout": {
+                "type": ["object", "null"],
+                "properties": {
+                  "seconds": { "type": ["integer", "null"], "minimum": 1, "maximum": 240 },
+                  "flowPayloadBytes": { "type": ["integer", "null"], "minimum": 1 }
+                },
+                "additionalProperties": false
+              },
+              "serverLogicParentODataError": { "type": ["array", "null"], "items": { "type": "string" } },
+              "serverLogicCollectionActionErrors": { "type": ["array", "null"], "items": { "type": "string" } },
+              "dataverseAttributeErrorContexts": {
+                "type": ["object", "null"],
+                "additionalProperties": {
+                  "type": ["object", "null"],
+                  "properties": {
+                    "organizationIndex": { "type": ["integer", "null"], "minimum": 0, "maximum": 2147483647 },
+                    "metadataId": {
+                      "type": ["string", "null"],
+                      "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+                    }
+                  },
+                  "additionalProperties": false
+                }
+              },
+              "strictTransportSecurity": { "type": ["string", "null"] },
+              "ipRestrictions": {
+                "anyOf": [
+                  {
+                    "type": ["array", "null"],
+                    "items": {
+                      "anyOf": [
+                        { "type": "string" },
+                        {
+                          "type": "object",
+                          "properties": { "ipAddress": { "type": "string" }, "IpAddress": { "type": "string" } }
+                        }
+                      ]
+                    }
+                  },
+                  {
+                    "type": ["object", "null"],
+                    "properties": {
+                      "allowed": {
+                        "type": ["array", "null"],
+                        "items": {
+                          "anyOf": [
+                            { "type": "string" },
+                            {
+                              "type": "object",
+                              "properties": { "ipAddress": { "type": "string" }, "IpAddress": { "type": "string" } }
+                            }
+                          ]
+                        }
+                      },
+                      "withheld": { "type": ["integer", "null"], "minimum": 0, "maximum": 1000 }
+                    },
+                    "additionalProperties": false
+                  },
+                  { "type": ["null"] },
+                  { "type": "null" }
+                ]
+              },
+              "firewall": {
+                "type": ["object", "null"],
+                "properties": {
+                  "mode": {
+                    "anyOf": [
+                      { "enum": ["Prevention", "Detection", null] },
+                      {
+                        "type": ["string", "null"],
+                        "pattern": "^(?:[Pp][Rr][Ee][Vv][Ee][Nn][Tt][Ii][Oo][Nn]|[Dd][Ee][Tt][Ee][Cc][Tt][Ii][Oo][Nn])$"
+                      },
+                      { "type": ["null"] },
+                      { "type": "null" }
+                    ]
+                  },
+                  "customRules": {
+                    "type": ["array", "null"],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "name": { "type": ["string", "null"] },
+                        "priority": { "type": ["integer", "null"], "minimum": 0 },
+                        "enabledState": {
+                          "anyOf": [
+                            { "enum": ["Enabled", "Disabled"] },
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[Ee][Nn][Aa][Bb][Ll][Ee][Dd]|[Dd][Ii][Ss][Aa][Bb][Ll][Ee][Dd])$"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "action": {
+                          "anyOf": [
+                            { "enum": ["Allow", "Block", "Log"] },
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[Aa][Ll][Ll][Oo][Ww]|[Bb][Ll][Oo][Cc][Kk]|[Ll][Oo][Gg])$"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "ruleType": {
+                          "anyOf": [
+                            { "enum": ["MatchRule", "RateLimitRule"] },
+                            {
+                              "type": "string",
+                              "pattern": "^(?:[Mm][Aa][Tt][Cc][Hh][Rr][Uu][Ll][Ee]|[Rr][Aa][Tt][Ee][Ll][Ii][Mm][Ii][Tt][Rr][Uu][Ll][Ee])$"
+                            },
+                            { "type": "null" }
+                          ]
+                        },
+                        "rateLimitThreshold": { "type": ["integer", "null"], "minimum": 1 },
+                        "rateLimitDurationInMinutes": { "type": ["integer", "null"], "minimum": 1, "maximum": 5 },
+                        "matchConditions": {
+                          "type": ["array", "null"],
+                          "items": {
+                            "type": "object",
+                            "properties": {
+                              "matchVariable": {
+                                "anyOf": [
+                                  {
+                                    "enum": [
+                                      "RemoteAddr",
+                                      "SocketAddr",
+                                      "RequestMethod",
+                                      "RequestUri",
+                                      "QueryString",
+                                      "RequestHeader",
+                                      "Cookies",
+                                      "PostArgs",
+                                      "RequestBody"
+                                    ]
+                                  },
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[Rr][Ee][Mm][Oo][Tt][Ee][Aa][Dd][Dd][Rr]|[Ss][Oo][Cc][Kk][Ee][Tt][Aa][Dd][Dd][Rr]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Mm][Ee][Tt][Hh][Oo][Dd]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Uu][Rr][Ii]|[Qq][Uu][Ee][Rr][Yy][Ss][Tt][Rr][Ii][Nn][Gg]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Hh][Ee][Aa][Dd][Ee][Rr]|[Cc][Oo][Oo][Kk][Ii][Ee][Ss]|[Pp][Oo][Ss][Tt][Aa][Rr][Gg][Ss]|[Rr][Ee][Qq][Uu][Ee][Ss][Tt][Bb][Oo][Dd][Yy])$"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "operator": {
+                                "anyOf": [
+                                  { "enum": ["Contains", "EndsWith", "Equals", "GeoMatch", "StartsWith"] },
+                                  {
+                                    "type": "string",
+                                    "pattern": "^(?:[Cc][Oo][Nn][Tt][Aa][Ii][Nn][Ss]|[Ee][Nn][Dd][Ss][Ww][Ii][Tt][Hh]|[Ee][Qq][Uu][Aa][Ll][Ss]|[Gg][Ee][Oo][Mm][Aa][Tt][Cc][Hh]|[Ss][Tt][Aa][Rr][Tt][Ss][Ww][Ii][Tt][Hh])$"
+                                  },
+                                  { "type": "null" }
+                                ]
+                              },
+                              "negateCondition": { "type": ["boolean", "null"] },
+                              "selector": { "type": ["string", "null"] },
+                              "transforms": {
+                                "type": ["array", "null"],
+                                "items": {
+                                  "anyOf": [
+                                    {
+                                      "enum": [
+                                        "Lowercase",
+                                        "Uppercase",
+                                        "Trim",
+                                        "UrlDecode",
+                                        "UrlEncode",
+                                        "RemoveNulls"
+                                      ]
+                                    },
+                                    {
+                                      "type": "string",
+                                      "pattern": "^(?:[Ll][Oo][Ww][Ee][Rr][Cc][Aa][Ss][Ee]|[Uu][Pp][Pp][Ee][Rr][Cc][Aa][Ss][Ee]|[Tt][Rr][Ii][Mm]|[Uu][Rr][Ll][Dd][Ee][Cc][Oo][Dd][Ee]|[Uu][Rr][Ll][Ee][Nn][Cc][Oo][Dd][Ee]|[Rr][Ee][Mm][Oo][Vv][Ee][Nn][Uu][Ll][Ll][Ss])$"
+                                    }
+                                  ]
+                                }
+                              },
+                              "values": { "type": ["array", "null"], "items": { "type": "string" } },
+                              "matchValue": { "type": ["array", "null"], "items": { "type": "string" } },
+                              "valueCount": {}
+                            },
+                            "additionalProperties": false,
+                            "required": ["matchVariable", "operator"]
+                          },
+                          "minItems": 1,
+                          "maxItems": 10
+                        }
+                      },
+                      "additionalProperties": false,
+                      "required": ["name", "priority", "action", "matchConditions"]
+                    },
+                    "maxItems": 100
+                  },
+                  "addressFacts": {
+                    "type": ["array", "null"],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "socketAddr": { "type": ["string", "null"] },
+                        "remoteAddr": { "type": ["string", "null"] },
+                        "socketCountry": { "type": ["string", "null"] },
+                        "remoteCountry": { "type": ["string", "null"] }
+                      },
+                      "additionalProperties": false,
+                      "required": ["socketAddr"]
+                    }
+                  }
+                },
+                "additionalProperties": false
+              },
+              "corsPages": { "type": ["array", "null"], "items": { "type": "string" }, "minItems": 1, "maxItems": 50 },
+              "portalQueryTimeZone": { "type": ["string", "null"] },
+              "portalId": {
+                "type": ["string", "null"],
+                "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
+              },
+              "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true }
+            },
+            "additionalProperties": false
+          }
+        },
         "evidence": { "description": "No effect. Delete it, or keep it as a YAML comment.", "deprecated": true }
       },
       "additionalProperties": false
@@ -941,6 +1539,14 @@
     "dataModel": {
       "description": "The Power Pages data model of the website export (standard or enhanced), only when the export does not record it. Unrelated to deployment profiles that share these names.",
       "enum": ["standard", "enhanced", null]
+    },
+    "authorizationModel": {
+      "description": "How the site checks table permissions (standard, or enhanced for enhanced authorization), only when the export does not record it.",
+      "enum": ["standard", "enhanced", null]
+    },
+    "bootstrapVersion": {
+      "description": "The Bootstrap version of the site (3 or 5), only when the export has no site setting Site/BootstrapV5Enabled.",
+      "enum": [3, 5, null]
     },
     "trace": {
       "description": "Local request tracing: level (off, summary or full), retained traces, spans per trace, payload bytes, persist.",
@@ -1118,11 +1724,66 @@
           },
           "additionalProperties": false
         },
+        "differs": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  { "type": "string" },
+                  {
+                    "type": "object",
+                    "properties": { "key": { "type": "string" }, "orMissing": { "type": ["boolean", "null"] } },
+                    "additionalProperties": false,
+                    "required": ["key"]
+                  }
+                ]
+              }
+            },
+            {
+              "type": "object",
+              "properties": {
+                "replace": {
+                  "type": ["array", "null"],
+                  "items": {
+                    "anyOf": [
+                      { "type": "string" },
+                      {
+                        "type": "object",
+                        "properties": { "key": { "type": "string" }, "orMissing": { "type": ["boolean", "null"] } },
+                        "additionalProperties": false,
+                        "required": ["key"]
+                      }
+                    ]
+                  }
+                }
+              },
+              "additionalProperties": false
+            },
+            { "type": "null" }
+          ]
+        },
         "profiles": {
           "type": ["object", "null"],
           "additionalProperties": {
             "type": "object",
             "properties": {
+              "extends": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$" },
+              "expectedBranch": {
+                "description": "Branch that the source checkouts should be on, by checkout folder name or for all of them.",
+                "anyOf": [
+                  {
+                    "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }]
+                  },
+                  {
+                    "type": "object",
+                    "additionalProperties": {
+                      "anyOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" }, "minItems": 1 }]
+                    }
+                  },
+                  { "type": "null" }
+                ]
+              },
               "pages": {
                 "anyOf": [
                   {
@@ -1258,6 +1919,57 @@
         }
       },
       "additionalProperties": false
+    },
+    "corrections": {
+      "description": "Files with local corrections of the exported portal, applied in memory after the deployment profile.",
+      "anyOf": [
+        {
+          "anyOf": [
+            { "type": "string", "pattern": "[^/\\\\]\\.([yY][aA]?[mM][lL]|[jJ][sS][oO][nN])$" },
+            {
+              "type": "array",
+              "items": { "type": "string", "pattern": "[^/\\\\]\\.([yY][aA]?[mM][lL]|[jJ][sS][oO][nN])$" },
+              "minItems": 1
+            }
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "replace": {
+              "description": "Only these files: those of the levels above are left out.",
+              "anyOf": [
+                { "type": "string", "pattern": "[^/\\\\]\\.([yY][aA]?[mM][lL]|[jJ][sS][oO][nN])$" },
+                {
+                  "type": "array",
+                  "items": { "type": "string", "pattern": "[^/\\\\]\\.([yY][aA]?[mM][lL]|[jJ][sS][oO][nN])$" },
+                  "minItems": 1
+                }
+              ]
+            }
+          },
+          "additionalProperties": false,
+          "required": ["replace"]
+        },
+        { "type": "null" }
+      ]
+    },
+    "acceptedFindings": {
+      "description": "Files that list known findings of the checks, each with a reason. A listed finding does not fail a check.",
+      "anyOf": [
+        { "type": "string", "pattern": "[^/\\\\]\\.([yY][aA]?[mM][lL]|[jJ][sS][oO][nN])$" },
+        {
+          "type": "array",
+          "items": { "type": "string", "pattern": "[^/\\\\]\\.([yY][aA]?[mM][lL]|[jJ][sS][oO][nN])$" },
+          "minItems": 1
+        },
+        { "type": "null" }
+      ]
+    },
+    "plainValues": {
+      "description": "Names of environment variables and site settings that a person reviewed: their values are no secrets, so a capture of the hosted site may keep them as text.",
+      "type": ["array", "null"],
+      "items": { "type": "string", "pattern": "^[^*\\s](?:[^*]*[^*\\s])?$" }
     },
     "platform": {
       "description": "Platform settings of the organization.",
@@ -1849,6 +2561,7 @@
             "asyncStartDelayMs": { "type": ["integer", "null"], "minimum": 0, "maximum": 600000 },
             "readCache": { "type": ["boolean", "null"] },
             "readWorkers": { "type": ["integer", "null"], "minimum": 0, "maximum": 8 },
+            "requestLogSize": { "type": ["integer", "null"], "minimum": 100, "maximum": 50000 },
             "currencyCode": { "type": ["string", "null"], "pattern": "^[A-Z]{3}$" },
             "currencySymbol": { "type": ["string", "null"] },
             "localeId": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535 },
@@ -1879,10 +2592,7 @@
       "type": ["object", "null"],
       "properties": {
         "kind": { "enum": ["power-pages", "model-driven", "dataverse-api", null] },
-        "defaultApp": {
-          "type": ["string", "null"],
-          "pattern": "^\\{?[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}\\}?$"
-        }
+        "defaultApp": { "type": ["string", "null"], "pattern": "^[^\\s\\u0000-\\u001f\\u007f-\\u009f]+$" }
       },
       "additionalProperties": false
     },
@@ -1919,7 +2629,7 @@
       "additionalProperties": false
     },
     "environmentVariables": {
-      "description": "Local environment-variable values by schema name.",
+      "description": "Local environment-variable values by schema name, over every value of a Solution, a deployment profile and a correction.",
       "type": ["object", "null"],
       "additionalProperties": { "type": ["string", "number", "boolean"] },
       "propertyNames": { "pattern": "^[A-Za-z][\\w.]*$" }

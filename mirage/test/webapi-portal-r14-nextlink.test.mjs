@@ -13,7 +13,6 @@ const VISITOR = R(9);
 const SIZE = (n) => ({ Prefer: `odata.maxpagesize=${n}` });
 const FORMATTED = { Prefer: 'odata.include-annotations="OData.Community.Display.V1.FormattedValue"' };
 const OBSERVED = {
-  webApiReadResponse: 'jsonnet-indented',
   webApiPagingCursor: 'keyset',
   evidence: 'Invented loopback fixture for the dec17-portal round 14 recordings.',
 };

@@ -21,3 +21,30 @@ export function createRevisionMemo(revision, settled = () => true) {
     return value;
   };
 }
+
+/**
+ * One value read of the definitions of `store` (DataStore#definitionsRevision: tables, forms, views, flows, steps, rules),
+ * built again when they change or when one of `parts()` is another value than before. Inside a transaction the build may
+ * read changes that are taken back, so that value serves transactions only, and only until the next commit or rollback. It
+ * is built once more on the committed definitions before the next transaction begins (DataStore#whenSettled). A value that was
+ * built on the committed definitions also answers inside a transaction that changes one: that change counts from the commit
+ * on. The value is shared, so callers read it and never change it.
+ */
+export function createDefinitionsMemo(store, build, parts = () => []) {
+  let key = null,
+    provisional = null,
+    value;
+  const read = () => {
+    const next = [store.definitionsRevision(), ...parts()];
+    // The commits and rollbacks so far, inside a transaction that may have changed the definitions.
+    const pending = store.definitionsKey() === null ? `${store.revision}|${store.rollbacks}` : null;
+    const kept = key?.length === next.length && next.every((part, index) => part === key[index]);
+    if (kept && (provisional === null || provisional === pending)) return value;
+    value = build();
+    key = next;
+    provisional = pending;
+    if (pending !== null) store.whenSettled(read);
+    return value;
+  };
+  return read;
+}

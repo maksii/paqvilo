@@ -1,41 +1,44 @@
-/* Toolkit-authored fallback for the private-site notice. Captured platform CSS
-   replaces this bundle; site-authored styles keep their normal cascade order. */
-.private-mode-banner {
-  box-sizing: border-box;
-  min-height: 30px;
-  padding: 4px 12px;
-  background: #252345;
-  color: #fff;
-  text-align: center;
-  font:
-    13px/22px Arial,
-    sans-serif;
-}
-.private-mode-banner .private-mode-text {
+/* Toolkit-authored rules for the private-site notice, with the layout and colours recorded 2027-01-02 on a hosted site.
+   Captured platform CSS replaces this bundle; site-authored styles keep their normal cascade order. */
+.private-mode-banner,
+.private-mode-text {
   display: flex;
+  flex-flow: row wrap;
   align-items: center;
   justify-content: center;
-  gap: 3px;
+}
+.private-mode-banner {
+  position: relative;
+  z-index: 2000;
+  min-height: 30px;
+  margin: 0;
+  background: #222043;
+}
+.private-mode-text,
+.private-mode-signin-text {
   flex-wrap: wrap;
-  min-height: 22px;
+  color: #fff;
+  font-size: small;
 }
-.private-mode-banner .private-mode-text img {
-  flex: 0 0 auto;
-  width: 18px;
-  height: 18px;
-  object-fit: contain;
+.private-mode-text {
+  flex-grow: 1;
+  order: 1;
+  align-content: center;
 }
-.private-mode-banner .private-mode-text a {
-  color: inherit;
+.private-mode-signin-text {
+  flex-grow: 0;
+  order: 2;
+  padding-right: 5px;
 }
-.private-mode-banner .private-mode-text b,
-.private-mode-banner .private-mode-text span {
-  width: auto;
+.private-mode-text > :is(img, b, span, u) {
+  padding: 1px;
+  align-content: center;
+}
+.private-mode-text > img {
+  width: 20px;
   max-width: 100%;
+  min-height: 20px;
 }
-@media (max-width: 480px) {
-  .private-mode-banner {
-    font-size: 12px;
-    padding: 4px 8px;
-  }
+:is(.private-mode-text, .private-mode-signin-text > b) > u > a {
+  color: #fff;
 }

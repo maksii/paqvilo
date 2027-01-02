@@ -6,6 +6,7 @@ import { DataError } from './data-error.mjs';
 import { componentsOf } from './dataverse-solution-messages.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { contextUrl } from './dataverse-odata.mjs';
+import { writableOverlays } from './state-clone.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const sameId = (a, b) => key(a) === key(b);
@@ -148,7 +149,7 @@ function operations(api) {
             existing.push(row);
             const source = store.state.dataverse?.sourceSolutionComponents;
             const sourceKey = `appmodulecomponent/${key(row.appmodulecomponentid)}`;
-            if (source?.baseline[sourceKey]) source.overlays[sourceKey] = { values: {}, unset: [] };
+            if (source?.baseline[sourceKey]) writableOverlays(source)[sourceKey] = { values: {}, unset: [] };
           }
         });
         return { status: 204 };
@@ -220,7 +221,7 @@ function operations(api) {
             if (selectors.some((selects) => selects(rows[i]))) {
               const source = store.state.dataverse?.sourceSolutionComponents;
               const sourceKey = `appmodulecomponent/${key(rows[i].appmodulecomponentid)}`;
-              if (source?.baseline[sourceKey]) source.overlays[sourceKey] = null;
+              if (source?.baseline[sourceKey]) writableOverlays(source)[sourceKey] = null;
               rows.splice(i, 1);
             }
           }

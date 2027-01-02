@@ -108,7 +108,8 @@ export async function editRichText(
   await body.click();
   // Select the existing text to replace it: Command+A on macOS, where Control+A only moves to the line start.
   await body.press('ControlOrMeta+A');
-  await body.pressSequentially(text);
+  if (text === '') await body.press('Delete');
+  else await body.pressSequentially(text);
   // Native PCF batches editor changes. Blur commits its model before authored
   // Save handlers read the hidden JSON-valued control.
   await body.press('Tab');
@@ -118,9 +119,11 @@ export async function editRichText(
         const input = document.getElementById(field);
         if (!input) return false;
         try {
-          const html = JSON.parse(input.value);
+          // An untouched empty editor may have no encoded value. A cleared one commits empty HTML.
+          const html = input.value === '' ? '' : JSON.parse(input.value);
           if (typeof html !== 'string') return false;
-          return new DOMParser().parseFromString(html, 'text/html').body.textContent.includes(text);
+          const committed = new DOMParser().parseFromString(html, 'text/html').body.textContent;
+          return text === '' ? committed === '' : committed.includes(text);
         } catch {
           return false;
         }
@@ -165,5 +168,8 @@ export async function assertRichText(
   const mode = await actionMode(page, field, options?.mode);
   const body = richTextBody(page, field, { mode });
   await body.waitFor({ state: 'visible' });
-  if (!(await body.innerText()).includes(text)) throw new Error(`Visible rich text value did not match ${field}.`);
+  const visible = await body.innerText();
+  // An empty editable can retain a single caret placeholder (<br>).
+  const matched = text === '' ? visible === '' || visible === '\n' : visible.includes(text);
+  if (!matched) throw new Error(`Visible rich text value did not match ${field}.`);
 }

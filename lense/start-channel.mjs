@@ -15,6 +15,8 @@ import { unixSocketFolder } from '../mirage/lib/socket-path.mjs';
 
 /** The environment variable that names the command's endpoint to the runtime it starts. */
 export const START_CHANNEL_ENV = 'MIRAGE_START_CHANNEL';
+/** The one that names the folder where the command was given; the runtime itself runs in the folder of its catalogue. */
+export const START_FOLDER_ENV = 'MIRAGE_START_FOLDER';
 
 /**
  * Opens the command's endpoint. `next()` resolves with the next announcement ({ phase, elapsedMs }); repeated calls

@@ -12,6 +12,7 @@ import {
   COMPONENT_TYPE_OF_KIND as TYPE_OF_KIND,
 } from './lib/portal-component-types.mjs';
 import { decodeXml } from './lib/xml-text.mjs';
+import { declaredFacts } from './lib/platform-facts.mjs';
 import { isLookupProperty } from './lib/dataverse-values.mjs';
 /**
  * Portal matrix: one offline validation report across every portal of a Mirage project
@@ -63,6 +64,8 @@ import { isLookupProperty } from './lib/dataverse-values.mjs';
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
+import { assertKeepsInputs, assertKeepsSources } from './lib/report-output.mjs';
+import { siteInputFiles } from './lib/site-input-files.mjs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -865,6 +868,7 @@ async function resolveProjectTargets(options) {
         reference: portal.reference ?? project.defaultReference?.id ?? null,
         deploymentProfile: portal.deploymentProfile ?? undefined,
         deploymentProfiles: portal.deploymentProfiles,
+        corrections: portal.corrections,
         environmentVariables: project.environmentVariables ?? {},
         lcid: project.lcid ?? 1033,
         simulatorOptions: {
@@ -875,9 +879,10 @@ async function resolveProjectTargets(options) {
           simulation: project.simulation,
           platform: portal.platform,
           observed: portal.observed,
-          dataModel: portal.dataModel,
+          ...declaredFacts(portal),
           contentPolicyDefaults: portal,
           deploymentProfiles: portal.deploymentProfiles,
+          corrections: portal.corrections,
           solutionOrder: project.solutionOrder,
           environmentVariables: project.environmentVariables,
         },
@@ -922,6 +927,8 @@ async function resolveProjectTargets(options) {
     targets.push({
       id: cfg.siteName,
       label: `${cfg.siteName}/${cfg.envName}`,
+      // What names the files that a report must not replace.
+      settings: [{ configFile: cfg.configFile }, cfg.mirageConfig],
       sourceDir: cfg.sourceDir,
       solutionRoots: catalogued.length ? catalogued : await discoverSolutionRoots(cfg.sourceDir),
       solutionRootsSource: catalogued.length ? 'catalogue' : 'discovery',
@@ -931,11 +938,14 @@ async function resolveProjectTargets(options) {
       reference: cfg.envName,
       deploymentProfile: undefined,
       deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
-      environmentVariables: {},
+      corrections: cfg.mirageConfig?.corrections,
+      environmentVariables: cfg.mirageConfig?.environmentVariables ?? {},
       lcid: 1033,
       simulatorOptions: {
         platform: cfg.mirageConfig?.platform,
         deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
+        corrections: cfg.mirageConfig?.corrections,
+        environmentVariables: cfg.mirageConfig?.environmentVariables,
       },
       createRuntime,
       sweepOptions: {
@@ -977,19 +987,24 @@ export async function resolveTargets(options) {
 }
 
 // ---- stages
+/** The portal of a target with its deployment profile and corrections, as its runtime reads it. */
+async function targetPortal(target) {
+  const { resolveDeploymentProfiles, loadPortalProfile } = await import('./lib/deployment-profiles.mjs');
+  const { importProfiledPortal } = await import('./lib/profiled-portal.mjs');
+  const active = await loadPortalProfile({
+    ...target,
+    deploymentProfiles: resolveDeploymentProfiles(target.deploymentProfiles),
+  });
+  return importProfiledPortal(target.sourceDir, active, { lcid: target.lcid, profileName: target.deploymentProfile });
+}
+
 async function importStage(target, context) {
-  const { importPortal, normalizePortalPath } = await import('./lib/importer.mjs');
+  const { normalizePortalPath } = await import('./lib/importer.mjs');
   let started = performance.now();
   const census = await exportCensus(target.sourceDir);
   const censusMs = elapsed(started);
   started = performance.now();
-  const { resolveDeploymentProfiles, loadDeploymentProfiles } = await import('./lib/deployment-profiles.mjs');
-  const activeProfiles = await loadDeploymentProfiles(resolveDeploymentProfiles(target.deploymentProfiles));
-  const portal = await importPortal(target.sourceDir, {
-    lcid: target.lcid,
-    deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : target.deploymentProfile,
-    deploymentProfileFile: activeProfiles.pagesFile,
-  });
+  const portal = await targetPortal(target);
   const importMs = elapsed(started);
   context.census = census;
   context.portal = portal;
@@ -1049,6 +1064,7 @@ async function bootstrapStage(target, context) {
     order: target.solutionOrder,
     deploymentProfile: target.deploymentProfile,
     deploymentProfiles: target.deploymentProfiles,
+    corrections: target.corrections,
     origin: target.origin,
     environmentVariables: target.environmentVariables,
     lcid: target.lcid,
@@ -1167,10 +1183,7 @@ async function bootstrapStage(target, context) {
 
 async function liquidStage(target, context) {
   const { inventoryPortal } = await import('./liquid-inventory.mjs');
-  if (!context.portal) {
-    const { importPortal } = await import('./lib/importer.mjs');
-    context.portal = await importPortal(target.sourceDir, { lcid: target.lcid });
-  }
+  context.portal ??= await targetPortal(target);
   context.census ??= await exportCensus(target.sourceDir);
   const inventory = await inventoryPortal(context.portal);
   const count = (list, status) => list.filter((entry) => entry.status === status).length;
@@ -1220,7 +1233,12 @@ async function liquidStage(target, context) {
 
 async function webapiStage(target, context) {
   const { inventoryWebApi } = await import('./webapi-inventory.mjs');
+  const { resolveDeploymentProfiles } = await import('./lib/deployment-profiles.mjs');
+  // The state that the other stages read.
   const report = await inventoryWebApi(target.sourceDir, {
+    profiles: resolveDeploymentProfiles(target.deploymentProfiles),
+    corrections: target.corrections,
+    requested: target.deploymentProfile,
     solutionRoots: target.solutionRoots,
     platform: target.simulatorOptions?.platform,
   });
@@ -1631,10 +1649,7 @@ async function scaffoldStage(target, context) {
   const { scaffoldDataCommand } = await import('./lib/data-generation.mjs');
   const { createSimulator } = await import('./server.mjs');
   const { renderSweep } = await import('./render-sweep.mjs');
-  if (!context.portal) {
-    const { importPortal } = await import('./lib/importer.mjs');
-    context.portal = await importPortal(target.sourceDir, { lcid: target.lcid });
-  }
+  context.portal ??= await targetPortal(target);
   const directory = path.join(context.tmp, 'scaffold', target.id);
   await fs.mkdir(directory, { recursive: true });
   const stateFile = path.join(directory, 'state.json');
@@ -1651,6 +1666,7 @@ async function scaffoldStage(target, context) {
     scaffoldMs: generated.elapsedMs ?? elapsed(started),
     referencedTables: report.referencedTables ?? null,
     referencedWithoutMetadata: report.referencedWithoutMetadata ?? [],
+    linkTablesWithoutKey: report.linkTablesWithoutKey ?? [],
     generatedTables: report.generatedTables ?? null,
     rows: report.rows ?? null,
     personas: report.personas ?? null,
@@ -1782,6 +1798,7 @@ async function /* NOSONAR */ serveStage(resolved, context) {
   const project = resolved.project;
   const directory = await fs.mkdtemp(path.join(context.tmp, 'serve-'));
   const stateDirectory = path.join(directory, 'state');
+  // Without the corrections: their files must be in the folder of the project file, and this copy is elsewhere.
   const copy = {
     version: 2,
     defaultPortal: project.defaultPortal,
@@ -1989,6 +2006,23 @@ function matrixInput(resolved, options) {
   return { sites: resolved.targets.map((target) => target.label) };
 }
 
+/** Refuses an --out where a report would replace a file that the run reads. */
+async function assertMatrixOutputs(out, { project, targets }, { project: projectFile, config }) {
+  const settings = targets.flatMap((target) => [target, ...(target.settings ?? [])]);
+  const inputs = [projectFile, config, ...(await siteInputFiles(project, ...settings))];
+  const stages = STAGES.filter((stage) => stage !== 'serve');
+  const outputs = [
+    'matrix.json',
+    'matrix.md',
+    ...targets.flatMap(({ id }) => stages.map((stage) => `${id}/${stage}.json`)),
+  ].map((name) => path.join(out, name));
+  await assertKeepsInputs(outputs, inputs);
+  await assertKeepsSources(
+    outputs,
+    targets.flatMap(({ sourceDir, solutionRoots }) => [sourceDir, ...solutionRoots]),
+  );
+}
+
 /** Run the selected stages for every portal and return the matrix object. */
 /* NOSONAR */ export async function portalMatrix(options = {}) {
   const started = performance.now();
@@ -1996,6 +2030,7 @@ function matrixInput(resolved, options) {
   const resolved = await resolveTargets(options);
   assertAssignedPortals(options, resolved);
   const out = options.out ? path.resolve(options.out) : null;
+  if (out) await assertMatrixOutputs(out, resolved, options);
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(), 'pp-portal-matrix-'));
   const log = options.log ?? ((line) => process.stderr.write(`[portal-matrix] ${line}\n`));
   const cacheDir = out ? path.join(out, 'cache') : path.join(tmp, 'cache');
@@ -2604,6 +2639,7 @@ function appendMatrixFindings(matrix, portals, lines) {
         (p) => `${p.scaffold.rows} / ${p.scaffold.personas} / ${p.scaffold.memberships}`,
       ),
       scaffoldMetric('referenced without metadata', (p) => p.scaffold.referencedWithoutMetadata.join(', ') || 'none'),
+      scaffoldMetric('link tables without a stated key', (p) => p.scaffold.linkTablesWithoutKey.join(', ') || 'none'),
       scaffoldMetric('unresolved required lookups', (p) => (p.scaffold.unresolvedRequiredLookups ?? []).length),
       scaffoldMetric(
         'scaffold time / state size',

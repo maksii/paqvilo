@@ -41,7 +41,7 @@ test('an import that is no state, or has a section of another shape, is refused 
   const state = (await call('GET', '/api/state/export')).body;
   for (const imported of [
     {},
-    { version: 1 },
+    { version: 4 },
     { settings: { permissionMode: 'permissive' }, dataverse: { applications: [] } },
     { ...state, tables: null },
     { ...state, dataverse: [] },

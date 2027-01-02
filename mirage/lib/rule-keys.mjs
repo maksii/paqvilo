@@ -33,6 +33,7 @@ const RULE = [
   'operations',
   'when',
   'validate',
+  'values',
   'defaults',
   'set',
   'secondary',
@@ -65,7 +66,7 @@ function* expressionKeys(value, path) {
   }
   yield* listKeys(value.args, `${path}.args`, expressionKeys);
 }
-// The keys of `set`, `defaults` and `match` are column names; their values are expressions.
+// The keys of `set`, `defaults` and `match` are column names, those of `values` the rule's own names; their values are expressions.
 function* columnKeys(columns, path) {
   if (isObject(columns))
     for (const [name, value] of Object.entries(columns)) yield* expressionKeys(value, `${path}.${name}`);
@@ -89,6 +90,7 @@ function* ruleKeys(rule) {
   yield* unread(rule, RULE);
   if (isObject(rule.after)) yield* unread(rule.after, ['delayMs'], 'after.');
   yield* listKeys(rule.validate, 'validate', validationKeys);
+  yield* columnKeys(rule.values, 'values');
   yield* columnKeys(rule.defaults, 'defaults');
   yield* columnKeys(rule.set, 'set');
   yield* listKeys(rule.secondary, 'secondary', actionKeys);

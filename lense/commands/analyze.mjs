@@ -7,15 +7,20 @@ import {
   noEnvironments,
   unknownSiteError,
 } from '../config.mjs';
-import { analyzeProject, validateAnalysisPolicy } from '../analysis/index.mjs';
+import { analyzeProject, validateAnalysisPolicy, validateFailOnRules } from '../analysis/index.mjs';
 import { analysisLabelPath, analysisLabelRoots } from '../analysis/inventory.mjs';
 import {
   ANALYSIS_LIMIT_MAXIMUMS,
   LIMIT_REASONS,
   parseAnalysisLimitOptions,
   parseAnalysisLimits,
+  parseFailOnRuleOptions,
 } from '../analysis/limits.mjs';
-import { analysisSiteName, configuredAnalysisSources } from '../analysis/project.mjs';
+import { reportAcceptedFindings, siteAcceptedFindings } from '../analysis/accepted.mjs';
+import { acceptedText } from '../../mirage/lib/accepted-findings.mjs';
+import { siteCorrections } from '../analysis/settings-corrections.mjs';
+import { profileSettingsFiles, settingsProfile } from '../analysis/settings-profile.mjs';
+import { analysedProject, analysisSiteName, configuredAnalysisSources } from '../analysis/project.mjs';
 import { standaloneCatalogueConfiguration } from '../standalone-mirage.mjs';
 import path from 'node:path';
 import { paqviloCommand } from '../command-hint.mjs';
@@ -42,7 +47,8 @@ const displayPath = (value) =>
 
 /**
  * The analysis budget of one run: the site's catalogue `analysis.limits`, then --analysis-limit, each ceiling with where
- * it was set (reported in coverage.limitOverrides).
+ * it was set (reported in coverage.limitOverrides). `failOnRules` are the rules that fail the run whatever --fail-on is:
+ * those of --fail-on-rule, else those of the site; undefined when neither names any.
  */
 export function analysisBudget(args = {}, site = null) {
   const limits = {},
@@ -58,20 +64,54 @@ export function analysisBudget(args = {}, site = null) {
     limits[key] = value;
     limitSources[key] = '--analysis-limit';
   }
-  return { limits, limitSources };
+  const given = parseFailOnRuleOptions(args['fail-on-rule']);
+  const label = given ? '--fail-on-rule' : `sites.${site?.name}.analysis.failOnRules`;
+  const rules = given ?? site?.analysis?.failOnRules;
+  return { limits, limitSources, failOnRules: rules && validateFailOnRules(rules, label) };
 }
 
-/** Runs the analysis for a configuration; the label roots come back beside it for the text report. */
-export function analyzeConfigured(cfg, failOn, budget = {}) {
+/** Whether findings can fail a run with this threshold and these rules. */
+export const isGate = (failOn, failOnRules) => failOn !== 'none' || Boolean(failOnRules?.length);
+
+/** The threshold of an analysis as its reports name it. */
+function gateText({ failOn, failOnRules }) {
+  const rules = failOnRules ? ` and on ${failOnRules.join(', ')}` : '';
+  return `fail on ${failOn}${rules}`;
+}
+
+/**
+ * Runs the analysis for a configuration; the label roots come back beside it for the text report. `deploymentProfile` is
+ * the requested deployment profile, whose site settings the Web API field check reads; `corrections` are those of the site
+ * (siteCorrections), which its findings name; `accepted` are its accepted findings (siteAcceptedFindings);
+ * `failOnUnreachable` is --fail-on-unreachable.
+ */
+export function analyzeConfigured(
+  cfg,
+  failOn,
+  budget = {},
+  { deploymentProfile, corrections = null, accepted = null, failOnUnreachable = false } = {},
+) {
   const { sourceRoots, site } = configuredAnalysisSources(cfg);
   const inherited = analysisBudget({}, site);
+  const project = analysedProject(cfg);
+  const settingsFiles = profileSettingsFiles(cfg, project);
   const analysis = analyzeProject(cfg.sourceDir, {
     failOn,
+    failOnUnreachable,
+    failOnRules: budget.failOnRules ?? inherited.failOnRules ?? [],
     sourceRoots,
+    settingsProfile: settingsProfile(cfg, project, deploymentProfile),
+    settingsFiles,
+    corrections,
+    accepted,
     limits: { ...inherited.limits, ...budget.limits },
     limitSources: { ...inherited.limitSources, ...budget.limitSources },
   });
-  return { analysis, labelRoots: analysisLabelRoots(sourceRoots.slice(0, analysis.coverage.limits.roots)) };
+  const labelRoots = analysisLabelRoots(sourceRoots.slice(0, analysis.coverage.limits.roots));
+  // The settings files are named from the folder of the configuration.
+  if (settingsFiles.length)
+    labelRoots.push({ id: 'deployment-settings', real: path.resolve(cfg.configDir), prefix: '' });
+  return { analysis, labelRoots };
 }
 
 // Label roots name absolute paths for the text report only: non-enumerable, so JSON.stringify leaves them out.
@@ -112,7 +152,7 @@ function skipReporter(shown, limits, print) {
     if (reported.has(key)) return;
     reported.add(key);
     const raise = skipHint(skip, limits);
-    print(`  SKIPPED: ${shown(skip.file)}: ${skip.reason}${raise}`);
+    print(`  SKIPPED: ${shown(skip.file)}: ${skip.reason}${raise}${skip.accepted ? acceptedText(skip.accepted) : ''}`);
   };
 }
 
@@ -120,13 +160,22 @@ function skipReporter(shown, limits, print) {
 export const shownFindings = (findings, labelRoots) =>
   findings.map((finding) => ({ ...finding, file: fileText(labelRoots)(finding.file) }));
 
+/** The requests of a finding that several share: the place of each and the names that it lacks. */
+function requestLines({ requests = [] }, labelRoots) {
+  if (requests.length < 2) return [];
+  return requests.map(({ file, line, column, columns, relationships }) => {
+    const names = [...columns, ...relationships.map((name) => `${name} (relationship)`)].join(', ');
+    return `    request ${fileText(labelRoots)(file)}:${line}:${column}: ${displayPath(names)}`;
+  });
+}
+
 /** The lines of one analysis finding, with its file as a path from the working directory. */
 export function analysisFindingLines(finding, labelRoots) {
   const field = finding.field ? ` (${finding.field})` : '';
   const file = fileText(labelRoots)(finding.file);
   return [
-    `  ${finding.severity.toUpperCase()} [${finding.ruleId}] ${file}:${finding.line}:${finding.column}${field}: ${finding.message}`,
-    `    ${finding.remediation}`,
+    `  ${finding.severity.toUpperCase()} [${finding.ruleId}] ${file}:${finding.line}:${finding.column}${field}: ${finding.message}${finding.accepted ? acceptedText(finding.accepted) : ''}`,
+    ...(finding.accepted ? [] : [...requestLines(finding, labelRoots), `    ${finding.remediation}`]),
   ];
 }
 
@@ -142,11 +191,54 @@ function printDomain(domain, shown, skipLine, print) {
 
 /** Prints the verdict and counts of an analysis; its findings and its coverage follow in the report. */
 export function printAnalysisHeading(analysis, print = console.log) {
+  const total = (counts = {}) => Object.values(counts).reduce((sum, count) => sum + count, 0);
+  const marked = [
+    [total(analysis.acceptedCounts), 'accepted'],
+    [total(analysis.correctedCounts), 'corrected locally'],
+  ].filter(([number]) => number);
+  const ofThem = marked.map(([number, word]) => `, ${number} of them ${word}`).join('');
   print(
-    `  analysis: ${analysis.complete ? 'inventory complete' : 'INCOMPLETE'}, ${plural(analysis.counts.error, 'error')}, ${plural(analysis.counts.warning, 'warning')}, ${plural(analysis.counts.hint, 'hint')} (fail on ${analysis.failOn})`,
+    `  analysis: ${analysis.complete ? 'inventory complete' : 'INCOMPLETE'}, ${plural(analysis.counts.error, 'error')}, ${plural(analysis.counts.warning, 'warning')}, ${plural(analysis.counts.hint, 'hint')}${ofThem} (${gateText(analysis)})`,
   );
   for (const override of analysis.coverage.limitOverrides ?? [])
     print(`  budget: ${override.limit} ${override.value} (default ${override.default}; set by ${override.source})`);
+}
+
+/** How many Web API requests of the page code were compared with the field lists, and why the others were not. */
+function printWebApiRequests(coverage, print) {
+  const { requests, checked, partlyChecked, skipped, sentToFlow, sentAsData, reasons, ...from } = coverage;
+  if (from.profileFilesNotRead.length)
+    print(
+      `  NOT READ: ${from.profileFilesNotRead.map(displayPath).join(', ')} of deployment profile ${from.deploymentProfile}`,
+    );
+  if (from.correctionsNotRead) print(`  NOT READ: the corrections of the project. ${from.correctionsNotRead}`);
+  if (sentToFlow)
+    print(`  Web API addresses that page code only sends to a flow: ${sentToFlow}, not counted as requests`);
+  if (sentAsData)
+    print(
+      `  Web API addresses that page code only sends as data to another address: ${sentAsData}, not counted as requests`,
+    );
+  if (!requests) return;
+  const profile = from.deploymentProfile ? `deployment profile ${from.deploymentProfile}` : 'no deployment profile';
+  print(
+    `  Web API requests in page code: ${requests}, compared with the field lists ${checked}, in part ${partlyChecked}, skipped ${skipped} (${profile})`,
+  );
+  const why = Object.entries(reasons).map(([reason, number]) => `${reason} ${number}`);
+  if (why.length) print(`    not compared: ${why.join(', ')}`);
+}
+
+/** How many findings of the Web API field check lie in code that nothing uses, and where that cannot be told. */
+function printReachability(
+  { findings, unreachable, notCheckedKinds, reason },
+  { failOn, failOnUnreachable, failOnRules },
+  print,
+) {
+  if (!findings) return;
+  if (reason) return print(`  Code that nothing uses: not checked (${reason})`);
+  const gate = !isGate(failOn, failOnRules) || failOnUnreachable || !unreachable ? '' : ', left out of --fail-on';
+  print(
+    `  Code that nothing uses: ${unreachable} of ${plural(findings, 'Web API field finding')}${gate} (whether a page uses it is not checked for ${notCheckedKinds.join(', ')})`,
+  );
 }
 
 /** Prints what an analysis inspected and skipped. */
@@ -154,6 +246,8 @@ export function printAnalysisCoverage(analysis, labelRoots, print = console.log)
   const shown = fileText(labelRoots);
   const skipLine = skipReporter(shown, analysis.coverage.limits, print);
   for (const skip of analysis.coverage.skipped) skipLine(skip);
+  printWebApiRequests(analysis.coverage.webApiFields, print);
+  printReachability(analysis.coverage.webApiReachability, analysis, print);
   if (analysis.coverage.findingsTruncated) print('  SKIPPED: finding limit reached; results are truncated.');
   for (const domain of analysis.coverage.domains) printDomain(domain, shown, skipLine, print);
   print(
@@ -171,13 +265,19 @@ export function analysisOverview(analysis) {
   const reasons = new Map(skipped.map(({ file, reason }) => [JSON.stringify([file, reason]), reason]));
   return {
     failOn: analysis.failOn,
+    failOnUnreachable: analysis.failOnUnreachable,
+    ...(analysis.failOnRules ? { failOnRules: analysis.failOnRules } : {}),
     ready: analysis.ready,
     verdict: analysis.verdict,
     complete: analysis.complete,
     counts: analysis.counts,
+    ...(analysis.acceptedCounts ? { acceptedCounts: analysis.acceptedCounts } : {}),
+    ...(analysis.correctedCounts ? { correctedCounts: analysis.correctedCounts } : {}),
     coverage: {
       files: coverage.files,
       records: coverage.records,
+      webApiFields: coverage.webApiFields,
+      webApiReachability: coverage.webApiReachability,
       contentUnits: coverage.contentUnits,
       findingsTruncated: coverage.findingsTruncated,
       exhaustedLimits: coverage.exhaustedLimits,
@@ -190,7 +290,7 @@ export function analysisOverview(analysis) {
 export function analysisFailure(analysis) {
   return {
     code: 'analysis_failed',
-    message: `Static analysis ${analysis.complete ? 'reached the configured finding threshold' : 'is incomplete'} (fail on ${analysis.failOn}). Review findings and coverage.`,
+    message: `Static analysis ${analysis.complete ? 'reached the configured finding threshold' : 'is incomplete'} (${gateText(analysis)}). Review findings and coverage.`,
   };
 }
 
@@ -209,6 +309,26 @@ function standaloneAnalysisSource(source) {
   return { sourceDir: source ? path.resolve(source) : null, analysisSourceKind: 'source', analysisWholeProject: true };
 }
 
+/** The report of one analysed configuration, with its accepted findings. */
+async function analyzedSite(site, cfg, failOn, budget, args) {
+  const deploymentProfile = args['deployment-profile'];
+  const accepted = await siteAcceptedFindings(cfg, { command: 'analyze', deploymentProfile });
+  const { analysis, labelRoots } = analyzeConfigured(cfg, failOn, budget, {
+    deploymentProfile,
+    failOnUnreachable: args['fail-on-unreachable'],
+    corrections: await siteCorrections(cfg),
+    accepted,
+  });
+  const report = {
+    site,
+    analysis,
+    ready: analysis.ready,
+    errors: analysis.ready ? [] : [analysisFailure(analysis)],
+  };
+  reportAcceptedFindings(report, accepted, { gated: isGate(failOn, analysis.failOnRules) });
+  return withLabelRoots(report, labelRoots);
+}
+
 async function analyzeSiteReport(catalogue, site, args, failOn) {
   const name = analysisSiteName(catalogue, site);
   try {
@@ -218,19 +338,10 @@ async function analyzeSiteReport(catalogue, site, args, failOn) {
     if (args.project) cfg.mirageConfig.project = path.resolve(args.project);
     const siteName = cfg.siteName ?? name;
     const budget = analysisBudget(args, { name: siteName, analysis: catalogue.sites[siteName]?.analysis });
-    const { analysis, labelRoots } = analyzeConfigured(cfg, failOn, budget);
-    return withLabelRoots(
-      {
-        site: cfg.siteName,
-        analysis,
-        ready: analysis.ready,
-        errors: analysis.ready ? [] : [analysisFailure(analysis)],
-      },
-      labelRoots,
-    );
+    return await analyzedSite(cfg.siteName, cfg, failOn, budget, args);
   } catch (error) {
     // Configuration and source-layout errors name their own problem; anything else is a failure of the command.
-    if (!CONFIGURATION_ERROR_CODES.has(error?.code)) throw error;
+    if (!CONFIGURATION_ERROR_CODES.has(error?.code) && error?.code !== 'InvalidAcceptedFindings') throw error;
     return { site: name, ready: false, errors: [{ code: error.code, message: displayPath(error.message) }] };
   }
 }
@@ -248,7 +359,9 @@ const analysisFindings = ({ analysis, errors }) =>
 const summarizedReports = (reports, json) =>
   summarizeSites(
     reports,
-    (item) => (json ? analysisFindings(item) : shownFindings(analysisFindings(item), item.labelRoots)),
+    // Only an analysis has files to show; a site that could not be analysed has the errors that say why.
+    (item) =>
+      json || !item.analysis ? analysisFindings(item) : shownFindings(analysisFindings(item), item.labelRoots),
     ({ site, ready, analysis, errors }, found) => ({
       site,
       ready,
@@ -258,16 +371,19 @@ const summarizedReports = (reports, json) =>
     }),
   );
 
+function printSummaryEntry({ site, analysis, errors, findingSummary: found }) {
+  console.log(`\n${site}: ${analysis ? analysis.verdict.toUpperCase() : 'ERROR'}`);
+  if (analysis) printAnalysisHeading(analysis);
+  for (const line of analysis ? summaryLines(found) : []) console.log(`  ${line}`);
+  // Beside an analysis the summary already names what is wrong, except for the accepted findings themselves.
+  const shown = analysis ? errors.filter(({ code }) => code?.startsWith('ACCEPTED_')) : errors;
+  for (const { message } of shown) console.log(`  ERROR: ${message}`);
+}
+
 function printAnalyzeSummary(reports) {
   const { reports: entries, totals } = summarizedReports(reports, false);
   console.log(ANALYZE_HEADING);
-  for (const { site, analysis, errors, findingSummary: found } of entries) {
-    console.log(`\n${site}: ${analysis ? analysis.verdict.toUpperCase() : 'ERROR'}`);
-    if (analysis) {
-      printAnalysisHeading(analysis);
-      for (const line of summaryLines(found)) console.log(`  ${line}`);
-    } else for (const error of errors) console.log(`  ERROR: ${error.message}`);
-  }
+  for (const entry of entries) printSummaryEntry(entry);
   for (const line of totalLines(totals)) console.log(line);
 }
 
@@ -281,6 +397,7 @@ function printAnalyzeReport(reports, args) {
     console.log(`\n${item.site}: ${item.analysis ? item.analysis.verdict.toUpperCase() : 'ERROR'}`);
     if (item.analysis) printAnalysisHeading(item.analysis);
     for (const error of item.errors) console.log(`  ERROR: ${error.message}`);
+    for (const { severity, message } of item.findings ?? []) console.log(`  ${severity.toUpperCase()}: ${message}`);
     if (!item.analysis) continue;
     printSiteFindings(item, args['min-severity']);
     printAnalysisCoverage(item.analysis, item.labelRoots);
@@ -297,23 +414,14 @@ function analyzeDocument(reports, { summary, 'min-severity': severity }) {
   return { minSeverity: severity, errors, reports: reports.map(filtered) };
 }
 
-function localAnalysisReport(args, failOn) {
+async function localAnalysisReport(args, failOn) {
   const projectFile = args.project ? path.resolve(args.project) : null;
   const cfg = {
     ...standaloneAnalysisSource(args.source),
     configDir: projectFile ? path.dirname(projectFile) : process.cwd(),
     mirageConfig: { project: projectFile },
   };
-  const { analysis, labelRoots } = analyzeConfigured(cfg, failOn, analysisBudget(args));
-  return withLabelRoots(
-    {
-      site: 'local-project',
-      analysis,
-      ready: analysis.ready,
-      errors: analysis.ready ? [] : [analysisFailure(analysis)],
-    },
-    labelRoots,
-  );
+  return analyzedSite('local-project', cfg, failOn, analysisBudget(args), args);
 }
 
 // Checked before any source is read, with the same message lense doctor gives for an unknown environment.
@@ -379,10 +487,10 @@ export default async function analyze(_cfg, args) {
   const failOn = validateAnalysisPolicy(args['fail-on'] ?? 'error');
   checkFindingOptions(args);
   // Checked before any source is read.
-  parseAnalysisLimitOptions(args['analysis-limit']);
+  analysisBudget(args);
   assertPathOptions(args, { project: 'file' }, 'invalid_argument');
   const local = (args.source || args.project) && !args.config && !args.site && !args.all;
-  const reports = local ? [localAnalysisReport(args, failOn)] : await catalogueAnalysisReports(args, failOn);
+  const reports = local ? [await localAnalysisReport(args, failOn)] : await catalogueAnalysisReports(args, failOn);
   const ok = reports.length > 0 && reports.every((report) => report.ready);
   const report = {
     schemaVersion: 1,

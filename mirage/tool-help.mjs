@@ -9,6 +9,12 @@ const catalogueHelp = {
   repo: 'Portal checkout for relative catalogue sources (instead of PAQVILO_REPO).',
   'source-profile': 'Named local source profile of the site, or default to bypass profiles.',
 };
+const inventoryStateHelp = {
+  'deployment-profile':
+    "Read the export with this deployment profile, of the site or of the export (default: the site's default).",
+  corrections: 'Which corrections of the site to apply: all, faithful or none (default: as a start of the site).',
+  bare: 'Read the export as it is, without a deployment profile and without corrections.',
+};
 const runtimeHelp = {
   ...catalogueHelp,
   origin: 'Loopback address of the runtime, such as http://127.0.0.1:8787 (instead of a site or --project).',
@@ -42,6 +48,8 @@ export const TOOL_HELP = {
       portal: 'Portal of --project (default: its defaultPortal).',
       'deployment-profile': 'Pages deployment profile of the export to apply.',
       'data-model': 'Data model of a YAML source (default: enhanced for a .powerpages-site export).',
+      'authorization-model': 'Authorization model of a source that does not record it (default: standard).',
+      'bootstrap-version': 'Bootstrap version of a source without Site/BootstrapV5Enabled (default: 3).',
       lcid: 'Language of the column labels (default: 1033).',
       json: 'Print the full report as JSON.',
       summary: 'Print only the counts and the errors; with --json as JSON.',
@@ -53,7 +61,8 @@ export const TOOL_HELP = {
     exit: '0 reported; 1 failure.',
   },
   'render-sweep': {
-    purpose: 'Render every exported page in an isolated local runtime and report Liquid errors and failed requests.',
+    purpose:
+      'Render every exported page in an isolated local runtime and report what each answers, with Liquid errors and failed requests.',
     syntax: '(--site ID | --source DIR | --project FILE) [options]',
     options: {
       ...catalogueHelp,
@@ -64,12 +73,15 @@ export const TOOL_HELP = {
       persona:
         'Visitor: anonymous (default), authenticated, all-roles, configured, both (the first two) or all (the first three).',
       preset: 'Data preset applied to the temporary copy of the state.',
+      corrections:
+        'Local corrections to apply: every one (all, default), all but those that repair a defect of the hosted site (faithful), or none.',
       state: "State file to copy (default: the site's or project's own state).",
       out: 'Also write render-sweep.json, render-sweep.txt and summary.json to this directory.',
       path: 'Request only the pages whose URL starts with this prefix.',
       limit: 'Request at most this many pages.',
       cases: 'Also request the routes this JSON or YAML list declares ({ route, query, role, expect }).',
-      expectations: 'Baseline of known failures (JSON or YAML); an unlisted failure and a stale entry exit 1.',
+      expectations:
+        'Baseline of known failures and answer classes (JSON or YAML); an unlisted failure, a changed answer and a stale entry exit 1.',
       'published-only': 'Leave out the pages that visitors cannot read because of their publishing state.',
       json: 'Print the report as JSON.',
       ci: 'Print one JSON line per persona, for the --cases run and for the --expectations comparison.',
@@ -83,6 +95,7 @@ export const TOOL_HELP = {
     options: {
       ...catalogueHelp,
       portal: 'Exported portal source directory (instead of --site).',
+      ...inventoryStateHelp,
       out: 'Also write the full JSON report to this file, with --summary too.',
       json: 'Print the report as JSON.',
       summary: 'Print only the counts and the errors; with --json as JSON.',
@@ -98,6 +111,7 @@ export const TOOL_HELP = {
     options: {
       ...catalogueHelp,
       portal: 'Exported portal source directory (instead of --site).',
+      ...inventoryStateHelp,
       'solution-root': 'Unpacked Solution folder or Solution ZIP that describes the tables.',
       'client-wrapper':
         "Name of the site's own Web API client object, such as App.WebApi, whose calls count as requests.",
@@ -248,8 +262,13 @@ export const TOOL_HELP = {
   },
   'query-inventory': {
     purpose: 'Count the FetchXML blocks, tables and link depths in the web templates of an export.',
-    syntax: '--portal DIR [options]',
-    options: { portal: 'Exported portal source directory.', json: 'Print the report as JSON.' },
+    syntax: '(--portal DIR | --site ID) [options]',
+    options: {
+      ...catalogueHelp,
+      portal: 'Exported portal source directory (instead of --site).',
+      ...inventoryStateHelp,
+      json: 'Print the report as JSON.',
+    },
     exit: '0 completed; 1 failure.',
   },
   'functions-host': {
@@ -261,7 +280,18 @@ export const TOOL_HELP = {
       timer: 'Run a timer function at an interval such as 30s (100ms to 24h); the others run on request.',
       to: 'In-process Service Bus: deliver to a subscription only the messages whose To property is VALUE.',
       'max-delivery-count': 'In-process Service Bus: deliveries before a message is dead-lettered (default: 10).',
+      cors: 'Origins whose pages may read the answers, comma-separated; takes the place of Host.CORS.',
+      'cors-credentials': 'Allow cross-origin requests with cookies; takes the place of Host.CORSCredentials.',
+      'cors-expose-headers':
+        'Response headers that those pages may read, comma-separated. Local only: App Service CORS has no such setting.',
+      auth: 'require: answer 401 to a call without a valid access token of the local authority.',
+      'auth-audience': 'Accepted token audiences, comma-separated (default: every audience).',
+      'auth-authority': 'Local authority with its tenant (default: the MIRAGE_AUTHORITY_URL variable).',
+      'auth-issuer':
+        'Other origins under which the authority issues tokens, such as its https address, comma-separated.',
       services: 'Assembly with a public static ConfigureLocalServices(IServiceCollection) method.',
+      'service-client':
+        'Local Dataverse API, such as http://127.0.0.1:9001, that ServiceClient connection strings of the project reach.',
       'service-bus':
         "runtime: the queues and topics of Mirage's Azure endpoints (default for a companion service that has them).",
       broker: 'Module that exports createDispatcher, used in place of the in-process Service Bus.',
@@ -299,8 +329,158 @@ export const TOOL_HELP = {
       json: 'Print the report as JSON, without progress lines.',
       strict: 'Also exit 1 when a capture is incomplete.',
       'no-rich-text': 'Skip the rich-text editor.',
+      'only-rich-text': 'Capture the files of the rich-text editor only; the page shell stays as it is.',
     },
     exit: '0 every selected site captured; 1 failure or blocking finding.',
+  },
+  'compare-profiles': {
+    purpose:
+      'Compare what the deployment profiles of a site give for every key that one of them or the export sets. Reads local files only.',
+    syntax: '[options]',
+    options: {
+      ...catalogueHelp,
+      project: 'Mirage project file (instead of a site).',
+      portal: 'Portal of --project (default: its defaultPortal).',
+      profiles: 'Only these deployment profiles, separated by commas (default: all configured ones).',
+      exported: 'Also compare the profile files of the export that no configured profile names.',
+      suggest:
+        'Print a corrections file that gives the first profile the values of the second, such as dev=test. A person has to fill in the reason and defect of each entry.',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 compared; 1 a profile names a record that the export lacks or cannot be loaded, or an invocation error.',
+  },
+  'app-inventory': {
+    purpose:
+      'List the model-driven apps of the configured Solutions: site map, dashboards, tables, forms, views and commands, and the parts that the local runtime does not support. Reads local files only.',
+    syntax: '[options]',
+    options: {
+      ...catalogueHelp,
+      project: 'Mirage project file (instead of a site).',
+      portal: 'Portal of --project (default: its defaultPortal).',
+      app: 'Only this app: its unique name, display name or ID.',
+      strict: 'Exit 1 when a listed app has a part that is not supported locally.',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 listed; 1 a source cannot be read, with --strict an unsupported part, or an invocation error.',
+  },
+  reset: {
+    purpose:
+      'Clear the local data of one site. A current state keeps its captures, evidence and caches. A state from an earlier release is cleared in full, including its captured shell, scenarios, registrations and users. The next start or the running runtime applies the startup preset again. Never touches the sources. Files that Mirage did not make stay and are listed.',
+    syntax: '[--dry-run] [options]',
+    options: {
+      ...catalogueHelp,
+      project: 'Mirage project file (instead of a site).',
+      portal: 'Portal of --project (default: its defaultPortal).',
+      state: "State file to reset (default: the site's or project's own state). Alone, it needs no catalogue.",
+      'dry-run': 'List what would be cleared and kept, and change nothing.',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 reset, or nothing to reset; 1 a runtime holds the state and cannot be reset, something other than the note of a reset lies at <state file>.reset.json, or a failure.',
+  },
+  'capture-configuration': {
+    purpose:
+      'Read the configuration of a hosted site from its Dataverse organisation, for compare-hosted. Sends GET requests only.',
+    syntax: '--organisation HTTPS_ORIGIN --cdp LOOPBACK_URL [options]',
+    options: {
+      ...catalogueHelp,
+      organisation:
+        'Origin of the Dataverse organisation of the environment, such as https://contoso-dev.crm4.dynamics.com.',
+      cdp: 'Loopback debugging endpoint of a browser that is signed in to that organisation.',
+      website: 'ID of the website in the organisation (default: the one in the export).',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 captured; 1 a caution environment, a missing sign-in, an unreadable website, or an invocation error.',
+  },
+  'compare-hosted': {
+    purpose:
+      'Compare the deployment profiles of a site with the captures of its hosted environments, and draft corrections. Reads local files only.',
+    syntax: '[options]',
+    options: {
+      ...catalogueHelp,
+      env: 'Only this environment, with its profile or those of --profiles (default: every one that has a profile).',
+      profiles: 'Only these deployment profiles, separated by commas (default: all configured ones).',
+      'max-age': 'Days after which a capture is stale, which is an error and gives no draft (default: 7).',
+      'fail-on':
+        'Exit 1 only for findings of this severity or a higher one: none, error, warning or hint. Each difference is a warning.',
+      'fail-on-rule':
+        'Also exit 1 for any finding with one of these codes, whatever --fail-on is, such as HOSTED_CORRECTION_CONTRADICTED; repeatable.',
+      draft:
+        'Write the differences as a corrections file to review (.yml). Nothing applies it; entries of an earlier draft stay as they are.',
+      report: 'Write what the owner of the profiles would change, as Markdown (.md) or JSON (.json).',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 compared, also with differences; 1 nothing compared, a stale capture, a finding that --fail-on or --fail-on-rule names, or an error.',
+  },
+  'capture-data': {
+    purpose:
+      'Read the rows that the setting hostedData declares from the Dataverse organisation of a hosted site, for compare-data. Sends GET requests only.',
+    syntax: '--organisation HTTPS_ORIGIN --cdp LOOPBACK_URL [options]',
+    options: {
+      ...catalogueHelp,
+      organisation:
+        'Origin of the Dataverse organisation of the environment, such as https://contoso-dev.crm4.dynamics.com.',
+      cdp: 'Loopback debugging endpoint of a browser that is signed in to that organisation.',
+      website: 'ID of the website in the organisation (default: the one in the export).',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 captured, also when a table cannot be read; 1 a caution environment, a missing sign-in, a refused column, a table above its limit (the others are captured), or an invocation error.',
+  },
+  'compare-data': {
+    purpose:
+      'Compare the datasets of the setting hostedData with the captured rows of the hosted environment, and write them again. Reads local files only.',
+    syntax: '[options]',
+    options: {
+      ...catalogueHelp,
+      'max-age': 'Days after which a capture is stale, which is an error and gives no draft (default: 7).',
+      'fail-on':
+        'Exit 1 only for findings of this severity or a higher one: none, error, warning or hint. Each difference is a warning.',
+      'fail-on-rule':
+        'Also exit 1 for any finding with one of these codes, whatever --fail-on is, such as HOSTED_CORRECTION_CONTRADICTED; repeatable.',
+      draft: 'Write the file of each declared dataset from the capture. A file that was changed by hand is refused.',
+      'draft-corrections':
+        'Write the differences of the declared portal records as a corrections file to review (.yml). Nothing applies it.',
+      report: 'Write the differences for the owner of the data, as Markdown (.md) or JSON (.json).',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 compared, also with differences; 1 nothing compared, a stale capture, a finding that --fail-on or --fail-on-rule names, or an error.',
+  },
+  corrections: {
+    purpose:
+      "List a site's local corrections with their status, check which are no longer needed, or report what they repair.",
+    syntax: '[--check|--report FILE] [options]',
+    options: {
+      ...catalogueHelp,
+      source: 'Portal export folder (instead of the source of the site).',
+      'solution-root': 'Unpacked Solution folder; repeatable (instead of the configured ones).',
+      project: 'Mirage project file (instead of a site).',
+      portal: 'Portal of --project (default: its defaultPortal).',
+      state: 'Local state file that holds the pinned profile (default: the one of the site).',
+      'deployment-profile': 'Profile to list the status for (default: the pinned one, else the configured default).',
+      check:
+        'Read every deployment profile and fail when a correction is no longer needed by any profile it is for, or expects the value of its own profile.',
+      report:
+        'Write what the corrections repair for the owners of the portal, as Markdown (.md) or JSON (.json), without local-only ones.',
+      json: 'Print the result as JSON.',
+    },
+    exit: '0 listed, written or every correction still needed; 1 a stale correction with --check, or an error.',
+  },
+  'capture-web-files': {
+    purpose:
+      'Read the web files that the export lists without content, or with 0 bytes, from the reference site and store them beside the local state.',
+    syntax: '[options]',
+    options: {
+      ...catalogueHelp,
+      project:
+        'Mirage project file (instead of a site); --config then names the catalogue that marks real-data addresses.',
+      portal: 'Portal of --project (default: its defaultPortal).',
+      path: 'Only the web file with this path; must be one that --list shows.',
+      cdp: 'Loopback debugging endpoint of a browser that is signed in to the site (default: anonymous reads).',
+      list: 'Only list the web files without content (missing, or empty with 0 bytes), what is captured and what a correction supplies; no request is sent.',
+      refresh:
+        'Also read the captured files again and replace those that changed, and say whether the hosted file differs from the one that a correction supplies.',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 every selected file is captured; 1 a file could not be captured, or an invocation error.',
   },
   trace: {
     purpose: 'Read, configure, export and watch the request traces of a running local runtime.',
@@ -351,6 +531,49 @@ export const TOOL_HELP = {
       json: 'Print { schemaVersion, ok, command, result } (watch: one per line).',
     },
     exit: '0 success; 1 failure; 2 a refused filter or setting.',
+  },
+  plugins: {
+    purpose:
+      'Build the C# plug-in projects of pluginAssemblySources into pluginAssemblyBuilds with the local .NET SDK, or check which are out of date.',
+    syntax: 'build|check [options]',
+    options: {
+      ...catalogueHelp,
+      project: 'Mirage project file (instead of a site).',
+      assembly: 'Only this registered assembly, by name.',
+      configuration: 'Build configuration (default: Release). Use the same one for check.',
+      force: 'build: also build the projects that are up to date.',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 every selected project is up to date; 1 a build failed, check found one out of date, or an invocation error.',
+  },
+  'dotnet-builds': {
+    purpose:
+      'Build the .NET projects of dotnetBuilds, which companion services run, with the local .NET SDK, or check which are missing or out of date.',
+    syntax: 'build|check [options]',
+    options: {
+      config: catalogueHelp.config,
+      site: catalogueHelp.site,
+      repo: catalogueHelp.repo,
+      project: 'Mirage project file (instead of a site).',
+      name: 'Only this build, by its name in dotnetBuilds.',
+      force: 'build: also build what is up to date.',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 every selected build is up to date; 1 a build failed, check found one missing or out of date, or an invocation error.',
+  },
+  'local-resources': {
+    purpose:
+      'List the external URLs that confinement blocked in a running local runtime as localResources entries, or download into the project one of them or the files that localResources maps and the checkout lacks.',
+    syntax: 'list|fetch (URL...|--missing) [options]',
+    options: {
+      ...runtimeHelp,
+      out: 'Folder of the downloaded files (default: local-resources beside the configuration file).',
+      refresh: 'fetch: download a file again that is there already.',
+      missing:
+        'fetch: download every file that localResources of the configuration maps and that is not there; needs no running runtime.',
+      json: 'Print the report as JSON.',
+    },
+    exit: '0 success; 1 a file could not be downloaded, or an invocation error.',
   },
   operations: {
     purpose: 'List the backend operations of a running local runtime with their effective modes, or change modes.',

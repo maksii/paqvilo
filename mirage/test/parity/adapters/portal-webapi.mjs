@@ -41,9 +41,7 @@ const MARKER = 'webapi-fixture';
 const OBSERVED = {
   webApiCdsErrorMessage: 'Common Data Service error occurred.',
   webApiAntiForgery: 'decryption-401',
-  webApiReferenceErrors: 'unexpected',
   webApiInnerError: 'all-errors',
-  webApiInvalidDate: 'crm-minimum',
   webApiRequestBody: 'portal-classic',
   evidence: 'Observed Web API settings of the recorded demo site, established by its own signed-in native captures.',
 };

@@ -8,10 +8,16 @@ import { clockFunction, systemClock, systemIds } from './runtime-clock.mjs';
 const CORRELATION = /^[A-Za-z0-9._:-]{1,128}$/;
 export const correlationOf = (value) => (typeof value === 'string' && CORRELATION.test(value) ? value : null);
 
+// The order in which requests arrive, messages begin and transactions call out (data.mjs isolatePluginTransaction).
+let moments = 0;
+export const nextMoment = () => ++moments;
+
 /**
  * initiator: who asked ({ kind: 'contact'|'staff'|'app'|'anonymous'|'system', id }); principal: who executes (the organization
  * principal context or a service profile); portal / connection: surface facts. organization (an organization runtime or its
  * api) supplies organizationId, clock and ids; clock / ids may be given directly. mode: 'sync' | 'async' | 'job'.
+ * signal: aborted when the listener of the request closes. fromPage: a page in a browser sent it (fromPage()).
+ * began: when the request arrived (nextMoment), for every part of it; a nested run has its own.
  * webOrigin: the public origin a client used (dataverse-names.mjs), for texts that name a page; null on loopback.
  * traceId / spanId: the trace-store span that roots this call (trace-store.mjs falls back to them when its own span stack is
  * empty); child() and with() keep them.
@@ -30,8 +36,10 @@ export function createRequestContext({
   depth = 0,
   signal = null,
   inBatch = false,
+  fromPage: sentByPage = false,
   mode = 'sync',
   webOrigin = null,
+  began = nextMoment(),
   clock = organization?.clock ?? systemClock,
   ids = organization?.ids ?? systemIds,
 } = {}) {
@@ -49,8 +57,10 @@ export function createRequestContext({
     depth,
     signal,
     inBatch,
+    fromPage: sentByPage,
     mode,
     webOrigin,
+    began,
     clock: { now: clockFunction(clock) },
     ids,
   };
@@ -64,6 +74,7 @@ export function createRequestContext({
         clock,
         parentId: fields.correlationId,
         depth: depth + 1,
+        began: undefined,
         ...over,
       }),
     /** The same request with some facts replaced (the authenticated principal, the batch flag). */
@@ -71,6 +82,16 @@ export function createRequestContext({
   };
   return Object.freeze(context);
 }
+
+/**
+ * Says that a request came from a page in a browser, where the development proxy of a code app took the browser's own
+ * headers away (code-apps-vite.mjs). Any client can send it: it decides only whether a write waits for a row, no right.
+ */
+export const PAGE_HEADER = 'x-mirage-page';
+
+/** What the headers of an HTTP request say: a page in a browser sent it. A service that calls back is none. */
+export const fromPage = (headers) =>
+  headers['sec-fetch-site'] !== undefined || headers.origin !== undefined || headers[PAGE_HEADER] !== undefined;
 
 /** The current request context, or null outside one (a legacy owned flag `true` is not a context). */
 export const currentRequest = () => {

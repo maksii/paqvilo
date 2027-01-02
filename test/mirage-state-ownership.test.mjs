@@ -15,10 +15,14 @@ import { tempDir } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { readyRuntime } from './helpers/mirage-session-doubles.mjs';
 import { workspace } from './helpers/mirage-in-process.mjs';
+import { recordedSettings } from './helpers/recorded-settings.mjs';
 
 const cfg = (root) => ({ stateDir: root, runtime: { kind: 'model-driven' }, siteName: 'invented' });
+// What a start of cfg() records as its settings.
+let settings;
 
 async function fixture(t) {
+  settings ??= await recordedSettings(t, cfg());
   const root = await tempDir('paq-state-owner-');
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const paths = miragePaths({ stateDir: root });
@@ -33,6 +37,7 @@ const identityFor = (stateFile, presetMode) => ({
   solutionOrder: 'derived',
   solutionRoots: [],
   requestedPort: '0',
+  settings,
   presetMode,
 });
 

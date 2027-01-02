@@ -394,3 +394,113 @@ test('a pack declares its time in one place, and what does not belong there is r
   const own = timeSettings({ situations: { end: { server: 'now' } } });
   assert.equal(withPackSituations(own, [pack]).situations.end.server.at, 'now');
 });
+
+test('dates that a dataset filled into the row of a file stay fresh, and those of the file stay', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-as-of-file-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'rows.json');
+  const hosted = { x_requestid: guid(1), createdon: '2026-01-05T08:00:00Z' };
+  await fs.writeFile(file, JSON.stringify({ tables: { x_request: [hosted] } }));
+  const pack = packOf({ asOf: '2026-11-30' }, TABLES, { datasets: { dated: () => ({ tables: TABLES() }) } });
+  let now = at('2026-12-10');
+  const open = await openDates({ packs: [pack], clock: { now: () => now }, tables: {} });
+  const state = open.store.snapshot(undefined, { forkTables: true });
+  const items = [
+    { id: 'rows', file },
+    { id: 'dated', pack: 'contoso', profile: 'dated' },
+  ];
+  const sources = { packs: [pack], records: open.store.recordContext() };
+  await applyStartupDatasets(state, items, sources);
+  await open.store.transact(() => void (open.store.state = state));
+  const dates = () => {
+    const found = open.rows('x_request').find((entry) => entry.x_requestid === guid(1));
+    return [found.createdon, found.modifiedon, found.x_duedate];
+  };
+  assert.deepEqual(dates(), [hosted.createdon, '2026-12-09T08:00:00Z', '2026-12-12']);
+  await open.start((now = at('2026-12-20')));
+  assert.deepEqual(dates(), [hosted.createdon, '2026-12-19T08:00:00Z', '2026-12-22']);
+});
+
+for (const [name, preset] of [
+  ['that a dataset filled', false],
+  ['of a preset', true],
+])
+  test(`a file that takes over one date of a row ${name} leaves the others moving`, async (t) => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-as-of-over-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'rows.json');
+    const write = (fields) =>
+      fs.writeFile(file, JSON.stringify({ tables: { x_request: [{ x_requestid: guid(1), ...fields }] } }));
+    await write({ x_name: 'Hosted' });
+    const pack = packOf({ asOf: '2026-11-30' }, TABLES, { datasets: { dated: () => ({ tables: TABLES() }) } });
+    let now = at('2026-12-10');
+    const open = await openDates({
+      packs: [pack],
+      presetLibrary: presetLibrary({ packs: [pack] }),
+      clock: { now: () => now },
+      tables: {},
+    });
+    if (preset) await open.store.applyPreset('demo');
+    const rows = { id: 'rows', file };
+    const dated = { id: 'dated', pack: 'contoso', profile: 'dated' };
+    const items = preset ? [rows] : [rows, dated];
+    const edit = async (run) => {
+      const state = open.store.snapshot(undefined, { forkTables: true });
+      await run(state, { packs: [pack], records: open.store.recordContext() });
+      await open.store.transact(() => void (open.store.state = state));
+    };
+    const dates = () => {
+      const found = open.rows('x_request').find((entry) => entry.x_requestid === guid(1));
+      return [found.createdon, found.modifiedon, found.x_duedate];
+    };
+    await edit((state, sources) => applyStartupDatasets(state, items, sources));
+    assert.deepEqual(dates(), day(['2026-12-08', '2026-12-09', '2026-12-12']));
+
+    await write({ x_name: 'Hosted', x_duedate: '2027-03-01' });
+    await edit((state, sources) => refreshDataset(state, rows, sources));
+    await open.start((now = at('2026-12-20')));
+    assert.deepEqual(dates(), day(['2026-12-18', '2026-12-19', '2027-03-01']));
+    if (preset) return;
+    // A refresh of the other dataset leaves the date of the file where it is, and the rest moves on.
+    await edit((state, sources) => refreshDataset(state, dated, sources));
+    await open.start((now = at('2026-12-21')));
+    assert.deepEqual(dates(), day(['2026-12-19', '2026-12-20', '2027-03-01']));
+
+    // The date that returns when the file drops it moves again with the others.
+    await write({ x_name: 'Hosted' });
+    await edit((state, sources) => refreshDataset(state, rows, sources));
+    assert.equal(dates()[2], '2026-12-23');
+    await open.start((now = at('2026-12-22')));
+    assert.deepEqual(dates(), day(['2026-12-20', '2026-12-21', '2026-12-24']));
+    await edit((state, sources) => refreshDataset(state, dated, sources));
+    await open.start((now = at('2026-12-23')));
+    assert.deepEqual(dates(), day(['2026-12-21', '2026-12-22', '2026-12-25']));
+  });
+
+test('the dates of a pack dataset keep moving when it is refreshed under a file', async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'mirage-as-of-under-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'rows.json');
+  await fs.writeFile(
+    file,
+    JSON.stringify({ tables: { x_request: [{ x_requestid: guid(1), x_duedate: '2027-03-01' }] } }),
+  );
+  for (const patchRows of [false, true]) {
+    const pack = packOf({ asOf: '2026-11-30' }, TABLES, { datasets: { dated: () => ({ tables: TABLES() }) } });
+    let now = at('2026-12-10');
+    const open = await openDates({ packs: [pack], clock: { now: () => now }, tables: {} });
+    const dated = { id: 'dated', pack: 'contoso', profile: 'dated', patchRows };
+    const state = open.store.snapshot(undefined, { forkTables: true });
+    const sources = { packs: [pack], records: open.store.recordContext() };
+    await applyStartupDatasets(state, [dated, { id: 'rows', file }], sources);
+    await refreshDataset(state, dated, sources);
+    await open.store.transact(() => void (open.store.state = state));
+    await open.start((now = at('2026-12-20')));
+    const found = open.rows('x_request').find((entry) => entry.x_requestid === guid(1));
+    assert.deepEqual(
+      [found.createdon, found.modifiedon, found.x_duedate],
+      day(['2026-12-18', '2026-12-19', '2027-03-01']),
+      `patchRows: ${patchRows}`,
+    );
+  }
+});

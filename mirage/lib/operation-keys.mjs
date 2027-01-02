@@ -22,3 +22,36 @@ export function operationModeProblem(key, mode) {
     return 'Plugin steps do not use exported mode. Select clr for an explicitly trusted original .NET assembly, handler for a trusted project model, mock, or disabled.';
   return null;
 }
+
+/** The messages whose steps can choose their mode per record (`cases`): each one writes or deletes the record it names. */
+export const CASE_MESSAGES = new Set(['create', 'update', 'delete', 'createmultiple', 'updatemultiple']);
+
+/** The cases of a step's entry, in the order they are tried. */
+export const casesOf = (entry) => entry?.cases ?? [];
+
+/** Every mode the catalogue item can run in: its own, which applies when no case matches, and those of its cases. */
+export const possibleModes = (item) => [
+  ...new Set([item.mode, ...casesOf(item.configuration).map((entry) => entry.mode)]),
+];
+
+/** What a case asks, as findings, traces and lists show it. It holds the configured text and never a value of a record. */
+export const conditionText = ({ when, targetHas, targetLacks, message, stage }) =>
+  [
+    when && `when ${when}`,
+    targetHas && `the Target has ${targetHas.join(', ')}`,
+    targetLacks && `the Target lacks ${targetLacks.join(', ')}`,
+    message && `message ${message}`,
+    stage && `stage ${stage}`,
+  ]
+    .filter(Boolean)
+    .join(' and ');
+
+/** The cases of a step and its mode without one, in one line; empty for a step without cases. */
+export const casesText = (item) => {
+  const cases = casesOf(item.configuration);
+  if (!cases.length) return '';
+  return [
+    ...cases.map((entry, index) => `case ${index + 1} (${conditionText(entry)}): ${entry.mode}`),
+    `otherwise: ${item.mode}`,
+  ].join('; ');
+};

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright-core';
 import { browserLaunchOptions } from '../lib/browser-launch.mjs';
 import { startIdentityProvider } from '../lib/identity-provider.mjs';
-import { identityChooserFixture } from '../test/fixtures/identity-chooser.mjs';
+import { groupedChooserFixture, identityChooserFixture } from '../test/fixtures/identity-chooser.mjs';
 import { identityProviderSettings, identityProviderAssets } from '../lib/identity-provider-settings.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 import { closeServer } from './shared-browser.mjs';
@@ -127,11 +127,11 @@ test('identity chooser works without JS, enhances search/pins/recent, and suppor
   }
 });
 
-test('pinned and recent personas of two open sign-in pages are all kept', async (t) => {
+/** The provider of a chooser fixture, a page its sign-in returns to, and a browser. */
+async function openedChooser(t, { users, report, provider, params }) {
   const callback = http.createServer((req, res) => res.end('<h1>Signed in</h1>'));
   await new Promise((resolve) => callback.listen(0, '127.0.0.1', resolve));
   ownedFixture(t).add(() => closeServer(callback));
-  const { users, report, provider, params } = identityChooserFixture();
   provider.redirectUri = `http://127.0.0.1:${callback.address().port}/callback`;
   params.redirect_uri = provider.redirectUri;
   const idp = await startIdentityProvider({
@@ -143,6 +143,11 @@ test('pinned and recent personas of two open sign-in pages are all kept', async 
   const url = idp.authority(provider) + 'oauth2/authorize?' + new URLSearchParams(params);
   const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
   ownedFixture(t).add(() => browser.close());
+  return { browser, url, report };
+}
+
+test('pinned and recent personas of two open sign-in pages are all kept', async (t) => {
+  const { browser, url, report } = await openedChooser(t, identityChooserFixture());
   const context = await browser.newContext(),
     a = await context.newPage(),
     b = await context.newPage(),
@@ -173,3 +178,101 @@ test('pinned and recent personas of two open sign-in pages are all kept', async 
   });
   assert.deepEqual(errors, []);
 });
+
+for (const javaScriptEnabled of [true, false])
+  test(`every chooser group opens to its personas or a link to them (JavaScript ${javaScriptEnabled})`, async (t) => {
+    const { browser, url } = await openedChooser(t, groupedChooserFixture());
+    const context = await browser.newContext({ javaScriptEnabled }),
+      page = await context.newPage(),
+      errors = [],
+      sections = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    page.on('request', (request) => {
+      const section = new URL(request.url()).searchParams.get('personaSection');
+      if (section) sections.push(section);
+    });
+    const group = (id) => page.locator(`[data-chooser-group="${id}"]`),
+      summary = (id) => group(id).locator(':scope > summary'),
+      count = (id) => summary(id).locator('span').textContent(),
+      cards = (id) => group(id).locator('.chooser-card:visible'),
+      rest = (id) => group(id).locator('[data-chooser-group-link]');
+    const sees = async (id, number) => {
+      await cards(id)
+        .nth(number - 1)
+        .waitFor();
+      assert.equal(await cards(id).count(), number);
+    };
+    await page.goto(url);
+    if (!javaScriptEnabled) {
+      assert.equal(await count('beta'), '16 of 26');
+      await summary('beta').click();
+      await sees('beta', 16);
+      for (const [offset, id, number] of [
+        [0, 'beta', 26],
+        [0, 'gamma', 6],
+        [0, 'delta', 5],
+        [50, 'alpha', 34],
+      ]) {
+        await page.goto(`${url}&offset=${offset}`);
+        await summary(id).click();
+        await rest(id).click();
+        await page
+          .locator('.chooser-count')
+          .filter({ hasText: `of ${number} matching` })
+          .waitFor();
+        if ((await group(id).getAttribute('open')) === null) await summary(id).click();
+        await sees(id, number);
+      }
+      await page.getByRole('button', { name: 'Continue as Alpha 34', exact: true }).click();
+      await page.waitForURL('**/callback?**');
+      return;
+    }
+    // The keyboard opens a group as a click does, and the focus stays on its header while the rows load.
+    await summary('gamma').press('Enter');
+    await sees('gamma', 6);
+    assert.equal(await summary('gamma').evaluate((node) => node === document.activeElement), true);
+    await summary('delta').click();
+    await sees('delta', 5);
+    await summary('beta').click();
+    await sees('beta', 26);
+    assert.equal(await count('beta'), '26');
+    await summary('delta').click();
+    await summary('delta').click();
+    await sees('delta', 5);
+    assert.deepEqual(sections, ['gamma', 'delta', 'beta'], 'a group is loaded once');
+    // A pin draws the list again: the loaded groups stay open and the focus stays on the pin.
+    await group('gamma').locator('[data-chooser-pin="gamma-02"]').click();
+    await page.locator('[data-chooser-shortcut="pin"] [data-chooser-pin="gamma-02"]:focus').waitFor();
+    await sees('gamma', 5);
+    await sees('beta', 26);
+    assert.equal(await count('gamma'), '5');
+    await page.locator('[data-chooser-shortcut="pin"] [data-chooser-pin="gamma-02"]').click();
+    await group('gamma').locator('[data-chooser-pin="gamma-02"]:focus').waitFor();
+    await sees('gamma', 6);
+    await page.getByRole('link', { name: 'Show more', exact: true }).click();
+    await page.locator('.chooser-count').filter({ hasText: '51–71 of 71' }).waitFor();
+    await summary('alpha').click();
+    await sees('alpha', 34);
+    // A search opens the groups it finds. Its cut group loads nothing by itself; the link completes it in place.
+    await page.getByRole('searchbox').fill('member');
+    await page.locator('.chooser-count').filter({ hasText: '1–50 of 71' }).waitFor();
+    await sees('beta', 16);
+    const before = sections.length;
+    await rest('beta').click();
+    await sees('beta', 26);
+    assert.deepEqual(sections.slice(before), ['beta']);
+    assert.equal(await summary('beta').evaluate((node) => node === document.activeElement), true);
+    // A failed load says so and leaves the link; opening the group again retries.
+    await page.route('**/*personaSection=*', (route) => route.abort());
+    await summary('gamma').click();
+    await page.locator('[data-chooser-error]:not(:empty)').waitFor();
+    await rest('gamma').waitFor();
+    await page.unroute('**/*personaSection=*');
+    await summary('gamma').click();
+    await summary('gamma').click();
+    await sees('gamma', 6);
+    assert.equal(await page.locator('[data-chooser-error]').textContent(), '');
+    await page.getByRole('button', { name: 'Continue as Gamma 06', exact: true }).click();
+    await page.waitForURL('**/callback?**');
+    assert.deepEqual(errors, []);
+  });

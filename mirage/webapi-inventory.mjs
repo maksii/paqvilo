@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { reportResult } from '../lense/cli-contract.mjs';
-import { stripLastLineQuery } from './lib/strip-last-line-query.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
 // Static inventory of portal Web API (/_api) request shapes and FetchXML
 // features, compared with what the local Dataverse implementation supports.
@@ -11,8 +10,16 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { importPortal } from './lib/importer.mjs';
+import {
+  correctedField,
+  correctedNote,
+  importForInventory,
+  inventoryStateLines,
+  inventoryStateNote,
+  isProfiledField,
+} from './lib/inventory-source.mjs';
 import { importSolutionData } from './lib/solution-data.mjs';
+import { applyPlatformConfig } from './lib/platform-config.mjs';
 import { fetchLimitsOf, platformValues } from './lib/platform-settings.mjs';
 import { inventoryPortalQueries } from './query-inventory.mjs';
 import {
@@ -37,32 +44,45 @@ import {
   parseOrderBy,
   parseSelect,
 } from './lib/odata-query.mjs';
+import {
+  concreteFetch,
+  decodeQueryValue as decode,
+  extractApiExpressions,
+  PLACEHOLDER,
+  routeShape,
+  splitQuery,
+} from './lib/webapi-requests.mjs';
 import { printable } from '../lense/printable.mjs';
 import { WEBAPI_ANNOTATIONS, WEBAPI_HEADERS, WEBAPI_PREFERENCES, WEBAPI_ROUTES } from './lib/webapi-capabilities.mjs';
 
-const PLACEHOLDER = '⟦dyn⟧';
 const TEXT_EXTENSIONS = /\.(?:js|mjs|css|html?|json|txt|xml|liquid|svg)$/i;
 
 const count = (map, key, by = 1) => map.set(key, (map.get(key) ?? 0) + by);
 const sorted = (map) =>
   Object.fromEntries([...map.entries()].sort((a, b) => b[1] - a[1] || String(a[0]).localeCompare(String(b[0]))));
 
+/** The text of a file, or null for a binary one. */
+const textOf = (bytes) => (bytes.subarray(0, 8192).includes(0) ? null : bytes.toString('utf8'));
+
 async function readText(file) {
   try {
-    const bytes = await fs.readFile(file);
-    if (bytes.subarray(0, 8192).includes(0)) return null;
-    return bytes.toString('utf8');
+    return textOf(await fs.readFile(file));
   } catch {
     return null;
   }
 }
+
+const correctionOf = ({ correctedBy }) => (correctedBy === undefined ? {} : { correctedBy });
+
+/** The field of a record that a side file holds under a shorter name here. */
+const PROFILED_AS = { javascript: 'customjavascript' };
 
 /** Every authored text source the importer can see, across languages and formats. */
 function* recordTextCandidates(record, suffixes) {
   if (record.kind === 'webfile') return;
   if (record._file && /\.ya?ml$/i.test(record._file)) {
     const stem = record._file.replace(/\.ya?ml$/i, '');
-    for (const [suffix, field] of suffixes)
+    for (const [suffix, field] of suffixes.filter(([, name]) => !isProfiledField(record, PROFILED_AS[name] ?? name)))
       yield {
         readFile: `${stem}.${suffix}`,
         kind: `${record.kind}:${field}`,
@@ -73,7 +93,13 @@ function* recordTextCandidates(record, suffixes) {
   for (const [key, value] of Object.entries(record)) {
     if (key.startsWith('_') || typeof value !== 'string') continue;
     if (/\/_api\/|<fetch\b|fetchxml|odata/i.test(value))
-      yield { kind: `${record.kind}:${key}`, name: record.name, file: record._file, text: value };
+      yield {
+        kind: `${record.kind}:${key}`,
+        name: record.name,
+        file: record._file,
+        text: value,
+        ...correctedField(record, key),
+      };
   }
 }
 
@@ -83,14 +109,17 @@ function* recordCandidates(portal, suffixes) {
 
 function* webFileCandidates(portal) {
   for (const file of portal.webFiles) {
-    if (!file.file) continue; // No local attachment to scan for a blob-backed web file.
+    // No local attachment to scan for a blob-backed web file; a profile or a correction can hold the content itself.
+    if (!file.file && !file.content) continue;
     const mime = String(file.mimeType ?? '');
+    const name = file.file ?? file.fileName;
     // Inventory classification, not a URL/sanitization allowlist: font and binary
     // subtypes occur under both font/* and application/* media types.
     if ((/^image\//i.test(mime) || /font|octet-stream|pdf|zip/i.test(mime)) && !/svg/i.test(mime)) continue;
-    if (path.extname(file.file) && !TEXT_EXTENSIONS.test(file.file) && !/text|javascript|json|xml|html/i.test(mime))
-      continue;
-    yield { readFile: file.file, kind: 'webfile', name: file.name, file: file.file };
+    if (path.extname(name) && !TEXT_EXTENSIONS.test(name) && !/text|javascript|json|xml|html/i.test(mime)) continue;
+    const source = { kind: 'webfile', name: file.name, ...correctedField(file.metadata, 'filecontent') };
+    if (file.content) yield { ...source, file: file.contentSource, text: textOf(file.content) };
+    else yield { ...source, readFile: file.file, file: file.file };
   }
 }
 
@@ -102,7 +131,7 @@ function* sourceCandidates(portal, suffixes) {
 async function collectSources(portal, root) {
   const sources = [];
   const seen = new Set();
-  const add = (kind, name, file, text) => {
+  const add = ({ kind, name, file, correctedBy }, text) => {
     if (typeof text !== 'string' || !text.trim()) return;
     const digest = createHash('sha256').update(text).digest('hex');
     const key = `${kind}\u0000${file ?? name}\u0000${digest}`;
@@ -113,6 +142,7 @@ async function collectSources(portal, root) {
       name: name ?? '',
       file: file ? path.relative(root, file).replaceAll(path.sep, '/') : null,
       text,
+      ...correctionOf({ correctedBy }),
     });
   };
   const suffixes = [
@@ -125,178 +155,11 @@ async function collectSources(portal, root) {
   for (const candidate of sourceCandidates(portal, suffixes)) {
     if (candidate.readFile !== undefined) {
       const text = await readText(candidate.readFile);
-      if (text != null) add(candidate.kind, candidate.name, candidate.file, text);
-    } else add(candidate.kind, candidate.name, candidate.file, candidate.text);
+      if (text != null) add(candidate, text);
+    } else add(candidate, candidate.text);
   }
   return sources;
 }
-
-/** Read a JS string literal starting at `start` (a quote character). */
-function templateExpressionEnd(text, index) {
-  let depth = 1,
-    cursor = index + 2;
-  while (cursor < text.length && depth) {
-    if (text[cursor] === '{') depth++;
-    else if (text[cursor] === '}') depth--;
-    cursor++;
-  }
-  return cursor;
-}
-
-function readLiteral(text, start) {
-  const quote = text[start];
-  let out = '';
-  let index = start + 1;
-  while (index < text.length) {
-    const c = text[index];
-    if (c === '\\') {
-      out += text[index + 1] ?? '';
-      index += 2;
-      continue;
-    }
-    if (c === quote) return { value: out, end: index + 1 };
-    if (quote !== '`' && c === '\n') return { value: out, end: index };
-    if (quote === '`' && c === '$' && text[index + 1] === '{') {
-      out += PLACEHOLDER;
-      index = templateExpressionEnd(text, index);
-      continue;
-    }
-    out += c;
-    index++;
-  }
-  return { value: out, end: index };
-}
-
-function expressionEnd(text, index) {
-  let depth = 0,
-    cursor = index;
-  while (cursor < text.length) {
-    const ch = text[cursor];
-    if ('([{'.includes(ch)) depth++;
-    else if (')]}'.includes(ch)) {
-      if (!depth) break;
-      depth--;
-    } else if (depth === 0 && (ch === '+' || ch === ',' || ch === ';' || ch === '\n')) break;
-    cursor++;
-  }
-  return cursor;
-}
-
-/** Extend a literal through `+ expr + 'literal'` concatenations on the same statement. */
-function readConcatenation(text, end) {
-  let value = '';
-  let index = end;
-  for (let guard = 0; guard < 50; guard++) {
-    const rest = /^\s*\+\s*/.exec(text.slice(index, index + 200));
-    if (!rest) break;
-    index += rest[0].length;
-    const c = text[index];
-    if (c === "'" || c === '"' || c === '`') {
-      const literal = readLiteral(text, index);
-      value += literal.value;
-      index = literal.end;
-      continue;
-    }
-    value += PLACEHOLDER;
-    index = expressionEnd(text, index);
-  }
-  return value;
-}
-
-/** Locate /_api expressions with their literal URL template text. */
-function findApiLiteralStart(text, at) {
-  for (let i = at - 1; i >= 0 && at - i < 4000; i--) {
-    const c = text[i];
-    if ((c === "'" || c === '"') && text[i - 1] !== '\\') {
-      const lineBreak = text.lastIndexOf('\n', at);
-      return i > lineBreak ? i : -1;
-    }
-    if (c === '`' && text[i - 1] !== '\\') return i;
-    if (c === '\n' && !text.slice(Math.max(0, i - 4000), i).includes('`')) break;
-  }
-  return -1;
-}
-
-function replaceDelimited(text, open, close, replacement, standalone = false) {
-  const parts = [];
-  let cursor = 0;
-  let search = 0;
-  while (search < text.length) {
-    const start = text.indexOf(open, search);
-    if (start < 0) break;
-    if (standalone && (start === 0 || !/\s/.test(text[start - 1]))) {
-      search = start + 1;
-      continue;
-    }
-    let end = text.indexOf(close, start + open.length);
-    if (standalone)
-      while (end >= 0 && !/[\s/>]/.test(text[end + close.length] ?? '')) end = text.indexOf(close, end + 1);
-    if (end < 0) break;
-    parts.push(text.slice(cursor, start), replacement);
-    cursor = end + close.length;
-    search = cursor;
-  }
-  parts.push(text.slice(cursor));
-  return parts.join('');
-}
-
-function normalizeApiUrl(url) {
-  return replaceDelimited(replaceDelimited(url, '{{', '}}', PLACEHOLDER), '{%', '%}', '')
-    .replace(/\{\d+\}/g, PLACEHOLDER)
-    .trim();
-}
-
-function extractApiExpressions(text) {
-  const results = [];
-  const pattern = /\/_api\/[A-Za-z_]/g;
-  let match;
-  while ((match = pattern.exec(text))) {
-    const at = match.index;
-    const start = findApiLiteralStart(text, at);
-    let url;
-    if (start >= 0) {
-      const literal = readLiteral(text, start);
-      if (literal.end <= at) continue;
-      const fromApi = literal.value.indexOf('/_api/');
-      url = literal.value.slice(Math.max(fromApi, 0)) + readConcatenation(text, literal.end);
-    } else {
-      // Unquoted snippet/template URL text keeps OData string quotes, spaces and
-      // inline FetchXML; it ends at a line break, double quote or backtick.
-      const tail = /^[^"`\r\n]+/.exec(text.slice(at));
-      url = tail ? tail[0] : '/_api/';
-    }
-    results.push({ index: at, url: normalizeApiUrl(url) });
-    pattern.lastIndex = at + 6;
-  }
-  return results;
-}
-
-/** Split a query string into raw name/value pairs without breaking FetchXML values. */
-function splitQuery(query) {
-  const positions = [];
-  const pattern = /(?:^|&)([$@]?[A-Za-z][\w.]*)=/g;
-  let match;
-  while ((match = pattern.exec(query)))
-    positions.push({ name: match[1], start: match.index, valueStart: pattern.lastIndex });
-  const params = [];
-  positions.forEach((item, index) => {
-    if (item.name.toLowerCase() === 'fetchxml') {
-      params.push({ name: item.name, value: query.slice(item.valueStart) });
-      positions.length = index + 1;
-      return;
-    }
-    const end = positions[index + 1]?.start ?? query.length;
-    params.push({ name: item.name, value: query.slice(item.valueStart, end) });
-  });
-  return params;
-}
-const decode = (value) => {
-  try {
-    return /%[\da-f]{2}/i.test(value) ? decodeURIComponent(value) : value;
-  } catch {
-    return value;
-  }
-};
 
 /** Replace dynamic parts with type-appropriate stand-ins so syntax can be checked. */
 function concreteFilter(text, emptyDynamic = false) {
@@ -308,13 +171,6 @@ function concreteFilter(text, emptyDynamic = false) {
       '$100000000-0000-0000-0000-000000000000',
     )
     .replaceAll(new RegExp(PLACEHOLDER, 'g'), emptyDynamic ? '' : '00000000-0000-0000-0000-000000000000');
-}
-function concreteFetch(text) {
-  const tagsRemoved = replaceDelimited(text, '{%', '%}', '');
-  const attributesRemoved = replaceDelimited(tagsRemoved, '{{', '}}', '', true);
-  const outputsRemoved = replaceDelimited(attributesRemoved, '{{', '}}', PLACEHOLDER);
-  const expressionsRemoved = replaceDelimited(outputsRemoved, '${', '}', PLACEHOLDER).replace(/\{\d+\}/g, PLACEHOLDER);
-  return replaceDelimited(expressionsRemoved, '<!--', '-->', '');
 }
 const dynamicValue = (value) => (String(value).includes(PLACEHOLDER) ? '(dynamic)' : value);
 
@@ -593,36 +449,6 @@ function checkSyntax(primary, fallback, option, text, failures, context) {
   }
 }
 
-function classifyCollectionShape(segments) {
-  if (!segments.length) return 'collection';
-  if (segments[0] === '$count') return 'collection/$count';
-  return `other:${segments.join('/')}`;
-}
-
-function classifyEntityShape(key, segments) {
-  if (!segments.length) return /=/.test(key) ? 'entity(alternate-key)' : 'entity';
-  if (segments.at(-1) === '$ref')
-    return segments.length === 2 && /\(/.test(segments[0]) ? 'entity/navigation(key)/$ref' : 'entity/navigation/$ref';
-  if (segments.at(-1) === '$value') return 'entity/property/$value';
-  if (segments.length === 1) return 'entity/property-or-navigation';
-  return `other:${segments.join('/')}`;
-}
-
-function classifyRouteShape(entitySet, key, segments) {
-  if (entitySet === 'cloudflow') return 'cloudflow';
-  if (!key) return classifyCollectionShape(segments);
-  return classifyEntityShape(key, segments);
-}
-
-function routeShape(pathText) {
-  const clean = stripLastLineQuery(pathText);
-  const match = /^\/_api\/([A-Za-z_]\w*)(\([^)]*\))?((?:\/[^/]+)*)$/.exec(clean);
-  if (!match) return { entitySet: null, shape: 'unparsed' };
-  const [, entitySet, key, rest] = match;
-  const segments = rest.split('/').filter(Boolean);
-  return { entitySet, shape: classifyRouteShape(entitySet, key, segments) };
-}
-
 /**
  * Methods called on a site's own Web API client objects: `clientWrappers` names them (for
  * example --client-wrapper App.WebApi counts App.WebApi._get / App.WebApi.post as GET / POST).
@@ -842,7 +668,7 @@ function scanSourceApiRequests(source, state) {
     if (entitySet) count(state.entitySets, entitySet);
     count(state.routes, shape);
     count(state.features, `route.${shape}`);
-    const context = { kind: source.kind, name: source.name, file: source.file, fetchXml: [] };
+    const context = { kind: source.kind, name: source.name, file: source.file, ...correctionOf(source), fetchXml: [] };
     const params = splitQuery(query);
     oDataFeatures(params, state.features, state.failures, context);
     state.requests.push({ file: source.file, entitySet, shape, options: params.map((p) => p.name) });
@@ -910,6 +736,7 @@ function analyzeFetchSources(fetchSources, features, featureOrigins, failures, {
         kind: item.source.kind,
         name: item.source.name,
         file: item.source.file,
+        ...correctionOf(item.source),
         option: `fetchxml:${item.origin}`,
         text: xml.slice(0, 300),
         error: 'FetchXML is not well-formed after removing dynamic Liquid/JS parts',
@@ -923,6 +750,7 @@ function analyzeFetchSources(fetchSources, features, featureOrigins, failures, {
         xml: result.text,
         origin: item.origin,
         file: item.source.file,
+        ...correctionOf(item.source),
         dynamic: result.text.includes(PLACEHOLDER),
       });
     try {
@@ -937,6 +765,7 @@ function analyzeFetchSources(fetchSources, features, featureOrigins, failures, {
         kind: item.source.kind,
         name: item.source.name,
         file: item.source.file,
+        ...correctionOf(item.source),
         option: `fetchxml:${item.origin}`,
         text: xml.slice(0, 300),
         error: error.message,
@@ -982,7 +811,11 @@ function buildWebApiSettings(portal) {
   const enabledTables = settings
     .filter(([name, value]) => /\/enabled$/i.test(name) && /^true$/i.test(String(value).trim()))
     .map(([name]) => name.split('/')[1]);
-  return { enabledTables, wildcard, disabledFilter };
+  const corrected = portal.records
+    .filter(({ kind, name }) => kind === 'sitesetting' && /^Webapi\//i.test(name))
+    .map((record) => ({ name: record.name, ...correctedField(record, 'value') }))
+    .filter(({ correctedBy }) => correctedBy !== undefined);
+  return { enabledTables, wildcard, disabledFilter, corrected };
 }
 
 function buildSourceKinds(sources) {
@@ -1004,10 +837,11 @@ function unsupportedFeatures(matrix) {
 
 export async function inventoryWebApi(
   portalRoot,
-  { solutionRoots = [], includeFetchXml = false, clientWrappers = [], platform = null } = {},
+  { solutionRoots = [], includeFetchXml = false, clientWrappers = [], platform = null, ...state } = {},
 ) {
   const root = await fs.realpath(path.resolve(portalRoot));
-  const portal = await importPortal(root);
+  const source = await importForInventory(root, state);
+  const { portal } = source;
   const sources = await collectSources(portal, root);
   const features = new Map();
   const featureOrigins = new Map();
@@ -1016,15 +850,15 @@ export async function inventoryWebApi(
   const failures = [];
   const fetchSources = [];
   const requests = [];
-  const state = { entitySets, routes, features, failures, fetchSources, requests };
-  scanInventorySources(sources, clientWrappers, state);
+  const found = { entitySets, routes, features, failures, fetchSources, requests };
+  scanInventorySources(sources, clientWrappers, found);
   const { parsedFetch, fetchOrigins, fetchBlocks } = analyzeFetchSources(
     fetchSources,
     features,
     featureOrigins,
     failures,
-    // The limits that the project's platform settings give its runtime.
-    { includeFetchXml, limits: fetchLimitsOf(platformValues({ simulator: { platformDefaults: platform } })) },
+    // The limits that the project's platform settings give its runtime, which applies them in the same way.
+    { includeFetchXml, limits: fetchLimitsOf(platformValues(applyPlatformConfig({}, platform))) },
   );
   let solution = null;
   if (solutionRoots.length) {
@@ -1032,12 +866,14 @@ export async function inventoryWebApi(
     solution = buildSolutionSummary(data, entitySets);
   }
   const matrix = buildFeatureMatrix(features, featureOrigins);
-  const { enabledTables, wildcard, disabledFilter } = buildWebApiSettings(portal);
-  const templateQueries = await inventoryPortalQueries(root);
+  const { enabledTables, wildcard, disabledFilter, corrected } = buildWebApiSettings(portal);
+  const templateQueries = await inventoryPortalQueries(root, { source });
   return {
     portalRoot: root,
     ...(includeFetchXml ? { fetchBlocks } : {}),
     format: portal.format,
+    deploymentProfile: source.deploymentProfile,
+    corrections: source.corrections,
     sourceCount: sources.length,
     sourceKinds: buildSourceKinds(sources),
     webApi: {
@@ -1048,6 +884,7 @@ export async function inventoryWebApi(
         enabledTables: enabledTables.length,
         wildcardFields: wildcard,
         disableOdataFilterTrue: disabledFilter,
+        ...(corrected.length ? { corrected } : {}),
         innerError: portal.settings?.['Webapi/error/innererror'] ?? null,
       },
     },
@@ -1067,6 +904,7 @@ export async function inventoryWebApi(
     unsupported: unsupportedFeatures(matrix),
     syntaxFailures: buildSyntaxFailures(failures),
     limitations: [
+      inventoryStateNote(source),
       'Static analysis of exported text only: request URLs assembled at runtime from variables are recorded with placeholders and checked after type-appropriate substitution.',
       'Features are counted per occurrence in the exported sources (all language copies), not per executed request.',
       'Dynamic-only syntax failures need runtime evidence; static failures are real parser rejections.',
@@ -1086,6 +924,7 @@ async function main(args) {
     solutionRoots: inputs.solutionRoots,
     clientWrappers: options['client-wrapper'] ?? [],
     platform: inputs.platform,
+    ...inputs.state,
   });
   const json = options.json;
   if (json) {
@@ -1093,10 +932,13 @@ async function main(args) {
     return;
   }
   console.log(printable(`Portal source: ${result.portalRoot} (${result.format})`));
+  for (const line of [...inventoryStateLines(result), inventoryStateNote(result)]) console.log(printable(line));
   console.log(`Text sources scanned: ${result.sourceCount}`);
   console.log(
     `/_api expressions: ${result.webApi.requestExpressions} across ${Object.keys(result.webApi.entitySets).length} entity sets`,
   );
+  for (const setting of result.webApi.settings.corrected ?? [])
+    console.log(printable(`  ${setting.name}${correctedNote(setting)}`));
   console.log(`FetchXML blocks analysed: ${result.fetchXml.blocksAnalysed} (${result.fetchXml.parsed} parsed)`);
   console.log(`Features observed: ${result.supportMatrix.length}; unsupported: ${result.unsupported.length}`);
   for (const row of result.unsupported)
@@ -1105,7 +947,9 @@ async function main(args) {
     `Static syntax failures: ${result.syntaxFailures.staticFailures.length}; dynamic-only: ${result.syntaxFailures.dynamicOnly}`,
   );
   for (const failure of result.syntaxFailures.staticFailures.slice(0, 20))
-    console.log(printable(`  ${failure.file ?? failure.name} ${failure.option}: ${failure.error}`));
+    console.log(
+      printable(`  ${failure.file ?? failure.name} ${failure.option}${correctedNote(failure)}: ${failure.error}`),
+    );
   if (result.webApi.settings.wildcardFields.length)
     console.log(
       printable(

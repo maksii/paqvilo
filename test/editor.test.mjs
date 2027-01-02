@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { editorNotFound, openInEditor, resolveEditorCommand } from '../lense/panel.mjs';
-import { DEV_PROBLEM_MATCHER, DEV_READY } from '../lense/dev-messages.mjs';
+import { DEV_PROBLEM_MATCHER, readyLine } from '../lense/dev-messages.mjs';
 import { tempDirSync } from './fixture.mjs';
 
 test('tracked toolkit and demo debugger launches wait for CLI readiness and attach to their task port', () => {
@@ -19,7 +19,9 @@ test('tracked toolkit and demo debugger launches wait for CLI readiness and atta
       if (task.dependsOn) assert.ok(labels.has(task.dependsOn), task.label);
       if (!task.isBackground) continue;
       assert.deepEqual(task.problemMatcher, DEV_PROBLEM_MATCHER, task.label);
-      assert.ok(new RegExp(task.problemMatcher.background.endsPattern).test(DEV_READY));
+      assert.ok(
+        new RegExp(task.problemMatcher.background.endsPattern).test(readyLine('lense', 'https://portal.example.com/a')),
+      );
       assert.ok(!new RegExp(task.problemMatcher.pattern.regexp).test('paqvilo: terminal-only diagnostic'));
     }
     for (const launch of launches.filter((launch) => launch.request === 'attach' && launch.preLaunchTask)) {

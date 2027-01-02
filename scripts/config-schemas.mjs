@@ -1,13 +1,19 @@
-// Writes the JSON Schemas of the configuration files into schemas/ from the settings table.
+// Writes the JSON Schemas of the configuration files into schemas/: from the settings table, and for a corrections file from
+// the words of its reader.
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { format, resolveConfig } from 'prettier';
 import { isEntryPoint } from '../lense/entry-point.mjs';
 import { catalogueSchema, projectSchema } from './config-schema-shapes.mjs';
+import { correctionsSchema } from './corrections-schema-shape.mjs';
 import { answerHelp } from './script-help.mjs';
 
 const FOLDER = new URL('../schemas/', import.meta.url);
-const SCHEMAS = { 'catalogue.schema.json': catalogueSchema, 'project.schema.json': projectSchema };
+const SCHEMAS = {
+  'catalogue.schema.json': catalogueSchema,
+  'project.schema.json': projectSchema,
+  'corrections.schema.json': correctionsSchema,
+};
 
 /** The generated files: `{ name, file, text }`, formatted as the repository formats JSON. */
 export async function schemaFiles() {
@@ -25,8 +31,8 @@ async function main(args) {
     name: 'config-schemas',
     options: ['--check'],
     usage: `Usage: node scripts/config-schemas.mjs [--check]
-  (no option)   rewrite schemas/catalogue.schema.json and schemas/project.schema.json
-  --check       fail when a schema differs from the settings table; writes nothing
+  (no option)   rewrite the files in schemas/
+  --check       fail when a schema differs from what the readers take; writes nothing
   --help        print this help`,
   });
   for (const { name, file, text } of await schemaFiles()) {

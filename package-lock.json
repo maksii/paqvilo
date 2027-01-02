@@ -18,6 +18,7 @@
         "playwright-core": "1.66.1",
         "pngjs": "7.0.0",
         "sanitize-html": "2.19.0",
+        "underscore": "1.13.8",
         "yaml": "2.9.1"
       },
       "bin": {
@@ -5056,6 +5057,12 @@
       "engines": {
         "node": ">=14"
       }
+    },
+    "node_modules/underscore": {
+      "version": "1.13.8",
+      "resolved": "https://registry.npmjs.org/underscore/-/underscore-1.13.8.tgz",
+      "integrity": "sha512-DXtD3ZtEQzc7M8m4cXotyHR+FAS18C64asBYY5vqZexfYryNNnDc02W4hKg3rdQuqOYas1jkseX0+nZXjTXnvQ==",
+      "license": "MIT"
     },
     "node_modules/unrs-resolver": {
       "version": "1.13.0",

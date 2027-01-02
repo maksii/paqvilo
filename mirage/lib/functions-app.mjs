@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runSync } from '../../lense/child-output.mjs';
+import { parseJsonc } from '../../lense/jsonc.mjs';
 import { compileCached, compileCacheKey, fileDigest } from './compile-cache.mjs';
 import { buildEnvironment } from './clr-dotnet.mjs';
 import { maskingOf, valueMask } from './companion-redaction.mjs';
@@ -18,16 +19,12 @@ const COMPILE_GUARD_MS = 600_000;
 
 const read = (file) => fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, '');
 /** host.json and local.settings.json may hold comments and trailing commas, which the Functions host accepts. */
-export function parseSettingsJson(text) {
-  const tokens = /("(?:[^"\\]|\\.)*")|\/\/[^\n]*|\/\*[^]*?\*\//g;
-  const plain = text.replaceAll(tokens, (_, string) => string ?? ' ');
-  return JSON.parse(plain.replaceAll(/("(?:[^"\\]|\\.)*")|,(?=\s*[}\]])/g, (_, string) => string ?? ''));
-}
+export { parseJsonc as parseSettingsJson };
 function settingsFile(directory, name) {
   const file = path.join(directory, name);
   if (!fs.existsSync(file)) return {};
   try {
-    return parseSettingsJson(read(file));
+    return parseJsonc(read(file));
   } catch {
     // The parser's own message quotes the text around the mistake, which can be a secret.
     throw new Error(`${name} of the Functions project is not valid JSON.`);

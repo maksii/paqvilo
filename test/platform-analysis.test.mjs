@@ -209,7 +209,7 @@ test('an inherited catalogue must be local and identify an existing site unambig
   const project = path.join(root, 'project.yml');
   for (const [metadata, message] of [
     ['extends: catalogue.yml\nsite: missing', /Unknown site/],
-    ['extends: catalogue.yml\ncatalogue: catalogue.yml', /either catalogue or extends/],
+    ['catalogue: catalogue.yml', /'catalogue' was removed: rename it to 'extends'/],
     ['extends: https://unreachable.invalid/private', /local file/],
     ['extends: broken.yml', /not valid YAML/],
   ]) {
@@ -662,4 +662,50 @@ test('a field list that names a bound navigation only in another letter case is 
     [{ file: 'other/sitesetting.yml', field: 'value' }],
   );
   assert.match(reported[0].message, /Listed: x_region; sent: x_Region\.$/);
+});
+
+// @test-kind unproven: the table of a binding is read from the page code; the refusal of another letter case itself is the observation above
+test('a bound navigation counts only for the table that its request addresses', (t) => {
+  const setting = (table, value) => `- name: Webapi/${table}/fields\n  value: ${value}\n`;
+  const send = (set, body) =>
+    `fetch("/_api/${set}", { method: "POST", body: JSON.stringify({ ${body} }) }).then(() => {});\n`;
+  const lower = '"x_contact@odata.bind": "/contacts(1)"';
+  const upper = '"x_Contact@odata.bind": "/contacts(1)"';
+  const cases = {
+    // The member list holds the name as the member request sends it; the note list does not name the column at all.
+    'other-table': [
+      setting('x_member', 'x_name,x_contact') + setting('x_note', 'x_name'),
+      send('x_members', lower) + send('x_notes', upper),
+    ],
+    'own-table': [setting('x_member', 'x_name,x_contact') + setting('x_note', 'x_name'), send('x_members', upper)],
+    // What another list holds says nothing of a request whose table is known.
+    'unresolved-other': [
+      setting('x_member', 'x_name,x_contact') + setting('x_note', '${FIELDS}'),
+      send('x_members', upper),
+    ],
+    'constant-name': [
+      setting('x_member', 'x_name,x_contact') + setting('x_note', 'x_name'),
+      `const OWNER = "x_Contact@odata.bind";\n` + send('x_members', '[OWNER]: "/contacts(1)"'),
+    ],
+    'unknown-table': [
+      setting('x_member', 'x_name,x_contact') + setting('x_note', 'x_name'),
+      `export const body = { ${upper} };\n`,
+    ],
+  };
+  const files = Object.entries(cases).flatMap(([id, [settings, code]]) => [
+    [`${id}/sitesetting.yml`, settings],
+    [`${id}/page.js`, code],
+  ]);
+  const root = fixture(t, Object.fromEntries(files));
+  const { findings } = analyzeProject(null, {
+    sourceRoots: Object.keys(cases).map((id) => ({ id, path: path.join(root, id) })),
+  });
+  const reported = findings.filter(({ ruleId }) => ruleId === 'PP-API-005');
+  assert.deepEqual(reported.map(({ file }) => file.split('/')[0]).toSorted(), [
+    'constant-name',
+    'own-table',
+    'unknown-table',
+    'unresolved-other',
+  ]);
+  for (const { message } of reported) assert.match(message, /Listed: x_contact; sent: x_Contact\.$/);
 });

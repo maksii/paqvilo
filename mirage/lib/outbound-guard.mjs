@@ -7,45 +7,18 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { runSync } from '../../lense/child-output.mjs';
 import { environmentValue, mergeEnvironments } from '../../lense/environment-names.mjs';
-import { compileCached, compileCacheKey, compilerIdentity } from './compile-cache.mjs';
-import { dotnetCompile } from './clr-dotnet.mjs';
 import { dotnetToolchain } from './clr-toolchain.mjs';
+import { buildDotnetHook } from './dotnet-startup-hook.mjs';
 
 const NODE_GUARD = fileURLToPath(new URL('./outbound-guard-node.cjs', import.meta.url));
-const HOOK_SOURCE = fileURLToPath(new URL('./outbound-guard-hook.cs', import.meta.url));
-const HOOK_FILE = 'PaqviloOutboundGuard.dll';
-// hang guard only: the compiler needs a second
-const COMPILE_GUARD_MS = 120_000;
+const HOOK = {
+  source: fileURLToPath(new URL('./outbound-guard-hook.cs', import.meta.url)),
+  file: 'PaqviloOutboundGuard.dll',
+  label: 'The outbound guard for .NET companion services',
+};
 const REPORT_POLL_MS = 500;
 const MAX_REPORTS = 100; // per service
 const MAX_REPORT_CHARS = 500;
-
-/** Compiles the startup hook into `into`. The SDK's own netstandard reference needs no package download. */
-function buildHook(toolchain, into, run) {
-  const compile = [path.join(toolchain.sdkDirectory, 'ref', 'netstandard.dll')];
-  const inputs = { csc: path.join(toolchain.sdkDirectory, 'Roslyn', 'bincore', 'csc.dll'), compile };
-  compileCached({
-    key: compileCacheKey(['outbound-guard/1', compilerIdentity(inputs.csc), fs.readFileSync(HOOK_SOURCE)]),
-    files: [HOOK_FILE],
-    into,
-    build(folder) {
-      const out = path.join(folder, HOOK_FILE);
-      const build = dotnetCompile(toolchain, inputs, {
-        out,
-        target: 'library',
-        sources: [HOOK_SOURCE],
-        run,
-        timeout: COMPILE_GUARD_MS,
-      });
-      if (build.error || build.status !== 0)
-        throw new Error(
-          'The outbound guard for .NET companion services did not compile: ' +
-            String(build.error?.message ?? build.stdout + build.stderr).trim(),
-        );
-    },
-  });
-  return path.join(into, HOOK_FILE);
-}
 
 const PROXY_VARIABLE = /^(?:(?:https?|all)_proxy|node_use_env_proxy)$/i;
 /** The proxy settings in `env` the guard takes away: a proxy, also one on loopback, forwards requests to other hosts. */
@@ -102,7 +75,7 @@ export function outboundGuard(rewrites, { toolchain = dotnetToolchain(), run = r
   try {
     // Without an SDK the hook is a missing file: .NET then refuses to start the process instead of running it unguarded.
     hook = toolchain
-      ? buildHook(toolchain, folder, run)
+      ? buildDotnetHook(HOOK, { toolchain, into: folder, run })
       : path.join(folder, 'outbound-loopback-only-needs-a-dotnet-sdk-10-or-later.dll');
   } catch (error) {
     close();

@@ -1,7 +1,6 @@
 // @test-kind contract: single-valued lookup requests keep their HTTP result and persisted data inside a multipart batch.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { observedConfig } from '../lib/project-config.mjs';
 import { emptyState } from '../lib/data.mjs';
 import { jsonRequests, signedInDataverse } from './support/signed-in-dataverse.mjs';
 import { start, ITEM } from './dataverse-b3-fixture.mjs';
@@ -153,27 +152,6 @@ async function lookupRequests(t, state, observed) {
 const query = 'widgets?$select=name&$expand=';
 const withList = (name) => `${name}($select=name;$expand=listid($select=name))`;
 
-test('multiple expanded lookups each return their nested list in one request', async (t) => {
-  const send = await lookupRequests(t, catalog(), observedConfig({ dataverseExpandLimit: 'root' }));
-  for (const request of [send, inBatch(send)]) {
-    for (const count of [9, 13, 15]) {
-      const names = terms.slice(0, count);
-      const expanded = names.map(withList);
-      const result = await request('GET', query + expanded.join(','));
-      assert.equal(result.status, 200, JSON.stringify(result.json?.error));
-      assert.equal(result.json.value.length, 1);
-      const [row] = result.json.value;
-      for (const name of names) {
-        assert.equal(row[name].name, name);
-        assert.equal(row[name].listid.name, 'Shared list');
-      }
-    }
-    const refused = await request('GET', query + terms.join(','));
-    assert.equal(refused.status, 400);
-    assert.equal(refused.json.error.code, '0x80040203');
-  }
-});
-
 // @test-kind contract: platform.QueryLinkEntityLimit also bounds the joins of $expand; a raised limit is not recorded
 test('a raised join limit of the organization counts for $expand as for FetchXML', async (t) => {
   const state = catalog();
@@ -198,12 +176,7 @@ test('a raised join limit of the organization counts for $expand as for FetchXML
 test('joined collection reads count nested links while a keyed read can project sixteen lookups', async (t) => {
   const state = catalog();
   const id = state.tables.widget[0].widgetid;
-  assert.doesNotThrow(() => observedConfig({ dataverseExpandLimit: 'joined' }));
-  const send = await lookupRequests(
-    t,
-    state,
-    observedConfig({ dataverseExpandLimit: 'joined', evidence: 'Invented joined query fixture' }),
-  );
+  const send = await lookupRequests(t, state);
   const nested = terms.map(withList);
   for (const request of [send, inBatch(send)]) {
     const fifteen = [...nested.slice(0, 7), terms[7]];

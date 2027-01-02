@@ -1,80 +1,88 @@
 // What one startup dataset added to a state (provenance.datasetSliceDetails[id]), so that a later start can tell
 // whether the pack still answers the same dataset, and a refresh can take back exactly what the dataset brought.
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { isDatasetPermission } from './dataset-permissions.mjs';
-import { configuredRules } from './permission-source.mjs';
+import { rowVersionFloor } from './record-tables.mjs';
 
-const OPTIONS = { profile: null, seed: null, counts: {}, patchRows: false, groupMetadata: 'existing' };
-/** The options that decide what a dataset contains, as recorded and compared; a default says nothing. */
+const OPTIONS = {
+  profile: null,
+  seed: null,
+  counts: {},
+  patchRows: false,
+  groupMetadata: 'existing',
+  temporary: false,
+};
+/** A file can set its own patchRows, so both true and false are profile overrides. */
 export const sliceOptions = (item) =>
   Object.fromEntries(
-    Object.entries(OPTIONS)
+    Object.entries(item.file ? { ...OPTIONS, patchRows: undefined } : OPTIONS)
       .filter(([key, initial]) => item[key] !== undefined && !isDeepStrictEqual(item[key], initial))
       .map(([key]) => [key, structuredClone(item[key])]),
   );
 
+// What a pack gets to make a dataset. Mirage does not know them for one that a caller holds.
+const GENERATED_FROM = new Set(['profile', 'seed', 'counts']);
+/** The parts of a receipt that the merge knows before. `given` says that the caller held the dataset, and no pack made it. */
+export const sliceReceipt = (version, item, given = false) => ({
+  ...(version === undefined ? {} : { version }),
+  options: sliceOptions(item),
+  ...(given ? { given } : {}),
+});
+
 export const roleKey = ({ contactId, roleId }) => `${contactId}:${roleId}`.replace(/[{}]/g, '').toLowerCase();
-const subgroups = (group) => (group.subgroups ?? []).map(({ id }) => `${group.id}/${id}`);
+export const ruleDigest = (rule) => createHash('sha256').update(JSON.stringify(rule)).digest('hex').slice(0, 16);
 
-// The IDs of everything a dataset can add besides rows and rules.
-function contents(state) {
-  const catalog = state.personaCatalog ?? {};
-  const ids = (entries, field = 'id') => (entries ?? []).map((entry) => entry[field]);
-  return {
-    mappings: Object.keys(state.mappings ?? {}),
-    permissions: ids(configuredRules(state).filter((rule) => rule.id && !isDatasetPermission(rule))),
-    contactRoles: (state.simulator?.contactRoles ?? []).map(roleKey),
-    groups: ids(catalog.groups),
-    subgroups: (catalog.groups ?? []).flatMap(subgroups),
-    personas: ids(catalog.personas, 'key'),
-    contexts: ids(catalog.contexts),
-    scenarios: ids(catalog.scenarios),
-  };
+/**
+ * Notes in the receipt of a temporary slice what tells its rows and rules from ones that changed since: every later write
+ * of a row gets a higher version than the state has now.
+ */
+export function markTemporary(state, id) {
+  const receipt = state.provenance.datasetSliceDetails[id];
+  const ids = new Set(receipt.pluginIds);
+  const rules = (state.plugins ?? []).filter((rule) => ids.has(rule.id)).map((rule) => [rule.id, ruleDigest(rule)]);
+  receipt.asApplied = { rowVersion: state.rowVersion ?? 0, rules: Object.fromEntries(rules) };
 }
 
-/** Records the additions of one merge into `state`; `row` is called for each row it adds. */
-export function sliceRecorder(state) {
-  const before = contents(state);
-  const rows = {};
-  return {
-    row(table, key) {
-      rows[table] ??= [];
-      rows[table].push(key);
-    },
-    /** The keys of the rows added to a table so far. */
-    keys: (table) => new Set(rows[table]),
-    additions(result) {
-      const added = Object.entries(contents(result)).map(([section, ids]) => {
-        const earlier = new Set(before[section]);
-        return [section, ids.filter((id) => !earlier.has(id))];
-      });
-      return {
-        // One string for each table: a list of many thousand short strings costs far more in every state copy.
-        rows: Object.fromEntries(Object.entries(rows).map(([table, keys]) => [table, keys.join('\n')])),
-        ...Object.fromEntries(added.filter(([, ids]) => ids.length)),
-      };
-    },
+/** What changed since the slice was applied. `sameDates(table, row)`: only the moves of record dates wrote the row. */
+export const changedSince = ({ asApplied: { rowVersion, rowVersions, rules } }, sameDates = () => false) => ({
+  row: (table, key, row) =>
+    !isVersionKnown({ rowVersion, rowVersions }, table, key, row.versionnumber) && !sameDates(table, row),
+  rule: (rule) => rules[rule.id] !== ruleDigest(rule),
+});
+
+// Since the slice was applied, no person wrote a row with this version.
+const isVersionKnown = ({ rowVersion, rowVersions }, table, key, version) =>
+  version != null && (rowVersionFloor(version) <= rowVersion || rowVersions?.[`${table}\n${key}`] === version);
+
+/**
+ * For changes of other datasets, which are no change by a person: answers a function that notes the version `next` which they
+ * gave a row of a temporary dataset.
+ */
+export function versionNotes(state) {
+  const temporary = Object.values(state.provenance?.datasetSliceDetails ?? {}).filter(({ asApplied }) => asApplied);
+  for (const receipt of temporary)
+    receipt.asApplied = { ...receipt.asApplied, rowVersions: { ...receipt.asApplied.rowVersions } };
+  return ({ table, key, version, next }) => {
+    for (const { asApplied, added } of temporary)
+      if (Object.hasOwn(added.supplied, table) && isVersionKnown(asApplied, table, key, version))
+        asApplied.rowVersions[`${table}\n${key}`] = next;
   };
 }
-
-/** The recorded row keys by table, or null for a receipt of an earlier toolkit. */
-export const sliceRows = (receipt) =>
-  receipt?.added
-    ? new Map(Object.entries(receipt.added.rows).map(([table, keys]) => [table, new Set(keys.split('\n'))]))
-    : null;
 
 const versionText = (version) => (version === undefined || version === null ? 'none' : String(version));
 const optionText = (options) => JSON.stringify(options ?? {});
 
 /**
- * The drift of one applied dataset, or null. `current` is its version in the loaded pack (undefined when unknown) and
- * `options` the options of the startup profile. An older receipt has no options and is compared by version only.
+ * The drift of one applied dataset, or null. `version` is the one in the loaded pack (undefined when unknown) and `options`
+ * are those of the startup profile.
  */
 export function sliceDrift(id, receipt, { version, options }) {
-  const stored = receipt.version ?? receipt.provenance?.version;
+  const stored = receipt.version;
   const changes = [];
   if (stored !== undefined && version !== undefined && String(stored) !== String(version)) changes.push('version');
-  if (receipt.options && options && !isDeepStrictEqual(receipt.options, options)) changes.push('options');
+  const known = (given) => Object.entries(given ?? {}).filter(([key]) => !receipt.given || !GENERATED_FROM.has(key));
+  const isSame = isDeepStrictEqual(Object.fromEntries(known(receipt.options)), Object.fromEntries(known(options)));
+  if (!isSame) changes.push('options');
   if (!changes.length) return null;
   const parts = [];
   if (changes.includes('version'))

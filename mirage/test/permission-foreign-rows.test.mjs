@@ -78,11 +78,7 @@ for (const [pipeline, step] of [
   ['native-classic', false],
 ])
   test(`no filter of a request reaches a foreign row (${pipeline}, ${step ? 'with' : 'without'} a step)`, async (t) => {
-    // With its values, the answer of an $apply shows whose rows it read.
-    const observed = {
-      webApiApply: 'local',
-      ...(pipeline === 'default' ? {} : { tablePermissionQueryPipeline: pipeline }),
-    };
+    const observed = pipeline === 'default' ? {} : { tablePermissionQueryPipeline: pipeline };
     const site = await joinedViewSite(t, { views, liquid, edit, files, observed });
     if (!step)
       site.app.store.setPluginPipeline(
@@ -109,11 +105,15 @@ for (const [pipeline, step] of [
       assert.deepEqual([segment.status, JSON.parse(segment.body).error.cdscode], [400, '0x80060888'], condition);
       assert.doesNotMatch(segment.body, /F2/, condition);
       if (condition.includes('/')) continue;
-      const grouped = await api({ $apply: `filter(${condition})/groupby((x_name))` });
-      assert.deepEqual(rows(grouped.value), own, condition);
-      const counted = await api({ $apply: `filter(${condition})/aggregate($count as total)` });
-      // The portal answers an aggregate with one object for each row.
-      assert.equal(counted.value.length, own.length, condition);
+      // The portal answers an $apply with one empty object for each row it read: their number shows whose rows those are.
+      for (const transformation of ['groupby((x_name))', 'aggregate($count as total)']) {
+        const applied = await api({ $apply: `filter(${condition})/${transformation}` });
+        assert.deepEqual(
+          applied.value,
+          own.map(() => ({})),
+          `${condition} ${transformation}`,
+        );
+      }
     }
     for (const [index, entry] of FETCH.entries()) {
       const [condition, own] = entry;

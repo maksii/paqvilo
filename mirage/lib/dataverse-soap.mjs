@@ -48,7 +48,7 @@ import { queryExpressionXml, recordCountsXml, resultsetXml, rolePrivilegesXml } 
 import { managedPropertyName, relationshipsOf } from './dataverse-standard.mjs';
 import { parameterTypesOf, resultsOf } from './dataverse-soap-registry.mjs';
 import { associationRequestBinding } from './plugin-association.mjs';
-import { assertParentCustomer, lookupReferenceTable } from './reference-target.mjs';
+import { assertParentCustomer, writtenReferenceTable } from './reference-target.mjs';
 import { captureSdkResponseAsync } from './plugin-response.mjs';
 import { soapSdkResults } from './dataverse-soap-sdk-values.mjs';
 import { withPluginRequestTag } from './plugin-request-tag.mjs';
@@ -450,6 +450,7 @@ async function web(
       bypassStepIds: s.bypassStepIds ?? [],
       systemParameters: s.systemParameters,
       sdkReferences: true,
+      sdkOperation,
       sdkQuery,
       sdkColumns,
       sdkTarget,
@@ -503,9 +504,10 @@ function lookupNav(store, mapping, attribute, table) {
   return navigations.find((nav) => relationships[nav].entity === table) ?? navigations[0] ?? attribute;
 }
 
-/** The table a lookup reference is looked up in, with the navigation to it. */
-function lookupReference(s, mapping, name, reference) {
-  const table = lookupReferenceTable(s.api.store, mapping, name, reference.logicalName);
+/** The table a lookup reference is looked up in, with the navigation to it; `write` as writtenReferenceTable reads it. */
+function lookupReference(s, mapping, name, { logicalName, id }, write) {
+  const table = writtenReferenceTable(s.api.store, mapping, name, { name: logicalName, id }, write);
+  if (!table) throw invalid(`The lookup ${name} names no entity.`, '0x80048d19');
   assertParentCustomer(mapping, name, mappingOf(s.api, table).logicalName);
   return { table, nav: lookupNav(s.api.store, mapping, name, table) };
 }
@@ -545,7 +547,7 @@ function jsonValue(v, name) {
 }
 
 // Entity attributes as a Web API body: lookups become nav@odata.bind, everything else is a plain property.
-function attributesJson(s, entity) {
+function attributesJson(s, entity, operation) {
   if (entity.relatedEntities?.length)
     throw new DataError(
       'SOAP Entity.RelatedEntities requires a qualified graph-write adapter.',
@@ -554,8 +556,9 @@ function attributesJson(s, entity) {
     );
   const mapping = mappingOf(s.api, entity.logicalName);
   const out = {};
+  const write = { operation, columns: [...(entity.attributes ?? new Map()).keys()] };
   for (const [name, value] of entity.attributes ?? [])
-    if (!isDerivedColumn(s, mapping, name)) writeAttributeJson(s, entity, mapping, out, name, value);
+    if (!isDerivedColumn(s, mapping, name)) writeAttributeJson(s, entity, mapping, out, name, value, write);
   return out;
 }
 
@@ -573,13 +576,15 @@ function isDerivedColumn(s, mapping, name) {
   return base !== undefined && fieldKind(columnOf(s, mapping.logicalName, base)) === 'money';
 }
 
-function writeAttributeJson(s, entity, mapping, out, name, value) {
+function writeAttributeJson(s, entity, mapping, out, name, value, write) {
   const { store } = s.api;
   if (value?.type === 'EntityReference') {
     if (value.id == null && !value.keyAttributes?.size) out[`${lookupNav(store, mapping, name)}@odata.bind`] = null;
-    else if (!value.logicalName) throw invalid(`The lookup ${name} names no entity.`, '0x80048d19');
+    // An empty name is recorded for the messages that write rows; no name at all is not.
+    else if (value.logicalName == null || (value.logicalName === '' && !write.operation))
+      throw invalid(`The lookup ${name} names no entity.`, '0x80048d19');
     else {
-      const { table, nav } = lookupReference(s, mapping, name, value);
+      const { table, nav } = lookupReference(s, mapping, name, value, write);
       out[`${nav}@odata.bind`] = `/${setOf(s.api, table)}(${recordKey(s, value, 'lookup')})`;
     }
   } else if (value == null) {
@@ -768,7 +773,7 @@ const partitionQuery = (s) => (s.partitionId == null ? {} : { partitionId: s.par
 
 async function createRow(s, entity) {
   const result = await web(s, 'POST', setOf(s.api, entity.logicalName), {
-    body: attributesJson(s, entity),
+    body: attributesJson(s, entity, 'create'),
     sdkCreateId: entity.id,
     sdkOperation: 'create',
     sdkEntity: entity.logicalName,
@@ -830,7 +835,7 @@ async function retrieveMany(s, query) {
 
 async function updateRow(s, entity) {
   await web(s, 'PATCH', rowPath(s, entity, 'Update'), {
-    body: attributesJson(s, entity),
+    body: attributesJson(s, entity, 'update'),
     headers: { 'if-match': '*' },
     sdkOperation: 'update',
     sdkEntity: entity.logicalName,
@@ -850,7 +855,7 @@ function bulkAction(s, message, targets, rowOf) {
 
 const updateRows = (s, entities) =>
   bulkAction(s, 'UpdateMultiple', entities, (mapping, entity) => ({
-    ...entityRow(s, entity),
+    ...entityRow(s, entity, 'bulk'),
     [mapping.idColumn]: requireId(s.api, entity, 'UpdateMultiple'),
   }));
 
@@ -865,7 +870,7 @@ function bulkKey(s, mapping, target) {
 
 // A row to create or upsert: named by its key attributes, as Upsert, else by its own id when it has one.
 function bulkRow(s, mapping, entity) {
-  const row = entityRow(s, entity);
+  const row = entityRow(s, entity, 'bulk');
   if (entity.keyAttributes?.size) Object.assign(row, bulkKey(s, mapping, entity));
   else if (entity.id && entity.id !== EMPTY_GUID) row[mapping.idColumn] = entity.id;
   return row;
@@ -983,7 +988,7 @@ async function upsertRow(s, target) {
   const keyed = target.keyAttributes?.size > 0;
   const key = keyed || !id ? pathKey(keyPredicate(s, target)) : id;
   const result = await web(s, 'PATCH', `${mapping.entitySet}(${key})`, {
-    body: attributesJson(s, target),
+    body: attributesJson(s, target, 'upsert'),
     prefer: RETURN_REPRESENTATION,
     ...(keyed && id ? { sdkCreateId: id } : {}),
   });
@@ -1112,6 +1117,10 @@ function bypassed(s, params) {
   };
 }
 
+// The table a request names, by its target or by its query.
+const tableOf = (params) =>
+  (params.get('Target') ?? params.get('EntityMoniker'))?.logicalName ?? queriedTable(params.get('Query')) ?? null;
+
 // One dataverse span per SOAP message (D-R3-8), an ExecuteMultiple or ExecuteTransaction item included: named by the
 // message and its table, with the SOAP operation, the query kind and the item index; the parameters and the results are
 // captured at full. A fault fails the span with its error.
@@ -1121,7 +1130,7 @@ function runRequest(base, request, requestIndex) {
   const { name, params } = request;
   const target = params.get('Target') ?? params.get('EntityMoniker');
   const query = params.get('Query');
-  const entity = target?.logicalName ?? queriedTable(query) ?? null;
+  const entity = tableOf(params);
   let recordId = null;
   try {
     recordId = idOf(base.api, target) ?? null;
@@ -1152,6 +1161,12 @@ function runRequest(base, request, requestIndex) {
 
 // The request's own operation context and tag (a batch member included).
 function runTaggedRequest(base, request) {
+  const { store } = base.api;
+  // After a wait for a row the message begins again (data.mjs startAgainAfterWait).
+  if (!store.startAgainAfterWait) return runTaggedRequestOnce(base, request);
+  return store.startAgainAfterWait(() => runTaggedRequestOnce(base, request));
+}
+function runTaggedRequestOnce(base, request) {
   const tagged = request.params.has('tag') ? { tag: request.params.get('tag')?.value ?? null } : {};
   if (request.params.has('tag') && request.params.get('tag')?.type !== 'string')
     throw invalid('tag requires a String value.');
@@ -1569,6 +1584,7 @@ async function runRequestCore(base, { name, params }) {
     case 'ExecuteTransaction': {
       const { collection, transaction, continueOnError, returnResponses } = batchOptions(name, p);
       const outcomes = await runMany(s, collection, { continueOnError, transaction });
+      if (!transaction) s.onItems?.(failedItems(s, collection, outcomes));
       return batchReply(name, transaction, outcomes, returnResponses);
     }
     default: {
@@ -1763,8 +1779,8 @@ const primaryTable = (api, name) => {
   }
 };
 
-const entityRow = (s, entity) => ({
-  ...attributesJson(s, entity),
+const entityRow = (s, entity, operation) => ({
+  ...attributesJson(s, entity, operation),
   '@odata.type': `Microsoft.Dynamics.CRM.${entity.logicalName}`,
 });
 
@@ -1899,6 +1915,27 @@ function faultParts(error, c) {
   };
 }
 
+// A fault as the log of the listener names it: its message and table, and its place when it is an item of a batch. The text
+// of an unexpected error is the error's own here, which the answer hides. Every fault answers 500, so a refusal that the Web API
+// answers with a 4xx says itself that it is a warning.
+const faultFacts = (request, error, c, itemIndex) => ({
+  ...error?.details?.permissionDiagnostic,
+  ...(itemIndex === undefined ? {} : { itemIndex }),
+  ...(request ? { operation: request.name, table: tableOf(request.params) } : {}),
+  errorCode: faultParts(error, c).hex,
+  status: 500,
+  ...(error instanceof DataError && error.status < 500 ? { severity: 'warning' } : {}),
+  message: error?.message,
+});
+const failedItems = (c, collection, outcomes) =>
+  outcomes.filter((o) => o.error).map(({ index, error }) => faultFacts(collection[index], error, c, index));
+// The fault of a whole request. That of a transaction is the fault of its item that failed.
+function requestFault(request, error, c) {
+  const index = error?.faultedRequestIndex;
+  const item = index === undefined ? null : request?.params.get('Requests')?.items?.[index];
+  return item ? faultFacts(item, error, c, index) : faultFacts(request, error, c);
+}
+
 // Signed 32-bit form of a Dataverse hex code (0x80040217 -> -2147220969).
 function signed(hex) {
   const value = Number.parseInt(hex, 16);
@@ -1985,7 +2022,8 @@ function faultEnvelope(error, c, api) {
 
 /**
  * Answers one SOAP request. `c` carries the router's resolved context: { method, headers, bodyText or bodyBuffer, user, caller, identity,
- * origin, version, requestId, share: (name, body, context) => the sharing action of that name }. Returns { status, headers, body } with an XML body; faults are HTTP 500.
+ * origin, version, requestId, share: (name, body, context) => the sharing action of that name, onMessage(name), onFault(facts) for
+ * a request that fails, onItems(facts[]) for the items of an ExecuteMultiple that failed }. Returns { status, headers, body } with an XML body; faults are HTTP 500.
  */
 export async function handleSoap(c, api) {
   const xml = (status, body) => ({ status, headers: { 'content-type': 'text/xml; charset=utf-8' }, body });
@@ -2000,6 +2038,7 @@ export async function handleSoap(c, api) {
   // fault is its error (D-R3-4, D-R3-8).
   const traces = api.store?.traces;
   const root = traces?.enabled ? traces.current() : null;
+  let running = null;
   try {
     // The router passes the raw body bytes; a caller with text already decoded passes bodyText instead.
     const bodyText = c.bodyText ?? (c.bodyBuffer ? Buffer.from(c.bodyBuffer).toString('utf8') : '');
@@ -2011,10 +2050,13 @@ export async function handleSoap(c, api) {
       requestId: c.requestId,
       share: c.share,
       soapOperation: parsed.operation,
+      onItems: c.onItems,
       ...actingAs(c, api, parsed.headers),
     };
     root?.set({ soapOperation: parsed.operation });
     const named = (request) => {
+      running = request;
+      c.onMessage?.(request.name);
       root?.set({ message: request.name, query: queryKind(request.params.get('Query')) });
       return request;
     };
@@ -2042,6 +2084,7 @@ export async function handleSoap(c, api) {
         details: { errorCode: code, faultedRequestIndex: error?.faultedRequestIndex },
       });
     }
+    c.onFault?.(requestFault(running, error, c));
     return xml(500, faultEnvelope(error, c, api));
   }
 }

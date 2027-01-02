@@ -206,7 +206,7 @@ test(
       // Above the shared framework's System.Web facade (4.0.0.0) and Formatters stub (8.1.0.0), so these copies are bound.
       assert.deepEqual(assets['System.Web.dll'], { assemblyVersion: '4.0.0.1' });
       assert.deepEqual(assets['System.Runtime.Serialization.Formatters.dll'], { assemblyVersion: '10.0.0.0' });
-      assert.ok(assets['paqvilo-plugin-host.exe'], 'the host is listed');
+      assert.ok(assets['paqvilo-plugin-host.dll'], 'the host is listed');
       assert.equal(
         assets['Compat.dll'],
         undefined,

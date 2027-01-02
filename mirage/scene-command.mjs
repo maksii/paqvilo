@@ -46,4 +46,4 @@ async function run({ values, positionals }, print) {
   for (const scene of scenes) print(printable(sceneLine(scene)));
 }
 
-export const runSceneCommand = (args, streams) => runtimeCommand('scene', run, args, streams);
+export const runSceneCommand = (args, streams) => runtimeCommand('scene', run, args, { ...streams, ownCode: true });

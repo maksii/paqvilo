@@ -25,6 +25,7 @@ import {
   killProcessTree,
   scriptHash,
 } from '../lib/custom-connector-script.mjs';
+import { DOTNET_MIN_MAJOR } from '../lib/clr-toolchain.mjs';
 import { createConnectorRuntime, connectionSettings } from '../lib/connector-runtime.mjs';
 import { executeFlowDefinition } from '../lib/flow-runtime.mjs';
 import { stringifyExactJson } from '../lib/exact-numeric.mjs';
@@ -413,6 +414,30 @@ test('a command the system refuses with EACCES is absent when no folder of the s
     /'x-invented-dotnet-eacces-present --version' failed: spawnSync x EACCES/,
   );
 });
+
+test(
+  'a script host without a command uses the SDK that the builds find, also outside PATH',
+  { skip: process.platform === 'win32' && 'POSIX executable modes' },
+  async (t) => {
+    const home = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'invented-dotnet-home-')));
+    t.after(() => fs.rm(home, { recursive: true, force: true }));
+    const command = path.join(home, '.dotnet', 'dotnet');
+    const compiler = path.join(home, '.dotnet', 'sdk', `${DOTNET_MIN_MAJOR}.0.100`, 'Roslyn', 'bincore');
+    await fs.mkdir(compiler, { recursive: true });
+    await fs.writeFile(path.join(compiler, 'csc.dll'), '');
+    await fs.writeFile(command, '', { mode: 0o755 });
+    const asked = [];
+    const spawnSyncImpl = (name) => {
+      asked.push(name);
+      return versionProbe(`${DOTNET_MIN_MAJOR}.0.100`);
+    };
+    const env = { DOTNET_ROOT: path.dirname(command), PATH: '/usr/bin:/bin' };
+    assert.equal(createScriptHost({ env, spawnSyncImpl }).available(), true);
+    assert.deepEqual(asked, [command]);
+    assert.equal(createScriptHost({ command: 'x-invented-dotnet-given', env, spawnSyncImpl }).available(), true);
+    assert.equal(asked.at(-1), 'x-invented-dotnet-given', 'a given command stays');
+  },
+);
 
 test('a dotnet command that does not exist is reported as not on PATH', async () => {
   const command = 'x-invented-dotnet-absent';

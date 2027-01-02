@@ -17,7 +17,7 @@ const fetchXml = (attributes) =>
   );
 
 /** read(query) runs one server logic that hands `query` to the connector; the table has no Web API site setting. */
-async function connector(t, { hosted = true, roles = ['Reader'] } = {}) {
+async function connector(t, { roles = ['Reader'] } = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'server-logic-connector-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'x_logic.js');
@@ -52,7 +52,6 @@ async function connector(t, { hosted = true, roles = ['Reader'] } = {}) {
         store,
         identity: { id: 'person', roles, roleIds: [ROLE] },
         body,
-        hosted,
         siteUrl: 'https://portal.invalid',
         timeout: 5000,
       }),
@@ -70,16 +69,14 @@ const failure = (StatusCode, ReasonPhrase, detail) => ({
 });
 
 test('the connector returns every row of a FetchXML query with top', async (t) => {
-  for (const hosted of [true, false]) {
-    const read = await connector(t, { hosted });
-    for (const attributes of ['', 'top="2"', 'top="0"']) {
-      const answer = await read(fetchXml(attributes));
-      assert.equal(answer.StatusCode, 200, attributes);
-      assert.deepEqual(names(answer), ['r1', 'r2', 'r3', 'r4'], attributes);
-      const body = JSON.parse(answer.Body);
-      assert.equal(body['@Microsoft.Dynamics.CRM.morerecords'], undefined);
-      assert.equal(body['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie'], undefined);
-    }
+  const read = await connector(t);
+  for (const attributes of ['', 'top="2"', 'top="0"']) {
+    const answer = await read(fetchXml(attributes));
+    assert.equal(answer.StatusCode, 200, attributes);
+    assert.deepEqual(names(answer), ['r1', 'r2', 'r3', 'r4'], attributes);
+    const body = JSON.parse(answer.Body);
+    assert.equal(body['@Microsoft.Dynamics.CRM.morerecords'], undefined);
+    assert.equal(body['@Microsoft.Dynamics.CRM.fetchxmlpagingcookie'], undefined);
   }
 });
 
@@ -119,26 +116,9 @@ test('a leading question mark is part of the name of the first option and refuse
 
 // @test-kind security: leaving top out of a query opens no table to a caller without its permission
 test('a caller without the table permission reads no row with top', async (t) => {
-  for (const hosted of [true, false]) {
-    const read = await connector(t, { hosted, roles: [] });
-    const [plain, top] = [await read(fetchXml('')), await read(fetchXml('top="2"'))];
-    assert.equal(top.StatusCode, plain.StatusCode);
-    assert.deepEqual(JSON.parse(top.Body).value ?? [], []);
-    assert.doesNotMatch(JSON.stringify(top), /\br[1-4]\b/);
-  }
-});
-
-// @test-kind contract: the local response mode answers the same refusals in its own envelope
-test('the local response mode refuses the same queries with the plain message', async (t) => {
-  const read = await connector(t, { hosted: false });
-  const top = await read(fetchXml('top="2" count="3"'));
-  assert.deepEqual(
-    [top.StatusCode, top.ReasonPhrase, top.Headers],
-    [500, "The top attribute can't be specified with paging attribute count", {}],
-  );
-  const prefixed = await read('?$select=x_name');
-  assert.deepEqual(
-    [prefixed.StatusCode, prefixed.ReasonPhrase],
-    [400, 'The ?$select query parameter is not supported'],
-  );
+  const read = await connector(t, { roles: [] });
+  const [plain, top] = [await read(fetchXml('')), await read(fetchXml('top="2"'))];
+  assert.equal(top.StatusCode, plain.StatusCode);
+  assert.deepEqual(JSON.parse(top.Body).value ?? [], []);
+  assert.doesNotMatch(JSON.stringify(top), /\br[1-4]\b/);
 });

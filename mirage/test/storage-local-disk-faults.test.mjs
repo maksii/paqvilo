@@ -1,6 +1,7 @@
 // @test-kind contract: the local disk provider answers what it has on disk: a write or delete that failed changed nothing (mirage/docs/storage-providers.md)
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -166,10 +167,13 @@ test('compact removes only what this provider wrote', async (t) => {
   await provider.put('x/kept', text('kept'));
   // The root of a storage named "tmp" or "objects" is one of these folders.
   for (const name of ['tmp/index.json', 'objects/index.json']) await fs.writeFile(path.join(root, name), '{}');
-  await fs.writeFile(path.join(root, 'tmp', 'put-interrupted'), 'partial');
+  const own = ['index-backup.json', 'put-notes.txt', `put-${randomUUID()}.txt`];
+  for (const name of own) await fs.writeFile(path.join(root, 'tmp', name), 'of a person');
+  for (const name of [`put-${randomUUID()}`, `index-${randomUUID()}.json`])
+    await fs.writeFile(path.join(root, 'tmp', name), 'partial');
   await fs.writeFile(path.join(root, 'objects', 'a'.repeat(64)), 'stray');
   assert.deepEqual(await provider.compact(), { removed: 1, bytes: 5 });
-  assert.deepEqual(await fs.readdir(path.join(root, 'tmp')), ['index.json']);
+  assert.deepEqual((await fs.readdir(path.join(root, 'tmp'))).toSorted(), ['index.json', ...own].toSorted());
   assert.equal(await fs.readFile(path.join(root, 'objects', 'index.json'), 'utf8'), '{}');
   assert.equal(await read(provider, 'x/kept'), 'kept');
 });

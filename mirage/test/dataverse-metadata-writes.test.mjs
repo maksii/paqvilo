@@ -438,11 +438,7 @@ test('an option added to a column the API created stays after the next metadata 
 test('a row of a table the API created can be deactivated and activated', async (t) => {
   const first = await start(t, emptyState());
   await createItemTable(first.call);
-  // A state stored before created tables kept their status columns.
   const stored = JSON.parse(JSON.stringify(first.store.state));
-  delete stored.mappings.xx_item.fields.statecode;
-  delete stored.mappings.xx_item.fields.statuscode;
-  delete stored.mappings.xx_item.stateStatusDefaults;
   for (const { call } of [first, await start(t, stored)]) {
     const row = (await call('POST', '/xx_items', { xx_name: 'a' }, { prefer: 'return=representation' })).json;
     assert.deepEqual([row.statecode, row.statuscode], [0, 1]);

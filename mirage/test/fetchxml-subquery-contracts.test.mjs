@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
-import { observedConfig } from '../lib/project-config.mjs';
 
 function fixture() {
   return new DataStore({
@@ -84,17 +83,9 @@ test('ALL existence retains descendant joins while ignoring only its own filter'
   assert.deepEqual(store.fetchXml(source, { admin: true }).entities, [{ parentid: 'p' }]);
 });
 
-test('an evidenced unfiltered ALL failure remains separate from modeled and filtered quantifiers', () => {
+test('an unfiltered ALL fails and a filtered one does not', () => {
   const store = fixture(),
     source = query('<filter>' + subquery('all') + '</filter>');
-  store.setObserved(observedConfig({ fetchAllWithoutFilter: 'modeled' }));
-  assert.deepEqual(store.fetchXml(source, { admin: true }).entities, []);
-  store.setObserved(
-    observedConfig({
-      fetchAllWithoutFilter: 'sql-error',
-      evidence: 'Invented unfiltered ALL execution failure profile',
-    }),
-  );
   assert.throws(
     () => store.fetchXml(source, { admin: true }),
     (error) => error.status === 500 && error.details.innerCode === '0x80044150',
@@ -107,11 +98,9 @@ test('an evidenced unfiltered ALL failure remains separate from modeled and filt
   assert.deepEqual(store.fetchXml(filtered, { admin: true }).entities, [{ parentid: 'p' }]);
   store.setObserved({
     tablePermissionQueryPipeline: 'native-classic',
-    fetchAllWithoutFilter: 'sql-error',
     evidence: 'Invented denial-before-backend control',
   });
   const denied = store.fetchXml(source, { contactId: 'visitor', roles: [] }, { portalRequest: true });
   assert.equal(denied.backendAdmission, 'denied-before-dataverse');
   assert.deepEqual(denied.entities, []);
-  assert.doesNotThrow(() => observedConfig({ fetchAllWithoutFilter: 'sql-error' }));
 });

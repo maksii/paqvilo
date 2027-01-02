@@ -1,3 +1,4 @@
+// @test-kind unproven: the local markup of Bootstrap 5 forms beside that of Bootstrap 3; the recordings behind it are not linked per test
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { renderComponent, bootstrapMarkup } from '../lib/platform.mjs';
@@ -147,7 +148,10 @@ test('bootstrapMarkup follows Site/BootstrapV5Enabled', () => {
 
 test('Bootstrap 5 lookup: buttons without input-group-btn, Bootstrap 5 dialog attributes and the nested error dialog', async () => {
   const html = await render();
-  const group = element(html, /<div class="input-group"><input name="[^"]*\$vendorid_name"[\s\S]*?<\/button><\/div>/);
+  const group = element(
+    html,
+    /<div class="input-group" role="none"><input name="[^"]*\$vendorid_name"[\s\S]*?<\/button><\/div>/,
+  );
   assert.doesNotMatch(group, /input-group-btn|sr-only|data-toggle=/);
   assert.match(group, /data-bs-toggle="tooltip"/);
   assert.match(group, /<span class="visually-hidden">Launch lookup modal<\/span>/);
@@ -169,12 +173,31 @@ test('Bootstrap 5 lookup: buttons without input-group-btn, Bootstrap 5 dialog at
 test('Bootstrap 3 keeps the input-group-btn lookup and Bootstrap 3 dialog', async () => {
   const html = await render({ v5: false });
   assert.match(html, /<div class="input-group" role="none">[\s\S]*?<div class="input-group-btn"><button/);
-  assert.match(
-    html,
-    /<section aria-hidden="true" aria-label="Lookup records Dialog" class="modal fade modal-lookup" data-backdrop="static"/,
-  );
+  assert.match(html, /<section aria-hidden="true" class="modal fade modal-lookup" data-backdrop="static"/);
+  // The heading carries the name of the dialog.
+  assert.match(html, /<h1 aria-label="Lookup records Dialog" class="modal-title" title="Lookup records">/);
   assert.match(html, /<div class="info required"><label for="name"/);
   assert.doesNotMatch(html, /data-bs-|visually-hidden|table-info/);
+});
+
+// @test-kind observation: recorded 2027-01-01 on a standard and an enhanced Power Pages site, one reading each: the closed lookup dialog of a form
+test('the grid of a lookup dialog is the same on both Bootstrap versions', async () => {
+  const grids = [];
+  for (const v5 of [false, true]) {
+    const html = await render({ v5 });
+    const modal = element(html, /<div id="vendorid_lookupmodal"[\s\S]*?Remove value<\/button>/);
+    const grid = modal.slice(modal.indexOf('<div class="entity-grid"'));
+    assert.match(
+      grid,
+      /data-mobile-view-enabled="false" data-select-mode="Single" data-selected-view="00000000-0000-0000-0000-000000000000"/,
+    );
+    assert.equal(grid.includes('data-user-parent-account-name'), v5);
+    assert.match(grid, /<section aria-hidden="true"[^>]* class="modal fade modal-error"/);
+    grids.push(grid.slice(grid.indexOf('<div class="view-grid">'), grid.indexOf('<section')));
+  }
+  assert.equal(grids[0], grids[1]);
+  assert.doesNotMatch(grids[0], /SearchCountText|style=/);
+  assert.match(grids[0], /<span class="details"><\/span><span class="details"><\/span>/);
 });
 
 test('Bootstrap 5 form cells: table-info, repeated and hidden cells, hidden sections and Int64 columns', async () => {

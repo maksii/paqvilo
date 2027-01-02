@@ -24,7 +24,8 @@ import { validateDebuggerMode } from './browser-profile.mjs';
 import { paqviloCommand } from './command-hint.mjs';
 import { recordedStamp } from './file-cache.mjs';
 import { fileProblem } from './file-failure.mjs';
-import { selectProfile, sourceProfileName } from './source-profiles.mjs';
+import { mapPluginSources, selectProfile, sourceProfileName } from './source-profiles.mjs';
+import { chosenWorktreeSources, mainCheckoutHint, mainCheckoutText, sourceFinder } from './source-worktree.mjs';
 export { sourceProfileName } from './source-profiles.mjs';
 import {
   validateCatalogue,
@@ -44,9 +45,11 @@ import {
   selectsBrowserProfile,
   withoutReplacedBrowser,
 } from './browser-settings.mjs';
-import { deepMerge } from '../mirage/lib/merge-settings.mjs';
+import { nameChoices } from '../mirage/lib/close-matches.mjs';
+import { deepMerge, mergedMirage, mergedSite } from '../mirage/lib/merge-settings.mjs';
 export { deepMerge } from '../mirage/lib/merge-settings.mjs';
-import { checkProfileProviders, resolveCatalogueSettings } from '../mirage/lib/config-keys.mjs';
+import { checkProfileProviders, resolveCatalogueSettings, solutionRootPath } from '../mirage/lib/config-keys.mjs';
+import { refuseRemovedProjectKeys } from '../mirage/lib/removed-project-keys.mjs';
 import { checkProfileParents, inheritProfile } from '../mirage/lib/startup-profiles.mjs';
 // The contract setting parsers alone: reading a catalogue loads no provider runtime (mirage/lib/settings-contracts.mjs).
 import '../mirage/lib/settings-contracts.mjs';
@@ -161,6 +164,8 @@ const ROOT_DEFAULTS = {
 export const ENV_SETTINGS = {
   PAQVILO_REPO: 'portal checkout/worktree root; shared relative site sources resolve below it (CLI: --repo)',
   PAQVILO_SOURCE_ROOT: 'alias for PAQVILO_REPO, which wins if both are set in the same place',
+  PAQVILO_WORKTREE_SOURCES:
+    "'main-checkout' = in a linked git worktree, use the sources of the main checkout for configured folders that do not exist",
   PAQVILO_AGENT: 'false = disable the authenticated local agent API for the dedicated dev browser',
   PAQVILO_PORTALS:
     "'all' = configured origins in one browser; 'selected' = one origin; default comes from the catalogue",
@@ -356,6 +361,7 @@ export const CHILD_VARIABLES = [
   'PAQVILO_OUTBOUND_REPORT',
   'PAQVILO_FUNCTIONS_SERVICES',
   'PAQVILO_FUNCTIONS_SERVICE_BUS',
+  'PAQVILO_SERVICE_CLIENT_ORIGIN',
   'PAQVILO_START_TOKEN_MATCH',
   'PAQVILO_VAULT_FILE',
 ];
@@ -503,10 +509,10 @@ export function mergedCatalogueSite(name, raw, root, configDir = '') {
     const { portals, stateFile, ...settings } = definition;
     if (!portals.includes(name)) continue;
     defaults.organization = { id, portals, ...(stateFile ? { stateFile: path.resolve(configDir, stateFile) } : {}) };
-    defaults.mirage = deepMerge(defaults.mirage ?? {}, settings);
+    defaults.mirage = mergedMirage(defaults.mirage ?? {}, settings);
   }
-  return tenantSite(name, deepMerge(defaults, raw), root, (member) =>
-    deepMerge(root.defaults?.mirage ?? {}, root.sites[member]?.mirage ?? {}),
+  return tenantSite(name, mergedSite(defaults, raw), root, (member) =>
+    mergedMirage(root.defaults?.mirage ?? {}, root.sites[member]?.mirage ?? {}),
   );
 }
 
@@ -615,17 +621,47 @@ function storedCase(file) {
  * Reads the catalogue (all sites and environments) without selecting one: --config, else `cwd`/paqvilo.config.yml;
  * without either only a --source or --project selection without --site runs, on the sample catalogue's site defaults.
  * An option it does not know is refused.
- * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string}} opts `cwd` is the working directory relative
- *   paths resolve against
+ * @param {{config?: string, cwd?: string, source?: string, project?: string, site?: string, includeLocal?: boolean}} opts
+ *   `cwd` is the working directory relative paths resolve against; `includeLocal: false` leaves
+ *   paqvilo.config.local.yml out (`.env` and PAQVILO_ variables still apply)
  */
 export function loadCatalogue(opts = {}, processEnv = process.env, readText) {
-  assertKnownOptions('loadCatalogue(options)', opts, CATALOGUE_OPTIONS);
+  assertKnownOptions('loadCatalogue(options)', opts, [...CATALOGUE_OPTIONS, 'includeLocal']);
+  if (opts.includeLocal !== undefined && typeof opts.includeLocal !== 'boolean')
+    throw configurationError('loadCatalogue(options).includeLocal must be true or false');
   // A command that keeps its first answers loads a catalogue once; a reader of the caller's own is asked every time.
   const kept = readText ? null : firstAnswersOf('catalogues');
   if (!kept) return readCatalogue(opts, processEnv, readText);
   const asked = JSON.stringify([process.cwd(), opts, processEnv]);
   if (!kept.has(asked)) kept.set(asked, readCatalogue(opts, processEnv));
-  return structuredClone(kept.get(asked));
+  const catalogue = kept.get(asked);
+  return withDocuments(structuredClone(catalogue), structuredClone(catalogue.documents));
+}
+
+/**
+ * The catalogue with each file as it is written (`documents`), for what asks which of the two holds a setting. It is no
+ * part of what the files resolve to, so a comparison or a listing of the catalogue leaves it out.
+ */
+const withDocuments = (catalogue, documents) => Object.defineProperty(catalogue, 'documents', { value: documents });
+
+/** The source root, and with `worktreeSources: main-checkout` what is to be noted about the main checkout. */
+function chosenSourceRoot(configuredRoot, { repo, root, settings, configDir }) {
+  const chosen = chosenWorktreeSources(settings.values, root.worktreeSources);
+  // --repo and its environment equivalents name the checkout to read, including its missing sources.
+  if (repo !== undefined || chosen !== 'main-checkout')
+    return { sourceRoot: configuredRoot, chosen, mainCheckout: null };
+  const finder = sourceFinder(configDir, chosen);
+  return { sourceRoot: finder.find(configuredRoot), chosen, mainCheckout: { root: finder.used, sites: {} } };
+}
+
+/** Puts the sources of the main checkout in the `sites` that lack their own, and notes them in `mainCheckout`. */
+function useMainCheckout(sites, mainCheckout, places) {
+  for (const [name, site] of Object.entries(sites)) {
+    if (site.sourceProfiles) continue;
+    const found = withMainCheckout(site, places);
+    sites[name] = found.site;
+    mainCheckout.sites[name] = found.used;
+  }
 }
 
 function readCatalogue(opts, processEnv, readText) {
@@ -642,7 +678,7 @@ function readCatalogue(opts, processEnv, readText) {
   // The sample is never a project folder: its .env, personal config and state belong to the working directory.
   const configDir = path.relative(configFile, SAMPLE_CATALOGUE) === '' ? cwd : path.dirname(configFile);
   const localFile = path.join(configDir, 'paqvilo.config.local.yml');
-  const local = readYamlFile(localFile, readText, cwd);
+  const local = opts.includeLocal === false ? null : readYamlFile(localFile, readText, cwd);
   const settings = readEnvSettings(configDir, processEnv, readText);
   const root = fileCatalogueRoot(base, local ?? {}, settings.values, {
     base: shownFile(configFile, cwd),
@@ -650,19 +686,35 @@ function readCatalogue(opts, processEnv, readText) {
   });
 
   const rootKey = sourceRootVariable(settings);
-  const sourceRootSetting = opts.repo ?? settings.values[rootKey] ?? root.sourceRoot ?? '.';
+  const repo = opts.repo ?? settings.values[rootKey];
+  const sourceRootSetting = repo ?? root.sourceRoot ?? '.';
   // eslint-disable-next-line no-control-regex -- Control-character matching is deliberate validation or redaction at this boundary.
   if (typeof sourceRootSetting !== 'string' || !sourceRootSetting.trim() || /[\x00-\x1f\x7f]/.test(sourceRootSetting))
     throw configurationError('Portal repository root must be a non-empty path without control characters');
-  const sourceRoot = path.resolve(opts.repo !== undefined ? (opts.cwd ?? process.cwd()) : configDir, sourceRootSetting);
+  const configuredRoot = path.resolve(
+    opts.repo !== undefined ? (opts.cwd ?? process.cwd()) : configDir,
+    sourceRootSetting,
+  );
+  const { sourceRoot, chosen, mainCheckout } = chosenSourceRoot(configuredRoot, { repo, root, settings, configDir });
 
   const sites = {};
   for (const [name, raw] of Object.entries(root.sites ?? {})) {
     const site = resolvedCatalogueSite(name, raw, root, settings, sourceRoot, configDir);
     if (site) sites[name] = site;
   }
+  if (mainCheckout) useMainCheckout(sites, mainCheckout, { configDir, sourceRoot, worktreeSources: chosen });
   const provenance = catalogueProvenance(sites, opts, settings, local, rootKey);
-  return { configFile, configDir, sourceRoot, root, sites, settings, provenance };
+  const catalogue = {
+    configFile,
+    configDir,
+    sourceRoot,
+    root,
+    sites,
+    settings,
+    provenance,
+    ...(mainCheckout ? { worktreeSources: chosen, mainCheckout } : {}),
+  };
+  return withDocuments(catalogue, { shared: base, personal: local ?? {} });
 }
 
 /**
@@ -704,6 +756,7 @@ export function catalogueRoot(base, local = {}, settings = {}) {
     if (!isPlainObject(raw)) continue;
     const { mirage } = mergedCatalogueSite(name, raw, root);
     checkProfileParents(mirage?.profiles, `sites.${name}.mirage.profiles`);
+    checkProfileParents(mirage?.deploymentProfiles?.profiles, `sites.${name}.mirage.deploymentProfiles.profiles`);
     checkProfileProviders(mirage, `sites.${name}.mirage`);
   }
   return root;
@@ -772,6 +825,42 @@ export async function loadConfig(
   return resolveConfig(loadCatalogue(opts, processEnv), opts, { checkSource, resolveSources, mirageLaunch, browser });
 }
 
+/**
+ * `site` with the folders of the main checkout for its missing portal, Solution and C# sources, where `worktreeSources` says
+ * so, and in `used` which ones those are.
+ */
+function withMainCheckout(site, { configDir, sourceRoot, worktreeSources: choice }) {
+  const finder = sourceFinder(configDir, choice);
+  const sourceDir = site.sourceDir && finder.find(site.sourceDir);
+  const roots = site.mirage?.solutionRoots?.map((root) =>
+    finder.find(path.resolve(sourceRoot, solutionRootPath(root))),
+  );
+  const sources = site.mirage?.pluginAssemblySources;
+  const plugins = sources && mapPluginSources(sources, (folder) => finder.find(path.resolve(sourceRoot, folder)));
+  if (!finder.used.length) return { site, used: [] };
+  const selected = { ...site, sourceDir };
+  if (roots || plugins)
+    selected.mirage = {
+      ...site.mirage,
+      ...(roots && { solutionRoots: roots }),
+      ...(plugins && { pluginAssemblySources: plugins }),
+    };
+  return { site: selected, used: finder.used };
+}
+
+/** The selection of a site, with `mainCheckoutSources` for the reports: its sources that come from the main checkout. */
+function withMainCheckoutSources(catalogue, siteName, selected, opts) {
+  const { mainCheckout } = catalogue;
+  if (!mainCheckout) return selected;
+  // A source profile names its folders only when it is selected.
+  const { site, used } = withMainCheckout(selected.site, catalogue);
+  // --source stands for the portal folder of the configuration; `mirage` commands also pass on the resolved one that way.
+  const given = opts.source && path.resolve(opts.cwd ?? process.cwd(), opts.source);
+  const isRead = ({ to }) => !given || to !== site.sourceDir || to === given;
+  const all = [...mainCheckout.root, ...(mainCheckout.sites[siteName] ?? []), ...used].filter(isRead);
+  return all.length ? { ...selected, site, mainCheckoutSources: all } : selected;
+}
+
 /** Resolve only the selected site. Missing worktrees elsewhere must not block startup. */
 export function resolveSiteSources(catalogue, siteName, envName, opts = {}) {
   const site = catalogue.sites[siteName];
@@ -779,7 +868,7 @@ export function resolveSiteSources(catalogue, siteName, envName, opts = {}) {
   const personal = settings[`PAQVILO_${envSegment(siteName)}_SOURCE`] ?? (!opts.site && settings.PAQVILO_SOURCE);
   try {
     const name = sourceProfileName(site, envName, opts);
-    return selectProfile(catalogue, site, name, opts, personal);
+    return withMainCheckoutSources(catalogue, siteName, selectProfile(catalogue, site, name, opts, personal), opts);
   } catch (error) {
     throw configurationError(`Site "${siteName}"${envName ? ' @ ' + envName : ''}: ${error.message}`);
   }
@@ -832,6 +921,7 @@ function chooseConfigEnvironment(siteName, site, opts, settings, configFile, roo
     notes = [];
   let envName;
   let envFrom;
+  let implicit = false;
   if (s.PAQVILO_URL && !url)
     notes.push('PAQVILO_URL is ignored because --site or --env explicitly selects a catalogue environment');
   if (url) {
@@ -846,6 +936,7 @@ function chooseConfigEnvironment(siteName, site, opts, settings, configFile, roo
   } else {
     envName = site.defaultEnv ?? envNames[0];
     envFrom = path.basename(configFile);
+    implicit = true;
     // The remembered environment was chosen for another site. Even if this site has one of the
     // same name, "--site x" alone should not silently land on, say, its TEST.
     if (s.PAQVILO_ENV)
@@ -853,13 +944,51 @@ function chooseConfigEnvironment(siteName, site, opts, settings, configFile, roo
         `PAQVILO_ENV=${s.PAQVILO_ENV} was chosen for site "${s.PAQVILO_SITE ?? root.defaultSite}"; for "${siteName}" its default "${envName}" is used (add --env to choose)`,
       );
   }
-  return { envNames, url, envName, envFrom, notes };
+  return { envNames, url, envName, envFrom, implicit, notes };
 }
 
+/** What a runtime records: an origin given on its own is no environment, and `implicit` marks one that nobody named. */
+const recordedEnvironment = ({ url, envName, implicit }) => ({ name: url ? null : envName, implicit });
+
+const environmentOf = (siteName, site, settings, opts) =>
+  Object.keys(site.environments ?? {}).length
+    ? chooseConfigEnvironment(siteName, site, { site: siteName, ...opts }, settings, '', {})
+    : { envName: null, implicit: false };
+
 /** The environment a catalogue view would open for a site without an explicit choice. */
-export function sourceEnvironment(siteName, site, settings, opts = {}) {
-  if (!Object.keys(site.environments ?? {}).length) return null;
-  return chooseConfigEnvironment(siteName, site, { site: siteName, ...opts }, settings, '', {}).envName;
+export const sourceEnvironment = (siteName, site, settings, opts = {}) =>
+  environmentOf(siteName, site, settings, opts).envName;
+
+/** The same environment as `{ name, implicit }`. */
+export const launchedEnvironment = (siteName, site, settings, opts = {}) =>
+  recordedEnvironment(environmentOf(siteName, site, settings, opts));
+
+/**
+ * The catalogue site that a Mirage project file in the folder `base` takes its settings from, for the runtimes and for the
+ * analysis: `{ catalogue, name, site, environment }`, or null when the project names no catalogue. `environment` is the one
+ * that a check of the site selects by itself. `options(configFile)` gives further catalogue options; `readText` is as for
+ * loadCatalogue.
+ */
+export function inheritedCatalogueSite(
+  project,
+  base,
+  { processEnv = process.env, readText, options = () => ({}) } = {},
+) {
+  refuseRemovedProjectKeys(project);
+  if (project.extends === undefined) return null;
+  const link = project.extends;
+  if (typeof link !== 'string' || !link.trim() || /^(?:[a-z][a-z+.-]*:\/\/|[\\/]{2})/i.test(link.trim()))
+    throw new Error('The extends key of a project must be a local file path');
+  const config = path.resolve(base, link);
+  const catalogue = loadCatalogue({ config, ...options(config) }, processEnv, readText);
+  const { root, settings, sites } = catalogue;
+  const name = project.site ?? settings.values.PAQVILO_SITE ?? root.defaultSite ?? Object.keys(sites)[0];
+  if (typeof name !== 'string' || !Object.hasOwn(sites, name))
+    throw new Error(
+      `Unknown site '${name}' in project catalogue ${catalogue.configFile}. ${nameChoices(name, Object.keys(sites), 'sites')}`,
+    );
+  const environment = sourceEnvironment(name, sites[name], settings) ?? 'local';
+  return { catalogue, name, site: sites[name], environment };
 }
 
 /** The text of the error for a site that has no environment to select: which key to add, and where. */
@@ -867,7 +996,7 @@ export const noEnvironments = (siteName, configFile) =>
   `Site "${siteName}" has no environments. Add one under sites.${siteName}.environments in ${configFile}.`;
 
 function selectedConfigEnvironment(siteName, site, opts, settings, configFile, root, initial) {
-  const { envNames, url, envName, envFrom, notes } = chooseConfigEnvironment(
+  const { envNames, url, envName, envFrom, implicit, notes } = chooseConfigEnvironment(
     siteName,
     site,
     opts,
@@ -888,7 +1017,7 @@ function selectedConfigEnvironment(siteName, site, opts, settings, configFile, r
       ),
       { code: initial && opts.env !== undefined ? 'invalid_argument' : 'configuration_error' },
     );
-  return { envName, env, envFrom, notes, url };
+  return { envName, env, envFrom, implicit, notes, url };
 }
 
 /** A folder that may not be listed fails as that, not as one with the wrong layout. */
@@ -917,18 +1046,20 @@ function selectedConfigSource(siteName, site, opts, settings, configDir, { valid
   if (!sourceDir)
     throw configurationError(`Site "${siteName}" has no "source" folder configured`, 'source_not_configured');
   if (checkSource && !validSources.has(sourceDir))
-    assertPortalExtract(sourceDir, `source of site "${siteName}"`, siteName);
+    assertPortalExtract(sourceDir, `source of site "${siteName}"`, siteName, opts.source ? null : configDir);
   if (checkSource) validSources.add(sourceDir);
   return sourceDir;
 }
 
 /** Refuses a source folder that is no portal export. `owner` says what the folder is; `siteName` names its settings. */
-function assertPortalExtract(sourceDir, owner, siteName) {
-  if (!fs.existsSync(sourceDir))
+export function assertPortalExtract(sourceDir, owner, siteName, configDir = null) {
+  if (!fs.existsSync(sourceDir)) {
+    const hint = configDir ? mainCheckoutHint(configDir, sourceDir, `sourceRoot or sites.${siteName}.source`) : '';
     throw configurationError(
-      `"${sourceDir}" (${owner}) does not exist: create or clone the portal export there, or point the site's source (sites.${siteName}.source, sourceRoot or --source) at an existing export`,
+      `"${sourceDir}" (${owner}) does not exist: create or clone the portal export there, or point the site's source (sites.${siteName}.source, sourceRoot or --source) at an existing export${hint}`,
       'source_not_portal_extract',
     );
+  }
   if (isExtract(sourceDir)) return;
   assertListable(sourceDir);
   // A layout the toolkit cannot read is named, so it is never treated as an empty portal.
@@ -973,6 +1104,9 @@ function resolvedConfigSite(site, opts, settings, env, initial) {
   return resolvedSite;
 }
 
+const mainCheckoutNotes = ({ mainCheckoutSources = [] }) =>
+  mainCheckoutSources.map((source) => mainCheckoutText(source));
+
 export function resolveConfig(
   catalogue,
   opts,
@@ -990,7 +1124,7 @@ export function resolveConfig(
   const { configFile, configDir, root, settings } = catalogue;
   const s = settings.values;
   const { portals, siteName, site: declared, siteFrom } = selectedConfigSite(catalogue, opts, initial);
-  const { envName, env, envFrom, notes, url } = selectedConfigEnvironment(
+  const { envName, env, envFrom, implicit, notes, url } = selectedConfigEnvironment(
     siteName,
     declared,
     opts,
@@ -1001,9 +1135,10 @@ export function resolveConfig(
   );
   if (devTargets && portals === 'all' && env.caution && !root.includeCaution && !opts.env) return null;
   const origin = httpUrl(env.url, `URL for site "${siteName}", environment "${envName}"`).origin;
-  const { site, sourceSelection } = resolveSources
+  const { site, ...selection } = resolveSources
     ? resolveSiteSources(catalogue, siteName, envName, { ...opts, url })
     : { site: declared };
+  notes.push(...mainCheckoutNotes(selection));
   const sourceDir = selectedConfigSource(siteName, site, opts, settings, configDir, {
     validSources,
     checkSource,
@@ -1032,9 +1167,10 @@ export function resolveConfig(
     configDir,
     sourceRoot: catalogue.sourceRoot,
     ...(url && site.sourceProfiles ? { customOrigin: true } : {}),
-    ...(sourceSelection ? { sourceSelection } : {}),
+    ...selection,
     siteName,
     envName,
+    environmentChoice: recordedEnvironment({ url, envName, implicit }),
     origin,
     sourceDir,
     portals,
@@ -1043,6 +1179,8 @@ export function resolveConfig(
     caution: Boolean(env.caution),
     /** the export's Pages deployment profile this environment is uploaded with (live inspection baseline), or null */
     environmentDeploymentProfile: env.deploymentProfile ?? null,
+    /** the branches that the source checkouts of this environment should be on (mirage/lib/expected-branches.mjs) */
+    ...(env.expectedBranch === undefined ? {} : { expectedBranch: env.expectedBranch }),
     browser,
     agent: { enabled: s.PAQVILO_AGENT ? bool(s.PAQVILO_AGENT, 'PAQVILO_AGENT') : root.agent.enabled },
     liveReload: s.PAQVILO_LIVE_RELOAD ? bool(s.PAQVILO_LIVE_RELOAD, 'PAQVILO_LIVE_RELOAD') : root.liveReload,

@@ -433,7 +433,8 @@ test('native platform paths are served from local equivalents unless the export 
     [
       '/__sim-static/native/platform-chrome.css',
       /text\/css/,
-      /\.displayNone\s*\{\s*display:\s*none\s*!important;?\s*\}/,
+      // The fallback of the form stylesheet; the utilities of the PWA stylesheet are a file of their own.
+      /^\/\* Toolkit-authored structural fallback\./,
     ],
   ];
   for (const [pathname, type, body] of expectations) {
@@ -452,6 +453,18 @@ test('native platform paths are served from local equivalents unless the export 
     'local-platform-equivalent',
   );
   assert.equal((await get(`/_portal/00000000-0000-4000-8000-000000000000/Resources/ResourceManager`)).status, 404);
+});
+
+// @test-kind observation: recorded 2027-01-01, two runs on a hosted standard Bootstrap 3 site and two on an enhanced Bootstrap 5 site: a fetch of the script with Accept text/html is 406 without a body
+test('the block script is not acceptable as HTML', async (t) => {
+  const { app } = await shellFixture(t);
+  const ask = (accept) => fetch(`${app.url}/js/jquery.blockUI.js`, { headers: { accept } });
+  const refused = await ask('text/html');
+  assert.equal(refused.status, 406);
+  assert.equal(await refused.text(), '');
+  const script = await ask('*/*');
+  assert.equal(script.status, 200);
+  assert.match(await script.text(), /\$\.blockUI = function/);
 });
 
 // @test-kind contract: Paqvilo's local platform files answer conditional requests by file date
@@ -809,7 +822,10 @@ test('a qualified editor profile leaves parent PCF bundle order to its managed l
 test('pages load the platform bundles in live order per Bootstrap build; bundle paths serve local equivalents or placeholders', async (t) => {
   const markers = {
     preform: [/jQuery v3/, /moment/, /datetimepicker/, /dialog/],
-    'preform-style': [/offlineNotificationBar/],
+    // Each stand-in holds the rules of its own bundle: the form fallback in the form stylesheet, the offline bar in the
+    // stylesheet of the progressive web app.
+    'preform-style': [/Toolkit-authored structural fallback/],
+    'pwa-style': [/offlineNotificationBar/],
     bootstrap: [/data-bs-toggle/, /data-toggle/],
     postpreform: [/__ppSimDatejs/, /blockUI/],
     app: [/entity-grid/, /footerSpacing/, /aria-roledescription/],
@@ -1246,14 +1262,24 @@ test('an HTML web resource is served as a page; other web resources keep their p
   assert.equal(svg.headers.get('cache-control'), 'private');
 });
 
+// @test-kind observation: both recorded builds of the platform form stylesheet (dist/preform.bundle-b72a6ea21d.css and dist/preform.BootstrapV5.bundle-e3e84e09a3.css) stack every cell of a section below 768px with .crmEntityFormView table.section>tbody>tr>td, and hide the empty cell with the heavier .crmEntityFormView .cell.zero-cell
 test('the narrow-form stacking rule leaves the empty zero cell hidden (quick view frame)', async () => {
-  const css = await fs.readFile(new URL('../lib/platform-chrome.css', import.meta.url), 'utf8');
-  assert.match(css, /\.crmEntityFormView\s+\.cell\.zero-cell\s*\{\s*display:\s*none;?\s*\}/);
-  const cells = [
-    ...css.matchAll(/@media\s*\(max-width:\s*\d+px\)\s*\{[^@]*?([^{}]*td\.cell[^{}]*)\{\s*display:\s*block/g),
-  ]
+  const css = (await fs.readFile(new URL('../lib/platform-chrome.css', import.meta.url), 'utf8')).replace(
+    /\/\*[\s\S]*?\*\//g,
+    '',
+  );
+  const hidden = /(\.crmEntityFormView\s+\.cell\.zero-cell)\s*\{\s*display:\s*none;?\s*\}/.exec(css)?.[1];
+  assert.ok(hidden, 'a rule hides the zero cell');
+  const narrow = css.slice(css.indexOf('@media (max-width: 767px)'));
+  const cells = [...narrow.matchAll(/([^{}]*)\{\s*display:\s*block/g)]
     .flatMap((match) => match[1].split(','))
-    .filter((selector) => /td\.cell/.test(selector));
+    .map((selector) => selector.trim())
+    .filter((selector) => /tbody > tr > td\b/.test(selector));
   assert.ok(cells.length > 0, 'the narrow rule stacks table cells');
-  for (const selector of cells) assert.match(selector, /:not\(\.zero-cell\)/);
+  // The rule that hides the cell wins by its classes, wherever it stands in the file.
+  const classes = (selector) => selector.match(/\.[\w-]+/g)?.length ?? 0;
+  for (const selector of cells) {
+    assert.doesNotMatch(selector, /#|!important|\[|:/);
+    assert.ok(classes(selector) < classes(hidden), `${selector} is lighter than ${hidden}`);
+  }
 });

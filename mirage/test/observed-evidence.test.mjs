@@ -5,9 +5,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import YAML from '../../test/helpers/yaml.mjs';
 import { createSimulator } from '../server.mjs';
-import { OBSERVED_CHOICES, observedConfig } from '../lib/project-config.mjs';
+import { observedConfig } from '../lib/project-config.mjs';
 import { observedRedundancies } from '../lib/observed-settings.mjs';
-import { applyObserved, signInPath } from '../lib/redirects.mjs';
+import { applyObserved } from '../lib/observed-export-findings.mjs';
+import { signInPath } from '../lib/redirects.mjs';
 import { observedText } from '../admin/observed-text.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { loadConfig } from '../../lense/config.mjs';
@@ -54,7 +55,7 @@ test('no form of the text refuses a block, and the settings beside it stay valid
   assert.deepEqual(observedConfig({ ...block, webApiAntiForgery: null, evidence }), block);
 });
 
-test('default values and values without an effect are reported, observations are not', () => {
+test('default values are reported, observations are not', () => {
   const defaults = [
     ['loginPath', '/SignIn'],
     ['webApiInnerError', 'all-errors'],
@@ -77,29 +78,6 @@ test('default values and values without an effect are reported, observations are
     assert.deepEqual([finding?.code, finding?.severity, finding?.setting, rest.length], [REDUNDANT, 'info', key, 0]);
     assert.match(finding.message, /is the default/);
   }
-  // Mirage reads none of these: each value an existing configuration may hold is accepted and reported, also the value
-  // that asks for a behaviour no recorded site has.
-  const withoutEffect = [
-    'liquidFetchErrorMessage',
-    'liquidFetchExecution',
-    'modalFormShell',
-    'modalFormWebsite',
-    'portalFetchTextInequality',
-    'webApiCountSegment',
-    'webApiDateParsing',
-    'webApiFetchAllAttributes',
-    'webApiFetchNameAttributes',
-    'webApiMutationPermissionText',
-  ];
-  for (const key of withoutEffect)
-    for (const value of OBSERVED_CHOICES[key]) {
-      const [finding, ...rest] = observedRedundancies(observedConfig({ [key]: value, evidence: 'seen' }));
-      assert.deepEqual([finding?.code, finding?.severity, finding?.setting, rest.length], [REDUNDANT, 'info', key, 0]);
-      assert.match(
-        finding.message,
-        new RegExp(`^observed\\.${key} "${value}" changes nothing: on every site .* Delete this setting\\.$`),
-      );
-    }
   assert.deepEqual(
     settingsOf(
       observedConfig({
@@ -125,20 +103,9 @@ test('default values and values without an effect are reported, observations are
   assert.deepEqual(network('disabled'), ['siteVisibility', 'contentDeliveryNetwork']);
 });
 
-test('a value that states the default of an earlier version is kept, and one finding names the recorded answer', () => {
-  const observed = observedConfig({ webApiReadResponse: 'local' });
-  assert.equal(observed.webApiReadResponse, 'local');
-  const [finding, ...rest] = observedRedundancies(observed);
-  assert.deepEqual(
-    [finding.code, finding.severity, finding.setting, rest.length],
-    ['OBSERVED_VALUE_FORMER_DEFAULT', 'info', 'webApiReadResponse', 0],
-  );
-  assert.match(finding.message, /earlier versions\. The recorded sites answer "jsonnet-indented"/);
-});
-
 test('the sign-in path and its finding name no text, and findings are added once', () => {
   const portal = { settings: {}, diagnostics: [] };
-  const applied = applyObserved(portal, observedConfig({ ...MAP, portalFetchTextInequality: null }));
+  const applied = applyObserved(portal, observedConfig(MAP));
   assert.deepEqual(signInPath(applied), { path: '/login', source: 'observed' });
   const [login, ...others] = applied.diagnostics;
   assert.equal(login.code, 'LOGIN_PATH_OBSERVED');
@@ -254,7 +221,7 @@ test('the settings of a site merge with those of defaults.mirage.observed, whate
 
 test('a default that replaces another value of defaults.mirage.observed is not reported', async (t) => {
   withoutToolkitEnvironment(t);
-  const observed = { redirect301: 'temporary', webApiInnerError: 'all-errors' };
+  const observed = { customErrors: 'enabled', webApiInnerError: 'all-errors' };
   const reported = async (defaults) => {
     const { config, work } = catalogue(t, observed, defaults);
     const { mirageConfig } = await loadConfig({ config, site: 'contoso', env: 'dev' }, {});
@@ -264,10 +231,10 @@ test('a default that replaces another value of defaults.mirage.observed is not r
     assert.deepEqual(printed.map(({ setting }) => setting).sort(), settings.sort());
     return settings;
   };
-  assert.deepEqual(await reported(undefined), ['redirect301', 'webApiInnerError']);
-  assert.deepEqual(await reported({ redirect301: 'temporary' }), ['redirect301', 'webApiInnerError']);
-  assert.deepEqual(await reported({ redirect301: 'configured' }), ['webApiInnerError']);
-  assert.deepEqual(await reported({ redirect301: 'configured', webApiInnerError: 'dataverse-errors' }), []);
+  assert.deepEqual(await reported(undefined), ['customErrors', 'webApiInnerError']);
+  assert.deepEqual(await reported({ customErrors: 'enabled' }), ['customErrors', 'webApiInnerError']);
+  assert.deepEqual(await reported({ customErrors: 'disabled' }), ['webApiInnerError']);
+  assert.deepEqual(await reported({ customErrors: 'disabled', webApiInnerError: 'dataverse-errors' }), []);
 });
 
 test('a runtime lists one information diagnostic for a default value, also after a reload', async (t) => {

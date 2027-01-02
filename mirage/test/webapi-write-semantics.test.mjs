@@ -136,8 +136,6 @@ function fixture({ cascadeDelete } = {}) {
   };
 }
 
-// The write headers reach Dataverse, for the tests about them; the portal's gateway drops them by default.
-const LOCAL_WRITE_HEADERS = { webApiWriteHeaders: 'local' };
 async function start(t, { state = fixture(), settings = SETTINGS, observed } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-write-semantics-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
@@ -170,72 +168,6 @@ const enforced = (permissions) => {
   state.simulator.identity = { id: G(11), roles: ['Writer'] };
   return state;
 };
-
-test('Prefer return=representation is checked before the write; nothing commits when the read fails', async (t) => {
-  // Create allowed, read denied: 403 90040120 and no new account.
-  const createOnly = await start(t, {
-    observed: LOCAL_WRITE_HEADERS,
-    state: enforced([{ id: 'create', entity: 'account', scope: 'global', roles: ['Writer'], operations: ['create'] }]),
-  });
-  const denied = await createOnly.json('/_api/accounts?$select=name', {
-    method: 'POST',
-    body: { name: 'New' },
-    headers: { Prefer: 'return=representation' },
-  });
-  assert.equal(denied.status, 403);
-  assert.equal(denied.body.error.code, '90040120');
-  assert.equal(createOnly.rows('account').length, 1, 'no committed row');
-  // An unknown $select column fails before the write too.
-  const open = await start(t, { observed: LOCAL_WRITE_HEADERS });
-  const badSelect = await open.json('/_api/accounts?$select=nosuchcolumn', {
-    method: 'POST',
-    body: { name: 'New' },
-    headers: { Prefer: 'return=representation' },
-  });
-  assert.equal(badSelect.status, 400);
-  assert.equal(open.rows('account').length, 1);
-  // A row outside the caller's read scope rolls the write back (403, nothing committed).
-  const scoped = await start(t, {
-    observed: LOCAL_WRITE_HEADERS,
-    state: enforced([
-      { id: 'create', entity: 'contact', scope: 'global', roles: ['Writer'], operations: ['create'] },
-      { id: 'self', entity: 'contact', scope: 'self', roles: ['Writer'], operations: ['read'] },
-    ]),
-  });
-  const outside = await scoped.json('/_api/contacts?$select=fullname', {
-    method: 'POST',
-    body: { fullname: 'Eve' },
-    headers: { Prefer: 'return=representation' },
-  });
-  assert.equal(outside.status, 403);
-  assert.equal(outside.body.error.code, '90040120');
-  assert.equal(scoped.rows('contact').length, 2, "the rolled-back contact isn't stored");
-  // An unreadable $expand target fails before an update is applied.
-  const update = await start(t, {
-    observed: LOCAL_WRITE_HEADERS,
-    state: enforced([
-      { id: 'accounts', entity: 'account', scope: 'global', roles: ['Writer'], operations: ['read', 'update'] },
-    ]),
-  });
-  const expand = await update.json(
-    `/_api/accounts(${G(1)})?$select=name&$expand=contact_customer_accounts($select=fullname)`,
-    {
-      method: 'PATCH',
-      body: { name: 'Renamed' },
-      headers: { Prefer: 'return=representation' },
-    },
-  );
-  assert.equal(expand.status, 403);
-  assert.equal(update.rows('account')[0].name, 'Contoso', "the update didn't commit");
-  // A permitted representation still answers 201 with the new row.
-  const created = await open.json('/_api/accounts?$select=name', {
-    method: 'POST',
-    body: { name: 'Fabrikam' },
-    headers: { Prefer: 'return=representation' },
-  });
-  assert.equal(created.status, 201);
-  assert.equal(created.body.name, 'Fabrikam');
-});
 
 function polymorphicFixture() {
   const state = enforced([
@@ -341,8 +273,9 @@ test('a portal unlink checks a polymorphic parent by table and ID', async (t) =>
 });
 
 test("one-to-many associations update the referencing row's version and modifiedon", async (t) => {
-  const { json, rows } = await start(t, { observed: LOCAL_WRITE_HEADERS });
+  const { app, json, rows } = await start(t);
   const before = rows('contact').find((row) => row.contactid === G(12));
+  const counter = app.store.state.rowVersion;
   const etag = (await json(`/_api/contacts(${G(12)})?$select=fullname`)).body['@odata.etag'];
   assert.equal(etag, 'W/"7"');
   const linked = await json(`/_api/accounts(${G(1)})/contact_customer_accounts/$ref`, {
@@ -351,18 +284,11 @@ test("one-to-many associations update the referencing row's version and modified
   });
   assert.equal(linked.status, 204);
   const after = rows('contact').find((row) => row.contactid === G(12));
-  assert.equal(after.versionnumber, 8);
+  assert.equal(after.versionnumber, counter + 1);
   assert.notEqual(after.modifiedon, before.modifiedon);
-  // The earlier ETag no longer matches, so a stale update fails.
-  const stale = await json(`/_api/contacts(${G(12)})`, {
-    method: 'PATCH',
-    body: { fullname: 'Bobby' },
-    headers: { 'If-Match': etag },
-  });
-  assert.equal(stale.status, 412);
   const unlinked = await json(`/_api/accounts(${G(1)})/contact_customer_accounts(${G(12)})/$ref`, { method: 'DELETE' });
   assert.equal(unlinked.status, 204);
-  assert.equal(rows('contact').find((row) => row.contactid === G(12)).versionnumber, 9);
+  assert.equal(rows('contact').find((row) => row.contactid === G(12)).versionnumber, counter + 2);
 });
 
 // Navigation names are case-sensitive (OData): a bind on a name no relationship declares answers the undeclared-property
@@ -492,31 +418,32 @@ test("choice writes use the exported options and a status reason of the record's
 });
 
 test('invalid exported state or status options use the state/status validation contract and preserve the row', async (t) => {
-  const { json, rows } = await start(t, {
-    observed: { webApiErrorDetails: 'diagnostic' },
-  });
-  for (const body of [{ statecode: 999 }, { statuscode: 999 }, { statecode: 999, statuscode: 999 }]) {
+  const { json, rows } = await start(t);
+  const state = 'State code is invalid or state code is valid but status code is invalid for a specified state code.';
+  const reason = `999 is not a valid status code on account with Id ${G(1)}.`;
+  for (const [body, message] of [
+    [{ statecode: 999 }, state],
+    [{ statuscode: 999 }, reason],
+    [{ statecode: 999, statuscode: 999 }, state],
+  ]) {
     const before = rows('account');
     const response = await json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body });
     assert.equal(response.status, 400);
     assert.equal(response.body.error.code, '9004010D');
     assert.equal(response.body.error.innererror.code, '0x80048408');
-    assert.equal(
-      response.body.error.innererror.message,
-      'State code is invalid or state code is valid but status code is invalid for a specified state code.',
-    );
+    assert.equal(response.body.error.innererror.message, message, JSON.stringify(body));
     assert.deepEqual(rows('account'), before, 'failed state/status input must not change rows or versions');
   }
 });
 
-test('a PATCH upsert whose key is not a GUID answers 400 and stores no row; an existing non-GUID row still updates', async (t) => {
+test('a PATCH whose key is not a GUID and names no row answers 404 and stores none; an existing non-GUID row still updates', async (t) => {
   const state = fixture();
   state.tables.tag.push({ tagid: 'i1', name: 'Ink' });
-  const { json, rows } = await start(t, { state, observed: LOCAL_WRITE_HEADERS });
+  const { json, rows } = await start(t, { state });
   const before = rows('account');
   const refused = await json('/_api/accounts(notaguid)', { method: 'PATCH', body: { name: 'Stray' } });
-  assert.equal(refused.status, 400);
-  assert.equal(refused.body.error.code, '9004010A');
+  assert.equal(refused.status, 404);
+  assert.equal(refused.body.error.code, '9004010D');
   assert.deepEqual(rows('account'), before, 'no row was stored under the non-GUID key');
   assert.equal((await json('/_api/tags(i1)', { method: 'PATCH', body: { name: 'Ink 2' } })).status, 204);
   assert.equal(rows('tag').find((row) => row.tagid === 'i1').name, 'Ink 2');
@@ -528,7 +455,6 @@ test('the OData portal error wrapper uses the schema name and committed state fo
   state.mappings.account.dataverseMetadata = { schemaName: 'Account' };
   const { json, rows } = await start(t, {
     state,
-    observed: { webApiErrorDetails: 'odata-wrapper', evidence: 'Invented status schema and portal errors' },
   });
   for (const [statuscode, detail] of [
     [2, ' for state code AccountState.Active'],

@@ -214,6 +214,19 @@ test('auditQuery redacts the InvitationCode and invitation query values and keep
   });
 });
 
+// @test-kind contract+security: the name of a primary key column stays readable, the primary key of a service does not
+test('the audit keeps entityprimarykeyname of a form request and redacts a primary key', () => {
+  const query = 'entityprimarykeyname=contactid&primaryKey=PK-1&primary_key_value=2&x-primarykey=PK-3';
+  const kept = { entityprimarykeyname: 'contactid', primary_key_value: '2' };
+  const redacted = { primaryKey: '[redacted]', 'x-primarykey': '[redacted]' };
+  assert.deepEqual(auditQuery(new URLSearchParams(query)), { ...kept, ...redacted });
+  assert.deepEqual(auditQuery(Object.fromEntries(new URLSearchParams(query))), { ...kept, ...redacted });
+  for (const text of [auditQuery(query), auditText(`GET /_portal/form?${query}`)]) {
+    assert.match(text, /entityprimarykeyname=contactid/);
+    assert.doesNotMatch(text, /PK-/);
+  }
+});
+
 // @test-kind security: the string form of a query redacts invitation codes by key, as the URLSearchParams form does
 test('auditQuery string form redacts InvitationCode and invitation and keeps page and invitationStatus', () => {
   const redacted = auditQuery('InvitationCode=INV-1&invitation=INV-2&page=2&invitationStatus=sent');

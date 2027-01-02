@@ -16,18 +16,19 @@ test('the --profile option selects the dev browser profile of a standalone proje
   const inherited = Object.fromEntries(Object.entries(process.env).filter(([key]) => key.startsWith('PAQVILO_')));
   try {
     for (const key of Object.keys(inherited)) delete process.env[key];
-    // Neither the option nor the environment variable: the legacy profile kept under the project.
-    const legacy = browserProfileInfo(standaloneMirageConfiguration(project, {}));
-    assert.equal(legacy.kind, 'legacy');
-    assert.equal(legacy.name, 'project-local');
-    assert.equal(legacy.userDataDir, path.join(directory, '.paqvilo', 'profiles', 'project-local'));
+    // Neither the option nor the environment variable: the default toolkit profile kept under the project.
+    const standard = browserProfileInfo(standaloneMirageConfiguration(project, {}));
+    assert.equal(standard.kind, 'toolkit');
+    assert.equal(standard.name, 'project-local');
+    assert.equal(standard.userDataDir, path.join(directory, '.paqvilo', 'profiles', 'project-local'));
     const named = browserProfileInfo(standaloneMirageConfiguration(project, { profile: 'Work' }));
-    assert.equal(named.kind, 'named');
+    assert.equal(named.kind, 'toolkit');
     assert.equal(named.name, 'work');
+    assert.equal(named.userDataDir, path.join(directory, '.paqvilo', 'profiles', 'named', named.channel, 'work'));
     // The option wins over PAQVILO_PROFILE.
     process.env.PAQVILO_PROFILE = 'Other';
     const explicit = browserProfileInfo(standaloneMirageConfiguration(project, { profile: 'Work' }));
-    assert.equal(explicit.kind, 'named');
+    assert.equal(explicit.kind, 'toolkit');
     assert.equal(explicit.name, 'work');
   } finally {
     for (const key of Object.keys(process.env)) if (key.startsWith('PAQVILO_')) delete process.env[key];

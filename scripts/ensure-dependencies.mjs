@@ -19,11 +19,9 @@ function projectDependencyReadiness(root, { resolved, hasLock = fs.existsSync(pa
     const manifest = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
     const packageLockPath = path.join(root, 'package-lock.json');
     const snapshot = path.join(root, 'paqvilo-lock.json');
-    const legacy = path.join(root, 'npm-shrinkwrap.json');
-    const published = fs.existsSync(snapshot) ? snapshot : legacy;
-    const contents = fs.readFileSync(hasLock ? packageLockPath : published, 'utf8');
+    const contents = fs.readFileSync(hasLock ? packageLockPath : snapshot, 'utf8');
     const lock = JSON.parse(contents);
-    if (hasLock && (published === snapshot || fs.existsSync(legacy)) && contents !== fs.readFileSync(published, 'utf8'))
+    if (hasLock && fs.existsSync(snapshot) && contents !== fs.readFileSync(snapshot, 'utf8'))
       return {
         ready: false,
         canInstall: false,
@@ -370,7 +368,7 @@ export function withNpmInstallLock(directory, install) {
   const lock = path.join(directory, 'package-lock.json');
   let contents;
   try {
-    contents = readInstallSnapshot(directory);
+    contents = fs.readFileSync(path.join(directory, 'paqvilo-lock.json'));
   } catch (error) {
     if (error.code === 'ENOENT') return install();
     throw error;
@@ -400,15 +398,6 @@ export function withNpmInstallLock(directory, install) {
   removeInstallLock(directory, lock, created, contents);
   if (failure) throw failure.error;
   return result;
-}
-
-function readInstallSnapshot(directory) {
-  try {
-    return fs.readFileSync(path.join(directory, 'paqvilo-lock.json'));
-  } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
-    return fs.readFileSync(path.join(directory, 'npm-shrinkwrap.json'));
-  }
 }
 
 function removeInstallLock(directory, lock, created, contents) {

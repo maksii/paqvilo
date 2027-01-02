@@ -193,8 +193,11 @@ const declaredMethodOptions = consumer(async () => {
     for (const [call, [method]] of Object.entries(calls)) {
       const accepted = union(lists.get(call).accepted);
       const index = call.split(', ').length - 1;
-      const declared =
+      let declared =
         method === 'createSession' ? `First<${type}['${method}']>` : `Parameters<${type}['${method}']>[${index}]`;
+      // An object inside the options, named `options.<name>`: the names of its object form.
+      const [, member] = /\(options\.(\w+)\)$/.exec(call) ?? [];
+      if (member) declared = `Extract<NonNullable<${declared}>['${member}'], object>`;
       const at = `${type} ${call}`;
       lines.push(
         `export const missing${lines.length}: { '${at}': Missing<${accepted}, Names<${declared}>> } = { '${at}': true };`,
@@ -314,7 +317,7 @@ const returnedValues = runtimeConsumer(async (scope) => {
   );
   write(
     'paqvilo.config.yml',
-    'sites: { main: { source: ./portal, environments: { local: "http://127.0.0.1:8787" }, mirage: { solutionRoots: [./solution] } } }',
+    'sites: { main: { source: ./portal, environments: { local: "http://127.0.0.1:8787" }, mirage: { solutionRoots: [./solution], companionServices: [{ name: worker, command: [node, worker.mjs], env: { MODE: local } }] } } }',
   );
   const api = {};
   for (const [name, entry] of Object.entries(NAMESPACES)) api[name] = await import(entry);
@@ -330,6 +333,8 @@ const returnedValues = runtimeConsumer(async (scope) => {
 
   const project = await call('Mirage.loadProjectConfig', at('mirage.project.yml'));
   assert.equal(project.references.length, 1);
+  const services = await call('Mirage.loadCompanionServices', { config: at('paqvilo.config.yml'), site: 'main' });
+  assert.equal(services[0].env.MODE, 'local');
   const metadata = await call('Mirage.importSolutionData', [at('solution')]);
   assert.equal(metadata.roots.length, 1);
   const [assembly] = await call('Mirage.readSolutionPluginAssemblies', [at('solution')]);
@@ -337,6 +342,10 @@ const returnedValues = runtimeConsumer(async (scope) => {
   await call('Mirage.resolveSolutionRoots', { explicitRoots: [at('solution')] });
   await call('Mirage.discoverSolutionRoots', at('portal'));
   await call('Mirage.loadSourceGraph', { sourceDir: at('portal'), solutionRoots: [at('solution')] });
+  await call('Mirage.modelDrivenInventory', { solutionRoots: [at('solution')] });
+  await call('Mirage.findDotnetSdk');
+  assert.equal((await call('Mirage.findDotnetSdk', { env: { DOTNET_ROOT: at('no-sdk') } })).minimumMajor, 10);
+  await call('Mirage.resetState', { stateFile: at('no-state/state.json'), dryRun: true });
   const imported = await call('Fixtures.importPortal', at('portal'));
   const initial = await call('Mirage.initialState', imported, { metadata });
   const state = await call('Mirage.applySolutionData', initial, metadata);
@@ -361,6 +370,7 @@ const returnedValues = runtimeConsumer(async (scope) => {
     await member(simulator, portal, name);
     await member('Mirage.StandaloneSimulator', standalone, name);
   }
+  await member(simulator, portal, 'status');
   await member('Mirage.StandaloneSimulator', standalone, 'status');
   await member('Mirage.LiveConnection', portal.live, 'status');
   await member(simulator, portal, 'signIn', 'invented', { roles: ['Reader'], browserSession: true });
@@ -387,8 +397,8 @@ const returnedValues = runtimeConsumer(async (scope) => {
   ]);
   await call('Fixtures.comparePluginRegistrations', plugins, plugins);
   await call('Fixtures.inspectFlowExpression', "@equals('a', 'b')");
-  await call('Fixtures.fieldIndexFromMappings', state.mappings);
-  const index = { tables: { x_item: { schemaComplete: true, fields: { x_name: null } } } };
+  const { version } = await call('Fixtures.fieldIndexFromMappings', state.mappings);
+  const index = { version, tables: { x_item: { schemaComplete: true, fields: { x_name: null } } } };
   await call('Fixtures.schemaFieldIndex', schema, ['x_item']);
   const violations = await call('Fixtures.schemaViolations', { x_item: [{ x_unknown: 1 }] }, index);
   assert.equal(violations.length, 1);

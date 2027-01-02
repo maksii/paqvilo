@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { renderComponent } from '../lib/platform.mjs';
 import { gridRecord, buildLayout, actionLinks } from '../lib/native-services.mjs';
 import { nativePageRegions } from '../lib/platform-manifest.mjs';
+import { observedConfig, observedForProfile } from '../lib/project-settings.mjs';
 import { boundedMarkup } from './support/bounded-markup.mjs';
 
 // A "widget" table and list on a Bootstrap 5 site (Site/BootstrapV5Enabled) and, for
@@ -336,6 +337,120 @@ test('without the create privilege the list keeps its create links disabled; a p
   assert.equal(layouts(html)[0].Configuration.InsertActionLink.Enabled, false);
 });
 
+const pageControlList = async (siteSettings, definition, observed) => {
+  const base = portal(false);
+  if (definition)
+    Object.assign(base.lists[0].metadata, {
+      adx_filter_enabled: true,
+      adx_filter_definition: JSON.stringify(definition),
+    });
+  const { html } = await renderComponent(
+    'entitylist',
+    'Widgets',
+    { user: { id: 'current' }, request: { url: 'http://localhost/widgets/' }, key: 'Widgets' },
+    {
+      portal: { ...base, observed, settings: { ...base.settings, ...siteSettings } },
+      metadata,
+      store,
+      schemas: {},
+      args: { key: 'Widgets', pp_page_control: true },
+    },
+  );
+  return html;
+};
+const HORIZONTAL_SCROLL = 'Grid/MobileView/EnableHorizontalScroll';
+
+const regionFilter = (id, mode) => ({
+  'adx.id': id,
+  'adx.filtertype': 'filterset',
+  'adx.uiname': 'Region',
+  'adx.uiselectionmode': mode,
+  conditions: [{ 'adx.id': 0, uiname: 'North', attribute: 'regions', operator: 'eq', value: '1' }],
+});
+
+// @test-kind observation: recorded 2027-01-02 on a hosted standard Bootstrap 3 site, one run over four public page control lists. The group label HTML identifies text fields and selects and has no for on checkbox groups.
+test('Bootstrap 3 page control filter labels have a hidden prefix and identify single controls', async () => {
+  const filters = [
+    { 'adx.id': 0, 'adx.filtertype': 'textfilter', 'adx.uiname': 'Name', 'adx.attribute': 'name' },
+    {
+      'adx.id': 1,
+      'adx.filtertype': 'fetchfilter',
+      'adx.uiname': 'Code',
+      conditions: [{ 'adx.id': 0, 'adx.uiinputtype': 'text', attribute: 'name', operator: 'like', value: '%%' }],
+    },
+    regionFilter(2, 'Dropdown'),
+    regionFilter(3, 'Multiple'),
+  ];
+  const html = boundedMarkup(await pageControlList({}, { entity: { name: 'widget', filters } }));
+  const label = '<label class="entitylist-filter-option-group-label h4"';
+  const prefix = '<span class="sr-only">Filter: </span>';
+  assert.deepEqual(html.match(/<label class="entitylist-filter-option-group-label h4"[^>]*>.*?<\/label>/g), [
+    `${label} for="textfilter_0">${prefix}Name</label>`,
+    `${label} for="textfilter_1">${prefix}Code</label>`,
+    `${label} for="dropdownfilter_2">${prefix}Region</label>`,
+    `${label}>${prefix}Region</label>`,
+  ]);
+});
+
+// @test-kind contract: scripts of exported page control lists look up a dropdown and replace an unnamed group in #EntityListFilterControl. Apply must read the same panel and use the numeric names.
+test('Bootstrap 3 page control list scripts can find the dropdown beside an unnamed linked filter', async () => {
+  const conditions = [{ 'adx.id': 0, 'adx.uiinputtype': 'dynamic', attribute: 'supplierid', operator: 'eq' }];
+  const links = [
+    {
+      'adx.id': 0,
+      'adx.filtertype': 'fetchfilter',
+      name: 'order',
+      filters: [{ 'adx.uiname': 'Supplier reference', conditions }],
+    },
+    {
+      'adx.id': 1,
+      'adx.uiorder': 1,
+      'adx.filtertype': 'dynamiclookupset',
+      'adx.uiselectionmode': 'Dropdown',
+      name: 'widget_supplier',
+      intersect: true,
+      links: [{ name: 'supplier', 'adx.uiname': 'Suppliers', filters: [{ conditions }] }],
+    },
+  ];
+  const filters = [{ 'adx.id': 2, 'adx.uiorder': 2, 'adx.filtertype': 'textfilter', 'adx.uiname': 'Name' }];
+  const html = boundedMarkup(await pageControlList({}, { entity: { name: 'widget', links, filters } }));
+  const panel = html.slice(html.indexOf('<div id="EntityListFilterControl"'), html.indexOf('<div class="entity-grid'));
+  const groups = panel.split('<li class="entitylist-filter-option-group">').slice(1);
+  assert.equal(groups.length, 3);
+  assert.match(groups[1], /for="dropdownfilter_1"><span class="sr-only">Filter: <\/span>Suppliers<\/label>/);
+  assert.match(groups[1], /<select class="form-control" name="1" id="dropdownfilter_1">/);
+  assert.match(groups[2], /<input [^>]*name="2" value="" id="textfilter_2"/);
+  assert.match(panel, /data-serialized-query="mf" data-target="#EntityListFilterControl"/);
+});
+
+// @test-kind observation: read 2027-01-02 on a hosted standard Bootstrap 3 site without the site setting, four public lists: data-mobile-view-enabled is "false", and the table stands in "view-grid table-responsive" without table-fluid
+test('the table of a Bootstrap 3 page control list scrolls in a narrow window', async () => {
+  assert.match(await pageControlList({}), / data-mobile-view-enabled="false"><div class="view-grid">/);
+});
+
+// @test-kind unproven: the value false was read on one hosted Bootstrap 3 list, without a kept capture; that the value true equals an absent setting follows from the two and was not read
+test('the site setting for horizontal scrolling folds the rows of a Bootstrap 3 page control list when it is false', async () => {
+  assert.match(await pageControlList({ [HORIZONTAL_SCROLL]: 'false' }), / data-mobile-view-enabled="true"/);
+  assert.match(await pageControlList({ [HORIZONTAL_SCROLL]: 'true' }), / data-mobile-view-enabled="false"/);
+});
+
+// @test-kind observation: recorded 2027-01-02 on a hosted standard Bootstrap 3 site, one reading of the same public list in two environments. The mobile flags differ without the horizontal scrolling setting on either site.
+test('a Bootstrap 3 page control can fold its rows in one deployment profile alone', async () => {
+  const profiles = { profiles: { east: {}, west: {} } };
+  const observed = observedConfig({ profiles: { east: { pageControlListMobileView: 'fold' } } });
+  const render = (id) => pageControlList({}, undefined, observedForProfile(observed, profiles, id));
+  assert.match(await render('east'), / data-mobile-view-enabled="true"/);
+  assert.match(await render('west'), / data-mobile-view-enabled="false"/);
+});
+
+// @test-kind contract: Grid/MobileView/EnableHorizontalScroll in the export takes precedence over an observed fallback.
+test('an explicit horizontal scrolling setting decides the layout even with an observed fallback', async () => {
+  const render = (setting, fallback) =>
+    pageControlList({ [HORIZONTAL_SCROLL]: setting }, undefined, { pageControlListMobileView: fallback });
+  assert.match(await render('true', 'fold'), / data-mobile-view-enabled="false"/);
+  assert.match(await render('false', 'scroll'), / data-mobile-view-enabled="true"/);
+});
+
 test('section grid dialogs of a Bootstrap 3 page control follow their dialog settings: class, size, title, loading text, dismiss text and delete confirmation', async () => {
   const text = (value) => [{ LCID: 1033, Value: value }];
   const configured = {
@@ -538,4 +653,44 @@ test('a calendar or dataset code component list included without isModern keeps 
   const component = await renderVariant('codecomponent', false);
   assert.deepEqual(component.mounted, ['x_Invented.Grid']);
   assert.match(component.html, /data-invented-pcf/);
+});
+
+// @test-kind observation: three hosted Bootstrap 5 template sites (recorded pages and their exports) whose lists save every dialog text blank
+test('a list whose dialog texts are saved blank keeps the default headings, spinner, error text and buttons', async () => {
+  const blank = [{ LCID: 1033, Value: '' }];
+  const dialog = { Title: blank, LoadingMessage: blank, Body: blank, PrimaryButtonText: blank, CloseButtonText: blank };
+  const configured = portal(true);
+  const names = ['CreateForm', 'EditForm', 'DetailsForm', 'CreateRelatedRecord', 'Delete', 'Error', 'Activate'];
+  configured.lists[0].metadata.adx_settings = JSON.stringify({
+    ...settings,
+    ...Object.fromEntries(names.map((name) => [`${name}Dialog`, { ...dialog, DismissButtonSrText: blank }])),
+  });
+  const { html } = await renderComponent(
+    'entitylist',
+    'Widgets',
+    { user: { id: 'current' }, request: { url: 'http://localhost/widgets/' }, key: 'Widgets' },
+    { portal: configured, metadata, store, schemas: {}, args: { key: 'Widgets' } },
+  );
+  const read = (name) => {
+    const [modal] = html.slice(html.indexOf(`modal fade ${name} `)).split('class="modal fade');
+    return [
+      /<h4[^>]*>([^]*?)<\/h4>/
+        .exec(modal)[1]
+        .replace(/<[^>]+>/g, '')
+        .trim(),
+      /<span class="visually-hidden">([^<]*)/.exec(modal)[1],
+      /fa-spinner/.test(modal),
+      [...(/modal-footer">([^]*)/.exec(modal)?.[1] ?? '').matchAll(/type="button">([^<]*)</g)].map(
+        ([, label]) => label,
+      ),
+    ];
+  };
+  assert.deepEqual(read('modal-form modal-form-insert'), ['Create', 'Close', true, []]);
+  assert.deepEqual(read('modal-form modal-form-edit'), ['Edit', 'Close', true, []]);
+  assert.deepEqual(read('modal-form modal-form-details'), ['View details', 'Close', true, []]);
+  assert.deepEqual(read('modal-form modal-form-createrecord'), ['Create related record', 'Close', true, []]);
+  assert.deepEqual(read('modal-delete'), ['Delete', 'Close', false, ['Delete', 'Cancel']]);
+  assert.deepEqual(read('modal-error'), ['Error', 'Close', false, ['Close']]);
+  assert.match(html, /<p>We're sorry, an error has occurred\.<\/p>/);
+  assert.deepEqual(read('modal-activate'), ['Activate', 'Close', false, ['Activate', 'Cancel']]);
 });

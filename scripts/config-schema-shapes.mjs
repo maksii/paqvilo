@@ -5,6 +5,8 @@ import { ANALYSIS_LIMITS, ANALYSIS_LIMIT_MAXIMUMS } from '../lense/analysis/limi
 import { ATTACH_CHANNELS, BROWSER_CHANNELS } from '../lense/browser-settings.mjs';
 import { settingsCatalogue } from '../lense/setup/settings-catalogue.mjs';
 import { MIRAGE_SETTINGS, catalogueKeys, portalKeys, projectKeys } from '../mirage/lib/config-keys.mjs';
+import { CORRECTION_SWITCH } from '../mirage/lib/corrections-settings.mjs';
+import { MAX_ROWS, RECORD_KINDS } from '../mirage/lib/startup-profiles.mjs';
 import { FAULT_OPERATIONS, GRANT_TYPES } from '../mirage/lib/dataverse-settings.mjs';
 import {
   FAULT_ANSWERS,
@@ -39,8 +41,12 @@ const described = (description, shape) => ({ description, ...shape });
 /** The text that earlier versions required beside some settings. Any value is accepted, and none has an effect. */
 const unusedEvidence = described('No effect. Delete it, or keep it as a YAML comment.', { deprecated: true });
 
+/** The mark of a shape that null does not clear. A symbol, so it is not written to the schema. */
+const NEVER_NULL = Symbol('never null');
+
 /** The shape with null allowed: null clears the value of a shared file in a personal one. */
 function nullable(shape) {
+  if (shape[NEVER_NULL]) return shape;
   if (shape.enum) return shape.enum.includes(null) ? shape : { ...shape, enum: [...shape.enum, null] };
   if (shape.anyOf)
     return shape.anyOf.some(({ type }) => type === 'null')
@@ -57,6 +63,18 @@ const closed = (properties, required = []) => ({
   additionalProperties: false,
   ...(required.length ? { required } : {}),
 });
+/** The shape with null allowed for each entry of its mappings too, but not in a list: null removes what lies below. */
+function removable(shape) {
+  if (shape.anyOf) return nullable({ ...shape, anyOf: shape.anyOf.map((item) => removable(item)) });
+  const { properties, additionalProperties: entries } = shape;
+  return nullable({
+    ...shape,
+    ...(properties && {
+      properties: Object.fromEntries(Object.entries(properties).map(([key, item]) => [key, removable(item)])),
+    }),
+    ...(entries && typeof entries === 'object' && { additionalProperties: removable(entries) }),
+  });
+}
 const same = (names, shape) => Object.fromEntries(names.map((name) => [name, shape]));
 const anyCaseLetter = (letter) => `[${letter.toUpperCase()}${letter.toLowerCase()}]`;
 /** One of `values` in any letter case; the editor offers the documented spelling. */
@@ -110,6 +128,9 @@ const passedVariable = pattern(
 // Folders, files and commands.
 const checkoutPath = either(text, closed({ sourceRoot: text }, ['sourceRoot']));
 const pluginFolders = either(checkoutPath, list(checkoutPath, { minItems: 1 }));
+// A file of corrections or of accepted findings.
+const correctionsFile = pattern(String.raw`[^/\\]\.([yY][aA]?[mM][lL]|[jJ][sS][oO][nN])$`);
+const correctionsFiles = either(correctionsFile, list(correctionsFile, { minItems: 1 }));
 const profileFile = either(text, closed({ source: text }, ['source']), closed({ sourceRoot: text }, ['sourceRoot']));
 const profileSections = ['pages', 'environmentVariables', 'connectionReferences'];
 
@@ -121,12 +142,28 @@ const localHead = closed(same(['stylesheets', 'scripts'], list(text)));
 // The kind of an operation decides its modes, and only a cloud flow has an activation and steps.
 const operation = (modes, settings = {}) =>
   closed({ mode: choice(...modes), ...settings, status: integer(200, 599), body: anything });
+const STEP_MODES = ['placeholder', 'mock', 'handler', 'disabled', 'clr'];
+const caseColumns = list(pattern(String.raw`^[a-z]\w*$`), { minItems: 1, maxItems: 100 });
+// That a case has a condition is left to the parser, as the schema does not say it of other mappings.
+const stepCase = closed(
+  {
+    when: { type: 'string', maxLength: 4000, pattern: String.raw`\S` },
+    targetHas: caseColumns,
+    targetLacks: caseColumns,
+    message: pattern(`^${anyCaseOf(['create', 'update', 'delete', 'createmultiple', 'updatemultiple'])}$`),
+    stage: choice(10, 20, 40),
+    mode: choice(...STEP_MODES),
+    status: integer(200, 599),
+    body: anything,
+  },
+  ['mode'],
+);
 const EXPORTED_MODES = ['placeholder', 'mock', 'exported', 'handler', 'disabled'];
 const operationMap = {
   type: 'object',
   propertyNames: { pattern: String.raw`^(?:server-logic|cloud-flow|plugin-step):\S{1,250}$` },
   patternProperties: {
-    '^plugin-step:': operation(['placeholder', 'mock', 'handler', 'disabled', 'clr']),
+    '^plugin-step:': operation(STEP_MODES, { cases: list(stepCase, { minItems: 1, maxItems: 50 }) }),
     '^server-logic:': operation(EXPORTED_MODES),
     '^cloud-flow:': operation(EXPORTED_MODES, {
       activation: choice('local-enabled'),
@@ -142,6 +179,45 @@ const operationMap = {
 };
 // A relative path whose parts are plain names; only the last one ends in .log.
 const logFile = pattern(String.raw`^(?:(?!\.+[\\/])[\w. -]+[\\/])*[\w. -]+\.[Ll][Oo][Gg]$`);
+
+// The `sourceRoot` of a preStart input: relative, after an optional `!`, and without .. after a pattern.
+const checkoutInputPath = {
+  ...pattern(String.raw`^(?!!?(?:[\\/]|[A-Za-z]:|\s*$))(?!.*[*?].*[\\/]\.\.(?:[\\/]|$))[^\u0000\r\n]*$`),
+  [NEVER_NULL]: true,
+};
+
+const preStartStep = closed(
+  {
+    command,
+    inputs: list(either(text, closed({ sourceRoot: checkoutInputPath }, ['sourceRoot'])), { minItems: 1 }),
+    outputs: list(text, { minItems: 1 }),
+    passEnv: list(passedVariable),
+    plainEnv: list(text),
+  },
+  ['command'],
+);
+
+// A relative path without `..` (pathBelow in mirage/lib/launch-settings.mjs).
+const BELOW = String.raw`(?![\\/]|[A-Za-z]:|\s*$)(?!(?:.*[\\/])?\.\.(?:[\\/]|$))`;
+const pathBelow = pattern(String.raw`^${BELOW}[^\u0000\r\n]*$`);
+const buildWord = pattern(String.raw`^\w[\w.-]*$`);
+const buildFolder = pattern(String.raw`^(?![\\/]|[A-Za-z]:|\s*$)[^\u0000\r\n]*$`);
+const buildVariable = pattern('^[A-Za-z_][A-Za-z0-9_]*$');
+const dotnetBuild = closed(
+  {
+    project: pattern(String.raw`^${BELOW}[^\u0000\r\n]*\.(?:\w+[pP][rR][oO][jJ]|[sS][lL][nN][xX]?)$`),
+    root: either(
+      text,
+      closed({ sourceRoot: buildFolder, variable: buildVariable }, ['sourceRoot']),
+      closed({ variable: buildVariable }, ['variable']),
+    ),
+    configuration: buildWord,
+    framework: buildWord,
+    output: pathBelow,
+    inputs: list(pathBelow, { minItems: 1 }),
+  },
+  ['project'],
+);
 
 const companionService = closed(
   {
@@ -164,17 +240,38 @@ const companionService = closed(
     entraAuthority: choice('local'),
     clientId: id,
     managedIdentity: either(flag, plainGuid),
+    serviceClient: flag,
     admin: flag,
+    browserAccess: flag,
     operations: ref('operations'),
     operationGroups: list(id),
     pluginRules: map(flag),
     environmentVariables: definitionValues,
+    builds: list(id),
   },
   ['name', 'command'],
 );
 
+const branchPatterns = either(text, list(text, { minItems: 1 }));
+const expectedBranch = described(
+  'Branch that the source checkouts should be on, by checkout folder name or for all of them.',
+  either(branchPatterns, map(branchPatterns)),
+);
+const worktreeSources = described(
+  'In a linked Git worktree: use the sources of the main checkout for configured folders that do not exist.',
+  choice('own', 'main-checkout'),
+);
+
+/** The profile that another one extends: leave it out instead of null, which the loader refuses. */
+const parentProfile = { ...id, [NEVER_NULL]: true };
+
+const logicalName = pattern('^[A-Za-z][A-Za-z0-9_]*$');
+
+/** An entry of deploymentProfiles.differs; with `orMissing` a profile may also lack the variable. */
+const differingKey = either(text, closed({ key: { ...text, [NEVER_NULL]: true }, orMissing: flag }, ['key']));
+
 const startupProfile = closed({
-  extends: id,
+  extends: parentProfile,
   preset: id,
   datasets: list(
     either(
@@ -183,12 +280,14 @@ const startupProfile = closed({
         {
           id,
           pack: id,
+          file: pattern(String.raw`[^/\\]\.[jJ][sS][oO][nN]$`),
           profile: id,
           seed: { type: ['integer', 'string'] },
           counts: map(integer(0)),
           patchRows: flag,
           groupMetadata: choice('existing', 'slice'),
           additivePermissions: flag,
+          temporary: flag,
         },
         ['id'],
       ),
@@ -198,6 +297,7 @@ const startupProfile = closed({
   startPath: pattern(String.raw`^/(?!/)[^\\\u0000-\u001f\u007f]*$`),
   personaGroups: list(id),
   deploymentProfile: id,
+  corrections: choice(...CORRECTION_SWITCH),
   environmentVariables: definitionValues,
   operations: ref('operations'),
   operationGroups: list(id),
@@ -305,6 +405,7 @@ const dataverse = closed({
   asyncStartDelayMs: integer(0, 600_000),
   readCache: flag,
   readWorkers: integer(0, 8),
+  requestLogSize: integer(100, 50_000),
   currencyCode: pattern('^[A-Z]{3}$'),
   currencySymbol: text,
   localeId: integer(1, 65535),
@@ -524,6 +625,10 @@ const observedSettings = {
 };
 const observed = closed({
   ...observedSettings,
+  profiles: described(
+    'Observed settings per deployment profile ID. The values of the active profile lie over those of the site; null removes a value of the site.',
+    map(removable(closed({ ...observedSettings, evidence: unusedEvidence }))),
+  ),
   evidence: unusedEvidence,
 });
 
@@ -603,8 +708,9 @@ export const SETTING_SHAPES = {
   stateFile: text,
   browser,
   startupTimeout: integer(1000, 600_000),
-  preStart: list(command),
+  preStart: list(either(command, preStartStep)),
   nodeHeapMb: integer(256, 1_048_576),
+  dotnetBuilds: named(id, dotnetBuild),
   companionServices: list(companionService),
   profiles: named(id, startupProfile),
   operations: operationMap,
@@ -621,12 +727,14 @@ export const SETTING_SHAPES = {
         'url',
         'file',
       ]),
-      closed({ standIn: choice('telemetry', 'report-embed') }, ['standIn']),
+      closed({ standIn: choice('telemetry', 'report-embed', 'none') }, ['standIn']),
     ),
     { maxItems: 200 },
   ),
   observed,
   dataModel: choice('standard', 'enhanced'),
+  authorizationModel: choice('standard', 'enhanced'),
+  bootstrapVersion: choice(3, 5),
   compat: closed(same(COMPAT_ADAPTERS, flag)),
   head: localHead,
   render: closed({ timeLimitMs: integer(1, 3_600_000) }),
@@ -656,8 +764,58 @@ export const SETTING_SHAPES = {
     default: text,
     required: list(choice(...profileSections)),
     enabled: closed(same(profileSections, flag)),
-    profiles: map(closed(same(profileSections, either(profileFile, list(profileFile, { minItems: 1 }))))),
+    // A site's list extends that of the defaults; { replace: [...] } stands alone.
+    differs: either(list(differingKey), closed({ replace: list(differingKey) })),
+    profiles: map(
+      closed({
+        extends: parentProfile,
+        expectedBranch,
+        ...same(profileSections, either(profileFile, list(profileFile, { minItems: 1 }))),
+      }),
+    ),
   }),
+  corrections: either(
+    correctionsFiles,
+    closed(
+      {
+        replace: described('Only these files: those of the levels above are left out.', {
+          ...correctionsFiles,
+          [NEVER_NULL]: true,
+        }),
+      },
+      ['replace'],
+    ),
+  ),
+  acceptedFindings: correctionsFiles,
+  plainValues: list({ type: 'string', pattern: String.raw`^[^*\s](?:[^*]*[^*\s])?$` }),
+  hostedData: named(
+    id,
+    closed({
+      file: pattern(String.raw`[^/\\]\.[jJ][sS][oO][nN]$`),
+      atStart: flag,
+      tables: named(
+        logicalName,
+        closed(
+          {
+            columns: list(logicalName, { minItems: 1 }),
+            reviewedColumns: described(
+              'Columns whose names mark a secret, and whose values a person reviewed: they hold none.',
+              list(logicalName),
+            ),
+            plainColumns: described(
+              'Columns whose values are plain text, whatever the row, the table or the column is called. A value with the form of a credential is still left out.',
+              list(logicalName),
+            ),
+            filter: text,
+            limit: integer(1, MAX_ROWS),
+            personalData: described('States that rows about people are meant.', flag),
+          },
+          ['columns'],
+        ),
+      ),
+      records: closed(same(RECORD_KINDS, list(pattern(String.raw`^(?:[^*]*[^*\s]\*?|\*)$`), { minItems: 1 }))),
+    }),
+  ),
   platform,
   pluginOutbound: closed({
     allow: choice('loopback'),
@@ -675,7 +833,10 @@ export const SETTING_SHAPES = {
   ),
   pluginSandboxAssemblies: text,
   dataverse: either(flag, dataverse),
-  runtime: closed({ kind: choice(...RUNTIME_KINDS), defaultApp: guid }),
+  runtime: closed({
+    kind: choice(...RUNTIME_KINDS),
+    defaultApp: pattern(String.raw`^[^\s\u0000-\u001f\u007f-\u009f]+$`),
+  }),
   simulation: closed({ level: choice(...SIMULATION_LEVELS) }),
   modelDriven: closed({
     enabled: flag,
@@ -762,6 +923,7 @@ const SITE_SHAPES = {
         caution: described('Marks an environment with real data.', flag),
         deploymentProfile: described('Deployment profile of the export that this environment uses.', text),
         sourceProfile: described('Source profile for this environment.', text),
+        expectedBranch,
       }),
     ),
   ),
@@ -782,8 +944,12 @@ const SITE_SHAPES = {
   routes: list(closed({ url: text, file: text, dir: text, passthrough: flag }, ['url'])),
   mirage: described('Settings of the local Mirage runtime of the site.', ref('mirage')),
   analysis: described(
-    'Limits of the static analysis.',
+    'Limits of the static analysis, and the rules that always fail it.',
     closed({
+      failOnRules: described(
+        'The analysis rules whose findings fail analyze and doctor, whatever --fail-on is.',
+        list({ type: 'string', pattern: String.raw`^[\w.-]{1,64}$` }),
+      ),
       limits: closed(
         Object.fromEntries(Object.keys(ANALYSIS_LIMITS).map((key) => [key, integer(1, ANALYSIS_LIMIT_MAXIMUMS[key])])),
       ),
@@ -833,6 +999,7 @@ export function catalogueSchema() {
     {
       defaultSite: text,
       sourceRoot: text,
+      worktreeSources,
       portals: choice('selected', 'all'),
       includeCaution: flag,
       sites: map(ref('site')),
@@ -926,11 +1093,10 @@ export function projectSchema() {
   const root = withPurpose(
     {
       version: choice(2, 1),
-      catalogue: described(
+      extends: described(
         'Catalogue whose site gives a standalone project its settings, relative to the project file.',
         text,
       ),
-      extends: described('Other name of catalogue.', text),
       site: described('Site of the catalogue.', text),
       defaultPortal: text,
       default_portal: described('Other name of defaultPortal.', text),
@@ -941,6 +1107,7 @@ export function projectSchema() {
       presets: SETTING_SHAPES.dataPacks,
       lcid: integer(1),
       watch: flag,
+      worktreeSources,
       stateDirectory: text,
       state_directory: described('Other name of stateDirectory.', text),
     },

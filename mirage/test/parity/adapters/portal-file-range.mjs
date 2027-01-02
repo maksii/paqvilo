@@ -8,6 +8,7 @@ import path from 'node:path';
 import { createSimulator } from '../../../server.mjs';
 import { makeTemporaryDirectory, removeFixtureDirectory } from '../../../testing/owned-fixture.mjs';
 import { signInHeaders } from '../../../testing/session.mjs';
+import { replaySettings } from '../../support/recorded-settings.mjs';
 
 const RECORD = '70000000-0000-4000-8000-000000000001';
 const CONTACT = '70000000-0000-4000-8000-000000000002';
@@ -49,7 +50,13 @@ export default async function run({ fileBase64, range, observed }) {
         "- adx_name: Webapi/range_fixture/enabled\n  adx_value: 'true'\n- adx_name: Webapi/range_fixture/fields\n  adx_value: range_file\n",
       ),
     ]);
-    app = await createSimulator({ sourceDir: directory, initial: initial(), observed, watch: false, port: 0 });
+    app = await createSimulator({
+      sourceDir: directory,
+      initial: initial(),
+      observed: replaySettings(observed),
+      watch: false,
+      port: 0,
+    });
     const { cookie } = signInHeaders(app, CONTACT, { roles: ['Member'] });
     const upload = await fetch(app.url + FILE_ROUTE, {
       method: 'PATCH',

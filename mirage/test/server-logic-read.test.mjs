@@ -112,7 +112,7 @@ test('the collection uses only permitted rows and preserves exact integers and w
   assert.equal(Object.hasOwn(result.value[0], 'title'), false);
 });
 
-test('the worker preserves the FetchXML selection and caller scope in both response modes', async (t) => {
+test('the worker preserves the FetchXML selection and caller scope', async (t) => {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-logic-read-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const file = path.join(dir, 'read.js');
@@ -126,35 +126,27 @@ test('the worker preserves the FetchXML selection and caller scope in both respo
   const xml = '<fetch><entity name="sample"><attribute name="title"/><attribute name="qty"/></entity></fetch>';
   const body = new URLSearchParams({ fetchXml: xml }).toString();
   const store = sample();
-  const read = async (hosted) => {
-    const response = JSON.parse(
-      await runExportedServerLogic({
-        record,
-        portal: { settings: {} },
-        store,
-        identity: reader,
-        siteUrl,
-        body,
-        hosted,
-      }),
-    );
-    assert.equal(response.StatusCode, 200, response.ServerErrorMessage);
-    assert.match(response.Body, /"qty":\s*9007199254740993\b/);
-    const result = JSON.parse(response.Body);
-    assert.deepEqual(
-      result.value.map((row) => row.title),
-      ['Café'],
-    );
-    assert.equal(Object.hasOwn(result.value[0], 'amount'), false);
-    return { response, result };
-  };
-  const local = await read(false);
-  assert.deepEqual(local.response.Headers, {});
-  assert.equal(local.result['@odata.context'], undefined);
-  const hosted = await read(true);
-  assert.equal(hosted.result['@odata.context'], 'https://portal.invalid/_api/$metadata#samples(title,qty)');
-  assert.equal(hosted.result['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
-  assert.equal(hosted.response.Headers['Content-Length'], String(Buffer.byteLength(hosted.response.Body)));
+  const response = JSON.parse(
+    await runExportedServerLogic({
+      record,
+      portal: { settings: {} },
+      store,
+      identity: reader,
+      siteUrl,
+      body,
+    }),
+  );
+  assert.equal(response.StatusCode, 200, response.ServerErrorMessage);
+  assert.match(response.Body, /"qty":\s*9007199254740993\b/);
+  const result = JSON.parse(response.Body);
+  assert.deepEqual(
+    result.value.map((row) => row.title),
+    ['Café'],
+  );
+  assert.equal(Object.hasOwn(result.value[0], 'amount'), false);
+  assert.equal(result['@odata.context'], 'https://portal.invalid/_api/$metadata#samples(title,qty)');
+  assert.equal(result['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
+  assert.equal(response.Headers['Content-Length'], String(Buffer.byteLength(response.Body)));
 });
 
 test('a FetchXML collection preserves aliases and emits the uncounted CRM annotations in order', () => {
@@ -272,24 +264,21 @@ test('Server Logic keeps the addressed key despite list options and refuses cros
  }`,
   );
   const record = { file: await fs.realpath(file), name: 'query' };
-  for (const hosted of [false, true]) {
-    const raw = await runExportedServerLogic({
-      record,
-      portal: {},
-      store: sample(),
-      identity: reader,
-      siteUrl,
-      hosted,
-    });
-    const { reads, other } = JSON.parse(raw);
-    for (const result of reads) {
-      const recordAnswer = JSON.parse(result);
-      assert.equal(recordAnswer.StatusCode, 200);
-      assert.equal(JSON.parse(recordAnswer.Body).title, 'Café');
-    }
-    const answer = JSON.parse(other);
-    assert.equal(answer.StatusCode, 400);
-    assert.equal(answer.IsSuccessStatusCode, false);
-    assert.doesNotMatch(other, /Café|Invented/);
+  const raw = await runExportedServerLogic({
+    record,
+    portal: {},
+    store: sample(),
+    identity: reader,
+    siteUrl,
+  });
+  const { reads, other } = JSON.parse(raw);
+  for (const result of reads) {
+    const recordAnswer = JSON.parse(result);
+    assert.equal(recordAnswer.StatusCode, 200);
+    assert.equal(JSON.parse(recordAnswer.Body).title, 'Café');
   }
+  const answer = JSON.parse(other);
+  assert.equal(answer.StatusCode, 400);
+  assert.equal(answer.IsSuccessStatusCode, false);
+  assert.doesNotMatch(other, /Café|Invented/);
 });

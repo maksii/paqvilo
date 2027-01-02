@@ -238,7 +238,7 @@ test('a start counts no rows; the administration state counts them when it is re
   await writeFixtureFiles(dir, {
     'portal/website.yml': 'adx_websiteid: site\nadx_name: Contoso',
     'portal/Home.webpage.yml': 'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /',
-    'state.json': JSON.stringify({ version: 1, ...invented() }),
+    'state.json': JSON.stringify({ ...invented() }),
     'count.mjs': countingHook(log),
   });
   await fs.writeFile(log, '');

@@ -7,12 +7,16 @@ provider instead; see [storage providers](storage-providers.md#routing).
 ## Formats
 
 - A state below 1 MiB is plain JSON and is written whole with each commit.
-- At or above 1 MiB the same path holds a `mirage-state-journal-v3` checkpoint followed by committed transactions. The
+- At or above 1 MiB the same path holds a `mirage-state-journal-v4` checkpoint followed by committed transactions. The
   file is self-contained: a copy includes the checkpoint and every committed edit. A file named `.json` may therefore
   hold a journal. Tables in [paged storage](#paged-record-storage) are references to the folder beside it.
-- Journals of earlier releases (`-v1`, and `-v2` with paged records) open and take writes in their own format. The
-  runtime rewrites such a file as `-v3` in an idle moment after its first write. A release that does not know `-v3`
-  refuses the file with `StateVersion` and leaves it as it is, so keep a backup if you may go back.
+- **A local state of an earlier version is refused; start a new one.** The number in the header of a journal and `version`
+  in plain JSON name the version of the state, now 4. A start, a read, `preflight`, a copy and an import refuse any other
+  with 400 `StateVersion` and leave the file as it is. To start a new state, copy the
+  [`paqvilo mirage reset`](#reset-a-state) command from the message and run it in the same folder: it has the catalogue,
+  site or project of that start and the state file. Or pass `--state` with another file. Make a state that you copy or start from (`seedState`)
+  again with this version. There is no conversion. JSON without a
+  `version`, which you wrote yourself, opens.
 - A plain JSON state of 1 MiB or more becomes a journal with its first write, never by a read, `mirage status`,
   `preflight`, a copy or a failed start. The new file replaces the old one only when it is complete: a process that
   ends in between leaves the old one.
@@ -23,7 +27,7 @@ provider instead; see [storage providers](storage-providers.md#routing).
   `persistence: { compactionIdleMs }` (default 2000) is the wait before a grown journal is
   [rewritten](#how-the-journal-stays-small).
 - Findings about the current sources (`simulator.importDiagnostics`) are made again at every start and are not kept in
-  the file. Findings that an earlier release stored are ignored and leave the file with its next rewrite.
+  the file.
 
 Reads and checkpoint writes stream, so the document never has to fit in one JavaScript string or Buffer. The decoded
 rows, running operations and requested snapshots must still fit in memory, and one scalar string is still subject to the
@@ -66,6 +70,8 @@ const simulator = await createSimulator({
 });
 ```
 
+- A copy also keeps a live connection mode and switched-off table permissions. For a test, add
+  [`localOnly` and `enforcePermissions`](../../docs/public-api.md#start-a-test-on-a-copied-state).
 - `copyState(from, to)` copies every format with what belongs to the state: `<state file>.records`, and from the folder of
   the state file `blobs/` (file and note bytes), `azure-endpoints/`, `mirage-vault.key`, `cache/` and `assets/`. The copy
   holds the same keys and data as the source: protect it the same way. It leaves out what a runtime makes again or what
@@ -98,6 +104,64 @@ const simulator = await createSimulator({
   as held. A runtime on another host without a discovery file near the state cannot be seen.
 - A dry run reads no state file, so it ignores `seedState`.
 
+## Reset a state
+
+```sh
+npx --no-install paqvilo mirage reset --site sample --dry-run
+npx --no-install paqvilo mirage reset --site sample
+```
+
+`mirage reset` clears the local data of one site: its records, local settings and file contents. `--dry-run` lists the
+files that would go and, with `--json`, the number of records per table. It never touches the sources, nor the DATA files
+of a data pack.
+
+It keeps what was captured from the portal (page shell, stylesheets, snippet compositions, web files, assets), evidence,
+traces, caches and keys, and what the reset in `/_sim/` keeps: saved scenarios, Dataverse registrations and users with
+their pictures and files. A state of an earlier version keeps less, see below. Details of the cleared records (file
+contents, audit details, export jobs and shared links) go with them.
+
+`--state` names another state file. Without `--site`, `--config` or `--project` it also works in a folder without a
+catalogue, for the state of a start from `--source` or from code.
+
+- **No runtime uses the state:** the files are cleared, and the next start makes the state again from the sources and
+  applies the startup preset, also with `presetMode: bootstrap`. Until that start, `<state file>.reset.json` holds what is
+  kept: the note of the reset. It includes the contents of the users' files, which the next start moves to its storage.
+  When the index of a storage is damaged and such a file is not found, the reset refuses and changes nothing.
+- **The Power Pages runtime of the site runs:** the command resets it in place through its administration, and it keeps
+  serving.
+- **An earlier Paqvilo wrote the state:** this release cannot read it, so it is cleared whole. Its saved scenarios,
+  Dataverse registrations and users go too, and so does its captured page shell: take it again with
+  [`mirage capture-shell`](platform-resources.md#capture-the-shell). The report says so, and has `earlierState: true` with `--json`. When a
+  write to pack data files was interrupted in such a state, the reset refuses with `PersistenceRecoveryRequired` and names
+  the two ways out: complete the write with the version that wrote it, or check those data files and delete the files that
+  the message lists.
+- **A standalone runtime runs, or the holder does not answer:** the command refuses. Stop the runtime first.
+
+It deletes only what Mirage makes beside a state: the state file, its records and the file contents of its storages.
+
+- Links are not followed. The state behind a link, and a storage behind one, stay and are listed under `kept`.
+- Files of your own in a storage folder or in the `.records` folder stay, and are listed too. `--dry-run` names a folder
+  when all that it holds goes, and otherwise each file.
+- A file counts as made by a storage only when its whole name is one that a storage gives, such as `tmp/put-<UUID>` or
+  `tmp/index-<UUID>.json`. `tmp/index-backup.json` and an empty folder of your own stay.
+- When anything but the note of an earlier reset lies at `<state file>.reset.json` (another state, a folder, a link, a file
+  of your own), the reset refuses with 409 `ResetNoteTaken` before it changes anything, also for a state of an earlier
+  version and with `--dry-run`. Move what is there to another name or folder, then reset. A start that finds no state file
+  refuses it in the same way, since it would take it for the note. Paqvilo knows its note by how the file begins, not by
+  its name.
+- When the path has neither a state nor the note of an earlier reset, but files beside it look like those of a state, the
+  command refuses and lists what it would have deleted. It also refuses a file that is not a state. `--dry-run` refuses in
+  the same cases.
+- A state does not record its site. With `--state`, check that the file is the one you mean.
+
+Sites that share an organization share its state, so a reset of one is a reset of all of them. `--state FILE` names
+another state file. When another state file lies in the same folder, whatever its name or extension, the file contents stay, because both use
+them. They also stay when a file there cannot be read or is too large to check, since it may be another state. The report gives the reason.
+
+From code: `resetState({ stateFile, storageRoots?, dryRun? })` of `paqvilo/mirage` for a closed state, and
+`runtime.reset({ keepCaptures: true })` of [`connectRuntime`](../../docs/public-api.md) for a running one. Without
+`keepCaptures` the page shell is reset too, as `POST /_sim/api/reset` always did.
+
 ## Write integrity
 
 - **Checkpoints** are written to an exclusive temporary file, synced, checked for external changes and renamed into
@@ -110,7 +174,7 @@ const simulator = await createSimulator({
   is acknowledged.
   Restart verifies the checksums and ignores a transaction left unfinished by an interrupted write; the next locked
   commit removes that tail. A damaged committed checksum fails with `StateIntegrity`.
-- **A state of a newer release** (a later state version or journal format) is refused with `StateVersion` at start, by
+- **A state of another version**, earlier or newer, is refused with `StateVersion` at start, by
   `readStateFile`, `copyState` and on import. The refused file and its journal stay unchanged.
 - **A file that is no state** is refused with `StateFileInvalid` by a start, `mirage preflight`, the `mirage data`
   commands, `readStateFile` and `copyState`, also when it is valid JSON such as a list or a `package.json`. The file
@@ -166,6 +230,16 @@ grants no permission to read or write a reference environment.
 | A start                                                                                                         | journaled difference; nothing when nothing changed |
 | Any other `transact` callback                                                                                   | journaled difference, found by a whole copy        |
 | Full state replacement, presets                                                                                 | full checkpoint                                    |
+
+An asynchronous plug-in job makes three commits: the start of the job, what the plug-in wrote, and its result. The write that
+triggered it is one more. The size of the state decides what each of them writes:
+
+- At or above 1 MiB, only the changed rows are appended. Measured with 20 jobs of a C# plug-in that creates one row: about
+  2 KB for each commit, the same for a state of 1.8 MiB and of 18 MiB, and no rewrite of the file.
+- Below 1 MiB, the file is plain JSON, and each commit writes all of it: 80 writes of 2 to 60 KB in the same measurement.
+  Set `persistence: { journalThresholdBytes: 0 }` to append here too.
+
+So a test of plug-ins can keep its state file.
 
 A journaled difference compares the tables and sections the transaction took with the durable state, and writes the rows
 that differ. Its size does not depend on unrelated rows. The transaction copies a table or mapping when it first takes
@@ -257,7 +331,7 @@ createOwned({ records }) {
   missing referenced page file fails start with `StateIntegrity` and leaves the state file unchanged. Back up both, or
   use the [JSON export](#json-export).
 - `DataStore.compact()` also rewrites live record versions and collects unreferenced files, protected by file leases of
-  active readers. A folder with files but no owner marker is used unowned, reported as `unverified-directory`, and
+  active readers. A folder with record files but no owner marker is used unowned, reported as `unverified-directory`, and
   nothing in it is collected. Close the runtime to release its handles and leases.
 - Offline `data generate` and `data scaffold` keep paged input; a separate `--out` copies referenced pages into its own
   record folder. `mergeDataset()` returns ordinary detached arrays.
@@ -274,10 +348,10 @@ in another runtime.
   documents, attachments of captured messages, and blobs of flows and Azure endpoints. [`copyState`](#copy-a-state)
   copies these too.
 - A body that is already missing stays missing: the export reports `STORAGE_OBJECT_MISSING` and goes on. An import whose
-  file names bodies without their bytes, such as an export of an earlier release, answers their number as
+  file names bodies without their bytes, such as one that a script removed, answers their number as
   `missingObjects`.
 - An import without `tables`, such as `{}`, or with a section of another shape is refused with 400 `InvalidRequest`, and
-  the state stays as it was. Every other section may be missing, as in an export of an earlier release: it starts empty,
+  the state stays as it was. An export of an earlier release is refused with `StateVersion`. Every other section may be missing: it starts empty,
   and the organization registers its applications, users and roles again. A state file without them starts the same way.
 - An import takes at most 256 MiB, and base64 adds a third to the bytes. A larger export reports `STATE_EXPORT_TOO_LARGE`;
   copy that state with `copyState` instead. A single file above 192 MiB is never in the export: it stays a key, with the

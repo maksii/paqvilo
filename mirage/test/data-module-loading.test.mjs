@@ -46,6 +46,7 @@ test('record presentation keeps explicit fields, lookup aliases and Liquid metad
 test('portal and organization bootstrap get fresh state sections in the original order', async () => {
   const { initialState } = await import('../lib/bootstrap.mjs');
   const { initialOrganizationState } = await import('../lib/organization-bootstrap.mjs');
+  const { STATE_VERSION } = await import('../lib/state-import.mjs');
   const portal = { records: [], forms: [], lists: [], templates: {}, settings: {} };
   const solutionData = {
     mappings: {},
@@ -61,7 +62,7 @@ test('portal and organization bootstrap get fresh state sections in the original
     const one = create();
     const two = create();
     assert.deepEqual(Object.keys(one), names);
-    assert.equal(one.version, 1);
+    assert.equal(one.version, STATE_VERSION);
     assert.equal(one.settings.permissionMode, 'enforce');
     for (const key of names.slice(1)) assert.notEqual(one[key], two[key], key);
   }

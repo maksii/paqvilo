@@ -8,6 +8,7 @@ import { startedAsProgram, reportCliError } from './cli-output.mjs';
  *   node mirage/render-sweep.mjs (--site NAME [--env NAME] | --source DIR [--portal ID]
  *        [--solution-root DIR]... | --project FILE [--portal ID])
  *        [--persona anonymous|authenticated|all-roles|configured|both|all] [--preset NAME] [--state FILE]
+ *        [--corrections all|faithful|none]
  *        [--json] [--ci] [--out DIR] [--path PREFIX] [--limit N] [--published-only] [--cases FILE]
  *        [--expectations FILE] [--strict] [--repo DIR]
  *
@@ -40,11 +41,14 @@ import { startedAsProgram, reportCliError } from './cli-output.mjs';
  * injection (/__sim-static/, data-paqvilo-mirage-runtime, sim-trace-id), which would corrupt JSON or
  * fragment consumers. The static Liquid inventory of the same export is attached, so the
  * per-portal summary (--ci prints one JSON line per persona) also counts unsupported constructs.
+ * Each result has one answer class (`class`, lib/render-sweep-classes.mjs), which a case or a baseline entry can expect.
  * Optional retained body samples omit simulator-owned runtime scripts before the 20,000-character
  * limit; bodyTruncated and bodyOmittedRuntimeScripts describe that sample. Classification uses the full response.
  */
 import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { assertKnownOptions } from './lib/known-options.mjs';
+import { correctionSwitch, withCorrectionSwitch } from './lib/corrections-settings.mjs';
+import { correctionsStamp } from './lib/corrections-report.mjs';
 import { requiredArgument } from './lib/required-argument.mjs';
 import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import fs from 'node:fs/promises';
@@ -64,10 +68,12 @@ import {
   resultOutcomes,
   unmetExpectations,
 } from './lib/render-sweep-outcomes.mjs';
+import { answerClass, missingParameters } from './lib/render-sweep-classes.mjs';
 import { isPublishedPage } from './lib/page-access.mjs';
 import { unknownPortal } from './lib/close-matches.mjs';
 import { inventoryPortal } from './liquid-inventory.mjs';
-import { assertReportOutput } from './lib/report-output.mjs';
+import { assertKeepsInputs, assertReportOutput } from './lib/report-output.mjs';
+import { siteInputFiles } from './lib/site-input-files.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
 import { printableText } from '../lense/printable.mjs';
 
@@ -104,6 +110,7 @@ function checkSweepSelection(options) {
   if (options.solutionRoots.length && !options.source) throw new Error('--solution-root applies to --source only.');
   if (options.persona && !['both', 'all', 'configured', COVERAGE_PERSONA, ...PERSONAS].includes(options.persona))
     throw new Error('--persona must be anonymous, authenticated, all-roles, configured, both or all.');
+  if (options.corrections !== undefined) correctionSwitch(options.corrections, '--corrections');
 }
 
 function parseArgs(argv) {
@@ -210,11 +217,13 @@ function targetsForPages(portal, store, pages) {
 function resultCounts(results) {
   const byStatus = {};
   for (const result of results) byStatus[result.status] = (byStatus[result.status] ?? 0) + 1;
+  const byClass = {};
+  for (const result of results) byClass[result.class] = (byClass[result.class] ?? 0) + 1;
   const codeCounts = {};
   for (const result of results)
     for (const diagnostic of [...result.liquidErrors, ...result.liquidNotices])
       codeCounts[diagnostic.code] = (codeCounts[diagnostic.code] ?? 0) + 1;
-  return { byStatus, codeCounts };
+  return { byStatus, byClass, codeCounts };
 }
 
 const STATIC_INCLUDE = /\{%-?\s*include\s+(['"])([^'"]+)\1/g;
@@ -317,6 +326,7 @@ export async function resolveTarget(options) {
       solutionRoots: portal.solutionRoots ?? [],
       origin: projectOrigin(project, portal),
       deploymentProfile: portal.deploymentProfile,
+      settings: [project, portal],
       stateFile:
         options.state ??
         projectStateFile(
@@ -330,6 +340,7 @@ export async function resolveTarget(options) {
         solutionOrder: project.solutionOrder,
         environmentVariables: project.environmentVariables,
         deploymentProfiles: portal.deploymentProfiles,
+        corrections: withCorrectionSwitch(portal.corrections, options.corrections),
         platform: portal.platform,
         // Observed platform behaviour recorded for the portal (lib/project-config.mjs).
         observed: portal.observed ?? null,
@@ -369,6 +380,8 @@ export async function resolveTarget(options) {
     env: cfg.envName,
     sourceDir: cfg.sourceDir,
     solutionRoots,
+    // What names the files that a report must not replace.
+    settings: [{ configFile: cfg.configFile }, cfg.mirageConfig],
     // A live origin only for an HTTPS environment, as mirage serve does: a local sweep needs none, and a loopback
     // environment URL (a local-only site) is the runtime itself, not a live portal.
     origin: /^https:\/\//i.test(cfg.origin ?? '') ? cfg.origin : null,
@@ -384,6 +397,8 @@ export async function resolveTarget(options) {
       platform: cfg.mirageConfig?.platform,
       render: cfg.mirageConfig?.render,
       deploymentProfiles: cfg.mirageConfig?.deploymentProfiles,
+      corrections: withCorrectionSwitch(cfg.mirageConfig?.corrections, options.corrections),
+      environmentVariables: cfg.mirageConfig?.environmentVariables,
       observed: cfg.mirageConfig?.observed ?? null,
       dataPacks: cfg.mirageConfig?.dataPacks ?? [],
     },
@@ -480,6 +495,8 @@ async function withSimulator(target, sweep) {
     // bootstrap and the state already exists) asks for it.
     const preset = target.presetMode === 'bootstrap' && isolated.copied ? null : (target.preset ?? null);
     if (preset) await simulator.applyPreset(preset);
+    // Every run has the same sources, so the last one says it for the report.
+    target.corrections = simulator.state({ summary: true }).status.corrections;
     const state = { source: target.stateFile ? path.resolve(target.stateFile) : null, copied: isolated.copied, preset };
     return await sweep(simulator, state);
   } finally {
@@ -488,13 +505,15 @@ async function withSimulator(target, sweep) {
   }
 }
 
-/** Request one target and classify the response with the diagnostics recorded for its path. */
-async function requestTarget(simulator, url, headers) {
+/** Request one target and classify the response with the diagnostics recorded for its path. `page` is its exported page. */
+async function requestTarget(simulator, url, headers, page) {
   const requestStarted = new Date().toISOString();
   let status = 0;
   let contentType = null;
   let body = '';
   let failure = null;
+  let route = null;
+  let empty = false;
   try {
     const response = await fetch(simulator.url + url, {
       redirect: 'manual',
@@ -503,6 +522,8 @@ async function requestTarget(simulator, url, headers) {
     });
     status = response.status;
     contentType = response.headers.get('content-type');
+    route = response.headers.get('x-sim-route');
+    empty = response.headers.get('x-sim-content') === 'empty';
     body = await response.text();
   } catch (error) {
     failure = error.message;
@@ -513,20 +534,21 @@ async function requestTarget(simulator, url, headers) {
     (diagnostic) => diagnostic.path === pathname && (diagnostic.lastTime ?? diagnostic.time) >= requestStarted,
   );
   const classified = classifyResponse({ status, contentType, body, diagnostics });
-  return {
-    body,
-    result: {
-      ...(failure ? { failure } : {}),
-      ...classified,
-      liquidErrors: classified.liquidErrors.map(compactDiagnostic),
-      liquidNotices: classified.liquidNotices.map(compactDiagnostic),
-    },
+  const result = {
+    ...(failure ? { failure } : {}),
+    ...classified,
+    liquidErrors: classified.liquidErrors.map(compactDiagnostic),
+    liquidNotices: classified.liquidNotices.map(compactDiagnostic),
   };
+  const missing = page ? missingParameters(pageSources(simulator.portal, page), url) : [];
+  result.class = answerClass(result, { body, route, empty, missing });
+  if (result.class === 'needs-input') result.missingParameters = missing;
+  return { body, result };
 }
 
 /** The summary of one run over its results, shared by the page runs and the case run. */
 function runReport(results, { persona, started, ...run }) {
-  const { byStatus, codeCounts } = resultCounts(results);
+  const { byStatus, byClass, codeCounts } = resultCounts(results);
   const failing = (outcome) => results.filter((result) => resultOutcomes(result).includes(outcome));
   return {
     persona,
@@ -534,6 +556,7 @@ function runReport(results, { persona, started, ...run }) {
     durationMs: Date.now() - started,
     requests: results.length,
     byStatus,
+    byClass,
     liquidDiagnosticCounts: codeCounts,
     permissionQueries: results.flatMap((result) =>
       (result.permissionQueries ?? []).map((diagnostic) => ({ ...diagnostic, path: result.url })),
@@ -578,7 +601,7 @@ async function sweepPersona(target, persona, options) {
     const limited = Number.isInteger(options.limit) && options.limit > 0 ? targets.slice(0, options.limit) : targets;
     const results = [];
     for (const request of limited) {
-      const { body, result } = await requestTarget(simulator, request.url, session.headers);
+      const { body, result } = await requestTarget(simulator, request.url, session.headers, request.page);
       results.push({
         url: request.url,
         page: request.page.name,
@@ -644,7 +667,7 @@ async function sweepCases(target, cases, options) {
       const session = sessions.get(key);
       const url = entry.query ? `${entry.route}?${entry.query}` : entry.route;
       const page = simulator.portal.pages.find((item) => item.url?.toLowerCase() === entry.route.toLowerCase());
-      const { body, result } = await requestTarget(simulator, url, session.headers);
+      const { body, result } = await requestTarget(simulator, url, session.headers, page);
       results.push({
         url,
         page: page?.name ?? null,
@@ -653,7 +676,7 @@ async function sweepCases(target, cases, options) {
         case: index,
         role: session.label,
         expect: entry.expect,
-        expectation: unmetExpectations(entry.expect, { status: result.status, body }),
+        expectation: unmetExpectations(entry.expect, { status: result.status, class: result.class, body }),
         ...(options.keepBodies ? retainedResponseBody(body, result.contentType) : {}),
         ...result,
       });
@@ -692,6 +715,10 @@ async function assertSweepOutput(options, target) {
       }),
     ),
   );
+  await assertKeepsInputs(
+    SWEEP_REPORT_FILES.map((file) => path.join(options.out, file)),
+    [target.stateFile, ...(await siteInputFiles(target.simulatorOptions, ...(target.settings ?? [])))],
+  );
   assertProjectOutput(path.resolve(options.out));
 }
 
@@ -713,6 +740,7 @@ export async function renderSweep(options) {
     env: target.env,
     sourceDir: target.sourceDir,
     solutionRoots: target.solutionRoots,
+    corrections: target.corrections,
     inventory: inventory && {
       sources: inventory.sources,
       unsupported: inventory.unsupported,
@@ -748,9 +776,11 @@ export function ciSummary(report, run) {
     portal: report.portal,
     persona: run.persona,
     ...(run.personaNote ? { note: run.personaNote } : {}),
+    ...(report.corrections?.configured ? { corrections: correctionsStamp(report.corrections) } : {}),
     pages: run.pages,
     requests: run.requests,
     statuses: run.byStatus,
+    classes: run.byClass,
     liquidErrorPages: run.liquidErrorPages.length,
     liquidErrors: Object.entries(run.liquidDiagnosticCounts)
       .filter(([code]) => LIQUID_ERROR_CODES.has(code))
@@ -775,6 +805,7 @@ function summarize(report) {
     lines.push(
       `Inventory: ${report.inventory.sources.total} Liquid sources, unsupported ${report.inventory.unsupported.length}, unknown filters ${report.inventory.unknownFilters.join(', ') || 'none'}, missing includes ${report.inventory.missingIncludes.length}, authored syntax errors ${report.inventory.syntaxErrors.length}`,
     );
+  if (report.corrections.line) lines.push(report.corrections.line);
   for (const run of report.runs) appendRunSummary(lines, run);
   if (report.baseline) lines.push(...baselineLines(report.baseline));
   return lines.join('\n');
@@ -798,6 +829,9 @@ function appendRunSummary(lines, run) {
     `Status: ${Object.entries(run.byStatus)
       .map(([status, count]) => `${status} x${count}`)
       .join(', ')}`,
+    `Answers: ${Object.entries(run.byClass)
+      .map(([name, count]) => `${name} x${count}`)
+      .join(', ')}`,
     `Liquid diagnostics: ${
       Object.entries(run.liquidDiagnosticCounts)
         .map(([code, count]) => `${code} x${count}`)
@@ -809,6 +843,7 @@ function appendRunSummary(lines, run) {
     const result = run.results.find((entry) => entry.url === url);
     lines.push(`  ${url}: ${[...new Set(liquidErrorTexts(result))].slice(0, 3).join(' | ')}`);
   }
+  appendAnswers(lines, run);
   if (run.skippedUnpublished) lines.push(`Unpublished pages skipped: ${run.skippedUnpublished.length}`);
   if (run.unmetExpectations) {
     lines.push(`Cases with unmet expectations: ${run.unmetExpectations.length}`);
@@ -824,6 +859,18 @@ function appendRunSummary(lines, run) {
     const failureText = entry.failure ?? `HTTP ${entry.status}`;
     lines.push(`  ${entry.url}: ${failureText}`);
   }
+}
+
+/** The answers that no failure list names although the visitor got nothing to read. */
+function appendAnswers(lines, run) {
+  const answered = (name) => run.results.filter((result) => result.class === name);
+  const needsInput = answered('needs-input');
+  if (needsInput.length) lines.push(`Pages that need input: ${needsInput.length}`);
+  for (const { url, missingParameters: names } of needsInput.slice(0, 40))
+    lines.push(`  ${url}: without ${names.join(', ')}`);
+  const empty = answered('empty');
+  if (empty.length) lines.push(`Pages without content: ${empty.length}`);
+  for (const { url } of empty.slice(0, 40)) lines.push(`  ${url}`);
 }
 
 async function main(argv = process.argv.slice(2)) {
@@ -863,6 +910,7 @@ const PROGRAM_OPTIONS = [
   'portal',
   'persona',
   'preset',
+  'corrections',
   'state',
   'path',
   'limit',
@@ -909,17 +957,26 @@ function sweepExitCode(report, options) {
 /** The --ci lines: one per run, and with --expectations one for the baseline comparison. */
 function ciLines(report) {
   if (!report.baseline) return report.summary;
-  const { file, known, unexpected, stale, notChecked } = report.baseline;
-  const counts = { known: known.length, unexpected, stale, notChecked: notChecked.length };
+  const { file, known, unexpected, stale, notChecked, changed } = report.baseline;
+  const counts = {
+    known: known.length,
+    unexpected,
+    stale,
+    ...(changed ? { changed } : {}),
+    notChecked: notChecked.length,
+  };
   return [...report.summary, { portal: report.portal, baseline: file, ...counts }];
 }
 
 /**
- * A baseline is strict both ways: a failure it does not list and a listed failure that is gone both fail. Without one,
- * an unmet case expectation always fails, and the other findings fail with --strict.
+ * A baseline is strict both ways: a failure it does not list and a listed failure that is gone both fail, and so does an
+ * answer of another class than its pin. Without one, an unmet case expectation always fails, and the other findings fail with --strict.
  */
 function sweepFailed(report, options) {
-  if (report.baseline) return Boolean(report.baseline.unexpected.length || report.baseline.stale.length);
+  if (report.baseline) {
+    const { unexpected, stale, changed = [] } = report.baseline;
+    return Boolean(unexpected.length || stale.length || changed.length);
+  }
   if (report.runs.some((run) => run.unmetExpectations?.length)) return true;
   return Boolean(
     options.strict &&

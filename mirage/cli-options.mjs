@@ -1,5 +1,6 @@
 // Direct command syntax, independent of runtime setup or input discovery.
 import { MIRAGE_INSPECT_OPTIONS } from '../lense/cli-options.mjs';
+import { CORRECTION_SWITCH } from './lib/corrections-settings.mjs';
 import { RUNTIME_KINDS, choiceMessage } from './lib/runtime-config.mjs';
 import { SIMULATION_LEVELS } from './lib/simulation-settings.mjs';
 import {
@@ -23,6 +24,8 @@ const sourceOptions = [
   'solution-root',
   'solution-order',
   'data-model',
+  'authorization-model',
+  'bootstrap-version',
 ];
 const runtimeOptionNames = ['runtime', 'simulation'];
 export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
@@ -36,8 +39,12 @@ export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
     'preset',
     'preset-mode',
     'pack-module',
+    'deployment-profile',
+    'corrections',
     'scenario',
     'strict',
+    'fail-on',
+    'fail-on-rule',
     'summary',
     'json',
   ],
@@ -59,6 +66,7 @@ export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
     'apply-configuration',
     'deployment-profile',
     'pack-module',
+    'corrections',
     'no-watch',
     'allow-live-writes',
     'node-heap',
@@ -77,6 +85,7 @@ export const MIRAGE_COMMAND_OPTIONS = Object.freeze({
     'apply-configuration',
     'deployment-profile',
     'pack-module',
+    'corrections',
     'path',
     'output',
   ],
@@ -155,6 +164,7 @@ const MIRAGE_OPTIONS = {
   project: { type: 'string' },
   portal: { type: 'string' },
   'deployment-profile': { type: 'string' },
+  corrections: { type: 'string' },
   pack: { type: 'string' },
   'pack-module': { type: 'string', multiple: true },
   profile: { type: 'string' },
@@ -165,9 +175,11 @@ const MIRAGE_OPTIONS = {
   'materialize-persona-memberships': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
   json: { type: 'boolean' },
-  // preflight: a scenario JSON file { id, requires: [...] } scopes blocking; --strict blocks on every unsatisfied requirement.
+  // preflight: a scenario JSON file { id, requires: [...] } scopes blocking; --strict blocks on every unsatisfied requirement, --fail-on on findings.
   scenario: { type: 'string' },
   strict: { type: 'boolean' },
+  'fail-on': { type: 'string' },
+  'fail-on-rule': { type: 'string', multiple: true },
   summary: { type: 'boolean' },
   'no-watch': { type: 'boolean' },
   // Live create, update and delete requests are impossible without this runtime flag.
@@ -176,6 +188,9 @@ const MIRAGE_OPTIONS = {
   // standard or enhanced: the data model of a YAML source (a .powerpages-site export
   // defaults to enhanced); a project portal and a catalogue site set dataModel instead.
   'data-model': { type: 'string' },
+  // What else a source can leave out (lib/platform-facts.mjs).
+  'authorization-model': { type: 'string' },
+  'bootstrap-version': { type: 'string' },
   // Given by the toolkit command that starts and records this runtime (lense/process-identity.mjs).
   'start-token': { type: 'string' },
 };
@@ -208,7 +223,11 @@ const VALUE_CHOICES = {
   runtime: RUNTIME_KINDS,
   simulation: SIMULATION_LEVELS,
   'preset-mode': ['bootstrap', 'always'],
+  corrections: CORRECTION_SWITCH,
   'data-model': ['standard', 'enhanced'],
+  'authorization-model': ['standard', 'enhanced'],
+  'bootstrap-version': ['3', '5'],
+  'fail-on': ['none', 'error', 'warning', 'hint'],
 };
 export function assertValueChoices(args) {
   for (const [option, choices] of Object.entries(VALUE_CHOICES))

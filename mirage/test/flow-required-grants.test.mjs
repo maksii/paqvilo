@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
 import { createConnectorRuntime } from '../lib/connector-runtime.mjs';
 import { executeFlowDefinition } from '../lib/flow-runtime.mjs';
-import { flowGrants } from '../lib/flow-grants.mjs';
+import { flowGrants, flowStepGrants } from '../lib/flow-grants.mjs';
 
 const PARENT = '77777777-7777-4777-8777-0000000002a1',
   CHILD = '77777777-7777-4777-8777-0000000002a2',
@@ -92,6 +92,16 @@ const CASES = {
   ],
   get: [['Get', step('GetItem', { entityName: 'x_parents', recordId: PARENT })]],
   expand: [['List', step('ListRecords', { entityName: 'x_parents', $expand: 'x_parent_children($select=x_name)' })]],
+  fetchExpand: [
+    [
+      'List',
+      step('ListRecords', {
+        entityName: 'x_parents',
+        fetchXml: '<fetch><entity name="x_parent"><attribute name="x_name"/></entity></fetch>',
+        $expand: 'x_ownerid($select=x_name)',
+      }),
+    ],
+  ],
   fetch: [
     [
       'Fetch',
@@ -184,6 +194,85 @@ test('the listed grants run every action, and each one of them is needed', async
   }
 });
 
+test('"Update a row" needs create only for a row that is missing', async () => {
+  const [Keep, Insert] = CASES.upsert;
+  const listOf = (steps) =>
+    flowGrants({ triggers: recurrence, actions: chain(steps) }, { store: createStore() }).grants;
+  const grants = listOf([Keep]);
+  assert.deepEqual(grants, [
+    { entity: 'x_parent', operations: ['read', 'create', 'update'], onlyWhenMissing: ['create'] },
+  ]);
+  assert.equal((await run([Keep, Insert], grants)).actions.Insert.status, 'Succeeded');
+  // A project whose rows always exist may leave the marked operation out.
+  const unmarked = grants.map(({ entity, operations, onlyWhenMissing }) => ({
+    entity,
+    operations: operations.filter((operation) => !onlyWhenMissing.includes(operation)),
+  }));
+  assert.equal((await run([Keep], unmarked)).actions.Keep.status, 'Succeeded');
+  await assert.rejects(run([Insert], unmarked), /denied create on x_parent/);
+  // Another action that creates rows needs the grant in any case.
+  assert.deepEqual(listOf([Keep, CASES.create[0]]), [
+    { entity: 'x_owner', operations: ['read'] },
+    { entity: 'x_parent', operations: ['read', 'create', 'update'] },
+  ]);
+});
+
+test('a whole row as one expression is reported when only the run knows it, and its related rows need Create on their table', async () => {
+  const add = (item) => [['Add', step('CreateRecord', { entityName: 'x_parents', item })]];
+  const text = `'{"x_name":"new","x_parent_children":[{"x_name":"child"}]}'`;
+  const grantsOf = (steps) => flowGrants({ triggers: recurrence, actions: chain(steps) }, { store: createStore() });
+  assert.deepEqual(grantsOf(add(`@json(${text})`)), {
+    grants: [
+      { entity: 'x_child', operations: ['create'] },
+      { entity: 'x_parent', operations: ['create'] },
+    ],
+    unresolved: [],
+  });
+  const steps = add(`@json(concat(${text}, substring(guid(), 0, 0)))`);
+  const { grants, unresolved } = grantsOf(steps);
+  assert.deepEqual(grants, [{ entity: 'x_parent', operations: ['create'] }]);
+  assert.deepEqual(unresolved, [
+    {
+      action: 'Add',
+      reason: 'The row is an expression, so the columns it writes and the rows it binds are not known.',
+    },
+  ]);
+  await assert.rejects(run(steps, grants), /denied create on x_child/);
+  const result = await run(steps, [...grants, { entity: 'x_child', operations: ['create'] }]);
+  assert.equal(result.actions.Add.status, 'Succeeded');
+});
+
+test('an invalid grant is refused with its value and the allowed ones', async () => {
+  const [Add] = CASES.create;
+  const bound = [
+    { entity: 'x_parent', operations: ['create'] },
+    { entity: 'x_owner', operations: ['read'] },
+  ];
+  assert.equal((await run([Add], bound)).actions.Add.status, 'Succeeded');
+  const allowed = 'Allowed: read, create, update, delete, associate, disassociate, assign, share.';
+  for (const [grant, message] of [
+    [
+      { entity: 'x_parent', operations: ['create', 'append'] },
+      `operation 'append' on x_parent is unknown. ${allowed} To bind a row, grant read on the table of that row.`,
+    ],
+    [
+      { entity: 'x_owner', operations: ['appendTo'] },
+      `operation 'appendTo' on x_owner is unknown. ${allowed} To bind a row, grant read on the table of that row.`,
+    ],
+    [{ entity: 'x_owner', operations: ['write'] }, `operation 'write' on x_owner is unknown. ${allowed}`],
+    [{ entity: 'x_owner', operations: [undefined] }, `operation undefined on x_owner is unknown. ${allowed}`],
+    [{ entity: 'x_owner', operations: 'read' }, "operations of x_owner is 'read', not a list."],
+    [{ entity: 'x owner', operations: ['read'] }, "entity 'x owner' is not the logical name of a table."],
+    [
+      { message: 'x_Echo', operations: ['read'] },
+      "a grant on message 'x_Echo' needs the message name and operations: ['execute'], without a predicate.",
+    ],
+    [{ entity: 'x_owner', operations: ['read'], predicate: 'mine' }, "predicate of x_owner is 'mine', not a function."],
+    [null, "null is not { entity, operations } or { message, operations: ['execute'] }."],
+  ])
+    await assert.rejects(run([Add], [...bound, grant]), { message: `Invalid local backend grant: ${message}` });
+});
+
 test('the list names intersect tables, the trigger table and nested actions, skips mocks and reports expressions', () => {
   const definition = {
     triggers: {
@@ -238,4 +327,34 @@ test('the list names intersect tables, the trigger table and nested actions, ski
       { action: 'Named', reason: 'The action name is an expression.' },
     ],
   });
+});
+
+test('one grant inspection checks repeated queries once, retaining each refusal and reading changes next time', () => {
+  const store = createStore();
+  const list = (name) =>
+    step('ListRecords', {
+      entityName: 'x_parents',
+      fetchXml: `<fetch><entity name="x_parent"><attribute name="${name}"/></entity></fetch>`,
+    });
+  const actions = chain([
+    ['First', list('x_name')],
+    ['Other', list('x_other')],
+    ['Again', list('x_name')],
+    ['OtherAgain', list('x_other')],
+  ]);
+  let calls = 0;
+  let missing = true;
+  store.fetchXml = (xml) => {
+    calls++;
+    if (missing && xml.includes('x_other')) throw new Error('Invalid field');
+  };
+  const refusals = () =>
+    flowStepGrants({ actions }, { store })
+      .filter(({ refused }) => refused.length)
+      .map(({ action }) => action);
+  assert.deepEqual(refusals(), ['Other', 'OtherAgain']);
+  assert.equal(calls, 2);
+  missing = false;
+  assert.deepEqual(refusals(), []);
+  assert.equal(calls, 4);
 });

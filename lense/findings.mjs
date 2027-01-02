@@ -65,11 +65,16 @@ export function countsByName(names, limit = SUMMARY_CODES) {
   return Object.fromEntries(rest ? [...kept, ['other', rest]] : kept);
 }
 
+/** The findings that no entry of the accepted findings accepts (mirage/lib/accepted-findings.mjs). */
+export const openFindings = (findings) => findings.filter((finding) => !finding.accepted);
+
 /**
  * What --summary keeps of a report's findings: the full counts by severity and by code, and its first errors.
- * `omittedErrors` is the number of errors that are counted but not listed.
+ * `omittedErrors` is the number of errors that are counted but not listed. Accepted findings are only counted, as `accepted`.
  */
-export function findingSummary(findings, limit = SUMMARY_ERRORS) {
+export function findingSummary(all, limit = SUMMARY_ERRORS) {
+  const findings = openFindings(all);
+  const accepted = all.length - findings.length;
   const counts = Object.fromEntries(SEVERITIES.map((severity) => [severity, 0]));
   for (const finding of findings) counts[severityOf(finding)]++;
   const errors = sortFindings(findings.filter((finding) => severityOf(finding) === 'error'));
@@ -79,6 +84,7 @@ export function findingSummary(findings, limit = SUMMARY_ERRORS) {
     codes: countsByName(findings.map(codeOf)),
     errors: errors.slice(0, limit).map(summaryEntry),
     omittedErrors: Math.max(0, errors.length - limit),
+    ...(accepted ? { accepted } : {}),
   };
 }
 
@@ -123,7 +129,7 @@ export function fittingEntries(entries, matters) {
  */
 export function summarizeSites(items, findingsOf, summarize) {
   const findings = items.map(findingsOf);
-  const errorCounts = findings.map((list) => atLeast(list, 'error').length);
+  const errorCounts = findings.map((list) => atLeast(openFindings(list), 'error').length);
   const shares = errorShares(errorCounts);
   const entries = items.map((item, index) => summarize(item, findingSummary(findings[index], shares[index])));
   const reports = fittingEntries(entries, (entry) => entry.ready === false || entry.findingSummary?.counts.error > 0);
@@ -160,7 +166,7 @@ const position = ({ file, line, column }) => {
 };
 
 /** The text of a findingSummary: the counts, the listed errors and the number of findings per code. */
-export function summaryLines({ counts, codes, errors, omittedErrors }) {
+export function summaryLines({ counts, codes, errors, omittedErrors, accepted }) {
   const perCode = Object.entries(codes).map(([code, count]) => `${code} ${count}`);
   return [
     `Findings: ${SEVERITIES.map((severity) => plural(counts[severity], severity)).join(', ')}`,
@@ -169,6 +175,7 @@ export function summaryLines({ counts, codes, errors, omittedErrors }) {
     ),
     ...(omittedErrors ? [`  ${plural(omittedErrors, 'more error')}: run without --summary`] : []),
     ...(perCode.length ? [`  By code: ${perCode.join(', ')}`] : []),
+    ...(accepted ? [`  Accepted: ${plural(accepted, 'finding')}`] : []),
   ];
 }
 

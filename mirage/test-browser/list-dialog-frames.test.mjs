@@ -317,10 +317,59 @@ test('details and edit keep the address and the title of their frame after closi
   });
 });
 
+for (const [name, link, submit] of [
+  ['insert', 'a.create-action', '#InsertButton'],
+  ['edit', '.view-grid a.edit-link', '#UpdateButton'],
+]) {
+  // @test-kind contract: a successful list form save closes its Bootstrap 5 dialog and refreshes the list
+  test(`saving the Bootstrap 5 list's ${name} form closes its dialog and shows the saved row`, async (t) => {
+    const page = await openList(t);
+    const modal = await openDialog(page, link, name);
+    const frame = modal.frameLocator('iframe');
+    const saved = 'Saved order';
+    await frame.locator('#x_name').fill(saved);
+    await frame.locator(submit).click();
+    await page.locator('.view-grid tbody').getByText(saved, { exact: true }).waitFor();
+    assert.equal(await modal.isVisible(), false);
+    assert.equal(await page.locator('.modal-backdrop').count(), 0);
+  });
+}
+
+// @test-kind contract: a late save refreshes the list without closing another form
+test('a late edit save leaves the new order dialog open', async (t) => {
+  const page = await openList(t);
+  const edit = await openDialog(page, '.view-grid a.edit-link', 'edit');
+  const frame = edit.frameLocator('iframe');
+  await frame.locator('#x_name').fill('Late order');
+  const posted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  await page.route(`**${DIALOG}?*`, async (route) => {
+    if (route.request().method() === 'POST') {
+      posted.resolve();
+      await release.promise;
+    }
+    await route.continue();
+  });
+  const save = frame.locator('#UpdateButton').click();
+  let next;
+  try {
+    await posted.promise;
+    await edit.locator('.modal-header [data-bs-dismiss]').click();
+    next = await openDialog(page, 'a.create-action', 'insert');
+  } finally {
+    release.resolve();
+    await save;
+  }
+  await page.locator('.view-grid tbody').getByText('Late order', { exact: true }).waitFor();
+  assert.equal(await next.isVisible(), true);
+});
+
 // @test-kind contract: closing a grid form must not move focus or scroll away from the next row action
 test('a late create dialog close leaves the row menu operable', async (t) => {
   const page = await openList(t);
   await page.addStyleTag({ content: '.view-grid { margin-top: 2000px; }' });
+  // A real click focuses the launcher before it opens the dialog. A scripted click alone leaves focus on the body.
+  await page.focus('a.create-action');
   const modal = await openDialog(page, 'a.create-action', 'insert');
   // Bootstrap hides the fading dialog before announcing hidden. Place the next action in that interval.
   const stayed = await modal.evaluate(async (element) => {

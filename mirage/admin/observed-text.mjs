@@ -17,3 +17,36 @@ export function observedText(observed) {
     )
     .join(', ');
 }
+
+/** The observed settings of each deployment profile: "dev (active): loginPath /SignIn; test: headers (page ...)". */
+export const observedProfilesText = ({ profile, profiles }) =>
+  Object.entries(profiles)
+    .map(
+      ([id, values]) =>
+        `${id}${id === profile ? ' (active)' : ''}: ${Object.keys(values).length ? observedText(values) : 'none'}`,
+    )
+    .join('; ');
+
+// An explicit value that equals the default replaces nothing.
+const selectedText = ([setting, { value, observed }]) =>
+  observed === null || observed === value
+    ? `${setting} ${value}`
+    : `${setting} ${value}, replaced by observed ${observed}`;
+
+/**
+ * The platform facts of a portal, each with the observed defaults it selects: "dataModel standard (configured; selects
+ * webFileLastModified content), bootstrapVersion 5 (export); inferred: searchPage keyword". A declared value alone has no
+ * source.
+ */
+export function platformFactsText(facts) {
+  const inferred = Object.values(facts).flatMap((fact) => Object.entries(fact?.infers ?? {}).map(selectedText));
+  const named = Object.entries(facts)
+    .map(([name, fact]) => {
+      if (!fact?.source) return `${name} ${fact}`;
+      const selects = Object.entries(fact.selects ?? {}).map(selectedText);
+      const selected = selects.length ? `; selects ${selects.join('; ')}` : '';
+      return `${name} ${fact.value ?? 'unknown'} (${fact.source}${selected})`;
+    })
+    .join(', ');
+  return inferred.length ? `${named}; inferred: ${inferred.join('; ')}` : named;
+}

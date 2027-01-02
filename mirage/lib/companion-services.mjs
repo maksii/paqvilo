@@ -7,10 +7,13 @@ import { looksSecret } from './companion-redaction.mjs';
 import { companionLogs } from './companion-log.mjs';
 import { effectiveRewrites, pluginOutboundSettings } from './config-keys.mjs';
 import { outboundGuard, proxyVariables } from './outbound-guard.mjs';
+import { companionServiceClients } from './service-client.mjs';
 import { companionCredentials, secretMarker } from './companion-credentials.mjs';
 import { dotnetToolchain } from './clr-toolchain.mjs';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { startCodeAppDevServers, windowsCommandFile } from '../../lense/code-app-dev-servers.mjs';
 import { environmentValue } from '../../lense/environment-names.mjs';
 import { childGroupRecorder, endLeftoverGroups } from '../../lense/child-groups.mjs';
@@ -40,6 +43,11 @@ const INHERITED = new Set(
     .flat()
     .map((name) => name.toUpperCase()),
 );
+// This toolkit's command line, wherever it is installed. It runs with the Node.js that runs the runtime.
+const TOOLKIT = {
+  paqviloCli: fileURLToPath(new URL('../../bin/paqvilo.mjs', import.meta.url)),
+  paqviloNode: process.execPath,
+};
 const closeListener = (listener) => new Promise((resolve) => listener.close(resolve));
 
 // Hold the TCP reservation until spawn. The child binds the port only after close(): the port lies outside the range the
@@ -121,24 +129,47 @@ function readinessAddress({ name, readinessTemplate }, url, resolve) {
   return address.href;
 }
 
-// A bare Windows dotnet can launch an already built service from a runtime-only PATH entry.
+const isDotnetFile = (file) => {
+  try {
+    fs.accessSync(file, fs.constants.X_OK);
+    return fs.statSync(file).isFile();
+  } catch {
+    return false;
+  }
+};
+/** The dotnet on the PATH of `env`, also of an installation without an SDK, or null. */
+function dotnetOnPath(command, cwd, env, platform) {
+  if (platform === 'win32') return windowsCommandFile(command, cwd, env);
+  const folders = (env.PATH ?? '').split(path.delimiter);
+  return folders.map((folder) => path.resolve(cwd, folder, 'dotnet')).find(isDotnetFile) ?? null;
+}
+
+// A bare dotnet can launch an already built service from a runtime-only PATH entry.
 // Only look in the standard SDK folders when neither an explicit SDK nor that command is available.
-function windowsCompanionCommand(command, cwd, env) {
-  if (!/^dotnet(?:\.exe)?$/i.test(command[0])) return null;
-  const read = (key) => environmentValue(env, key, 'win32');
+function dotnetCompanionCommand(command, cwd, env, platform = process.platform) {
+  if (!(platform === 'win32' ? /^dotnet(?:\.exe)?$/i : /^dotnet$/).test(command[0])) return null;
+  const read = (key) => environmentValue(env, key, platform);
   const root = read('DOTNET_ROOT');
   const explicit = root && dotnetToolchain({ env: { DOTNET_ROOT: root }, folders: [] });
   // Reuse the PATH lookup to identify a batch shim. A native program keeps its bare name in spawn diagnostics.
   if (!explicit) {
-    const file = windowsCommandFile(command[0], cwd, env);
+    const file = dotnetOnPath(command[0], cwd, env, platform);
     if (file) return { command, file };
   }
-  const sdk =
-    explicit ||
-    dotnetToolchain({
-      env: { ProgramFiles: read('ProgramFiles'), USERPROFILE: read('USERPROFILE'), LOCALAPPDATA: read('LOCALAPPDATA') },
-    });
+  const sdk = explicit || standardSdk(read);
   return { command: sdk ? [sdk.dotnet, ...command.slice(1)] : command, file: sdk?.dotnet };
+}
+const standardSdk = (read) =>
+  dotnetToolchain({
+    env: Object.fromEntries(['HOME', 'ProgramFiles', 'USERPROFILE', 'LOCALAPPDATA'].map((key) => [key, read(key)])),
+  });
+
+// A script or a built .NET program that a service starts finds .NET through DOTNET_ROOT or PATH. When neither names one,
+// the service gets the folder that Mirage's own CLR runner uses. Windows programs look in Program Files themselves.
+function dotnetRoot(env, cwd, platform = process.platform) {
+  if (platform === 'win32' || env.DOTNET_ROOT || dotnetOnPath('dotnet', cwd, env, platform)) return {};
+  const sdk = standardSdk((key) => env[key]);
+  return sdk ? { DOTNET_ROOT: sdk.root } : {};
 }
 
 function serviceApp(service, urls, owner, context, revocations, plan) {
@@ -146,11 +177,13 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
   const url = urls.get(name);
   const credentials = companionCredentials(service, context, revocations);
   const identity = {
+    ...TOOLKIT,
     clientId: credentials.MIRAGE_CLIENT_ID,
     clientSecret: credentials.MIRAGE_CLIENT_SECRET,
     tenantId: context.dataverse?.tenantId,
     authorityUrl: context.dataverse?.authority,
     dataverseOrigin: context.dataverse?.origin,
+    portalOrigin: owner.portal,
     storageConnectionString: context.azure?.MIRAGE_AZURE_STORAGE_CONNECTION_STRING,
     serviceBusConnectionString: context.azure?.MIRAGE_SERVICEBUS_CONNECTION_STRING,
   };
@@ -185,6 +218,7 @@ function serviceApp(service, urls, owner, context, revocations, plan) {
   return {
     ...service,
     owner,
+    origin: url.origin,
     localAppUrl: readinessAddress(service, url, resolve),
     devServer: { ...devServer, command, env },
     ...(service.logFile && { logPath: logPathOf(service, owner) }),
@@ -273,6 +307,7 @@ export async function startCompanions(services, context) {
     closing,
     logs,
     guard,
+    serviceClients,
     running = 0;
   const close = () =>
     (closing ??= (async () => {
@@ -282,6 +317,7 @@ export async function startCompanions(services, context) {
       } finally {
         for (const revoke of revocations) revoke();
         guard?.close();
+        serviceClients?.close();
         await detach?.();
       }
     })());
@@ -306,20 +342,24 @@ export async function startCompanions(services, context) {
   try {
     let plan;
     try {
+      if (services.some(({ builds }) => builds?.length))
+        (await import('./dotnet-project-build.mjs')).assertBuilt(services);
       // Services of a killed runtime can still hold a fixed port of this group.
       if (context.stateDir) await endLeftoverGroups(context.stateDir);
       plan = await prepare(services, reservations, context, controller.signal, revocations);
       logs = companionLogs(plan.apps, context.portals ?? [context], context.stateDir);
+      serviceClients = companionServiceClients(plan.apps, context.dataverse);
       const guarded = plan.apps.filter((app) => app.outbound);
       if (guarded.length) {
         // Own the guard before preparing the first environment: a later service may reject its setup.
         const origin = context.dataverse?.authorityOrigin ?? context.dataverse?.origin;
-        guard = outboundGuard(effectiveRewrites(context.outboundPolicy(plan), origin));
+        guard = outboundGuard([...effectiveRewrites(context.outboundPolicy(plan), origin), ...serviceClients.rewrites]);
         guardOutbound(guarded, guard, context);
       }
       supervisor = await startCodeAppDevServers(plan.apps, {
         reuse: false,
-        windowsCommand: windowsCompanionCommand,
+        resolveCommand: dotnetCompanionCommand,
+        addedEnv: dotnetRoot,
         kind: 'Companion service',
         nextStep,
         signal: controller.signal,
@@ -345,6 +385,12 @@ export async function startCompanions(services, context) {
       close,
       /** The services that have not been stopped yet. */
       running: () => running,
+      /** Every service with its address. `site` is null outside a catalogue. */
+      services: () => plan.apps.map(({ name, origin, owner }) => ({ name, origin, site: owner.site ?? null })),
+      /** The origins that the pages of one portal may call: its services with browserAccess. */
+      browserOrigins: (owner) => [
+        ...new Set(plan.apps.filter((app) => app.owner === owner && app.browserAccess).map((app) => app.origin)),
+      ],
       /** The log files of the services that belong to one portal, by service name. */
       logFiles: (owner) =>
         Object.fromEntries(

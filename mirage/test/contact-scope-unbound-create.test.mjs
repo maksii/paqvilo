@@ -56,14 +56,12 @@ const storeWith = (observed, operations, scope = 'contact') => {
 };
 const denied = (error) => error?.code === 'PermissionDenied';
 
-// @test-kind security: privilege check: without observed.contactScopeUnboundCreate (and with contact-required) a Contact-scope create grant refuses a new row that names no contact
+// @test-kind security: privilege check: without observed.contactScopeUnboundCreate a Contact-scope create grant refuses a new row that names no contact
 test('by default a Contact-scope create grant refuses a new row that names no contact', async () => {
-  for (const observed of [null, { contactScopeUnboundCreate: 'contact-required', evidence: 'Invented observation' }]) {
-    const store = await storeOf(observed);
-    await assert.rejects(store.create('ticket', { title: 'unbound' }, member), denied);
-    await assert.rejects(store.create('ticket', { title: 'folder only', folderref: 'f1' }, member), denied);
-    assert.equal(store.snapshot().tables.ticket.length, 0);
-  }
+  const store = await storeOf(null);
+  await assert.rejects(store.create('ticket', { title: 'unbound' }, member), denied);
+  await assert.rejects(store.create('ticket', { title: 'folder only', folderref: 'f1' }, member), denied);
+  assert.equal(store.snapshot().tables.ticket.length, 0);
 });
 
 test('with contactScopeUnboundCreate admit a contactless create, and its other lookup bind, are admitted', async () => {
@@ -158,7 +156,7 @@ test('by default the creates next to the recorded ones are refused, and the find
   }
 });
 
-// @test-kind security: privilege check: the default admits the recorded create only; a bound foreign contact, every other set of rights and a create that is neither a Web API request nor a basic form are still refused, with and without a sign-in, and contact-required refuses the recorded ones too
+// @test-kind security: privilege check: the default admits the recorded create only; a bound foreign contact, every other set of rights and a create that is neither a Web API request nor a basic form are still refused, with and without a sign-in
 test('by default every other create without the contact of the visitor is refused', async () => {
   const webApi = { webApiCreate: true };
   const refused = async (store, row, visitor, options) => {
@@ -168,11 +166,7 @@ test('by default every other create without the contact of the visitor is refuse
   const store = await storeWith(null, EVERY_RIGHT);
   await refused(store, { title: 'foreign', owner: 'c2' }, member, webApi);
   await refused(store, { title: 'foreign', owner: 'c2' }, anonymous, webApi);
-  const strict = { contactScopeUnboundCreate: 'contact-required' };
-  for (const visitor of [member, anonymous]) {
-    await refused(store, { title: 'no Web API request' }, visitor, {});
-    await refused(await storeWith(strict, EVERY_RIGHT), { title: 'strict' }, visitor, webApi);
-  }
+  for (const visitor of [member, anonymous]) await refused(store, { title: 'no Web API request' }, visitor, {});
   const form = { ...member, basicForm: true };
   for (const [visitor, options, recorded] of [
     [member, webApi, RECORDED_RIGHTS],

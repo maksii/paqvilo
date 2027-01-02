@@ -216,7 +216,7 @@ const groupByFolder = (prefix) =>
 // one group {"pqpcf_probe_pqpcf_name@OData.Community.Display.V1.AttributeName": "pqpcf_name", "pqpcf_probe_pqpcf_name":
 // "PQGap-…-g"} without the $count, under #pqpcf_items(<listed columns>).
 test('a groupby through an unlisted navigation answers the groups of the linked rows without the aggregate', async (t) => {
-  const call = await folderSite(t, NOTE_SETTINGS, { webApiApply: 'rows-only', evidence: 'Invented rows-only portal' });
+  const call = await folderSite(t, NOTE_SETTINGS, { evidence: 'Invented rows-only portal' });
   const grouped = await call(groupByFolder('Grouped'));
   assert.equal(grouped.status, 200, JSON.stringify(grouped.json));
   assert.match(grouped.json['@odata.context'], /\/\$metadata#x_notes\(x_name\)$/);

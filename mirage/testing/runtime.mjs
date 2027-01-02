@@ -1,5 +1,6 @@
 import { queryNames } from '../lib/admin-routes.mjs';
 import { assertKnownOptions } from '../lib/known-options.mjs';
+import { FLOW_RUN_FILTERS, flowRunFilters } from '../lib/flow-run-query.mjs';
 import { miragePaths, sourceBinding } from '../lib/source-state.mjs';
 import { DEFAULT_PORT } from '../lib/runtime-port.mjs';
 import { requiredArgument } from '../lib/required-argument.mjs';
@@ -558,6 +559,8 @@ export async function connectRuntime({
       assertKnownOptions('runtime.audit(filters)', filters, AUDIT_FILTERS);
       return request(`/audit?${listQueryOf(filters)}`);
     },
+    /** The pages and web templates that the portal has answered with since its start. */
+    pageCoverage: () => request('/page-coverage'),
     async exportAudit(filters) {
       assertKnownOptions('runtime.exportAudit(filters)', filters, AUDIT_FILTERS);
       return request(`/audit/export?${listQueryOf(filters)}`);
@@ -581,6 +584,14 @@ export async function connectRuntime({
       assertKnownOptions('runtime.diagnostics(filters)', filters, DIAGNOSTIC_FILTERS);
       return request(`/diagnostics${traceQuery(filters)}`);
     },
+    /**
+     * The `localResources` in force, the external URLs that confinement blocked in this run, and as `sourceRoots` the
+     * source folders of every portal of the runtime's organization.
+     */
+    async localResources(options = {}) {
+      assertKnownOptions('runtime.localResources(options)', options, []);
+      return request('/local-resources');
+    },
     // The runtime log stream's retained lines (GET /_sim/api/logs): { items, latestSequence, oldestSequence, retained,
     // dropped, retain, more }; type may be a list.
     async logs(options = {}) {
@@ -599,6 +610,10 @@ export async function connectRuntime({
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line));
+    },
+    async reset({ keepCaptures = false, ...unknown } = {}) {
+      assertKnownOptions('runtime.reset(options)', unknown, ['keepCaptures']);
+      await configurationRequest(`/reset${keepCaptures ? '?keepCaptures=true' : ''}`, { method: 'POST' });
     },
     platformSettings: () => request('/platform-settings'),
     setPlatformSettings: (
@@ -657,6 +672,12 @@ export async function connectRuntime({
     setSnippet: (name = requiredArgument('runtime.setSnippet(name, value)', 'a content snippet name'), value) =>
       setPortalValue('portal-snippets', name, value),
     operations: async () => (await request('/operations')).items,
+    // The tracked cloud flow runs, newest first; without the trigger input and the action outputs.
+    async flowRuns(filters) {
+      assertKnownOptions('runtime.flowRuns(filters)', filters, FLOW_RUN_FILTERS);
+      const query = new URLSearchParams(flowRunFilters('runtime.flowRuns(filters)', filters));
+      return request(`/flow-runs?${query}`);
+    },
     setOperation: (
       key = requiredArgument('runtime.setOperation(key, patch)', 'an operation key'),
       patch = requiredArgument('runtime.setOperation(key, patch)', 'an override, or null to reset it'),
@@ -674,12 +695,12 @@ export async function connectRuntime({
     liveDisconnect: () => request('/live/disconnect', { method: 'POST', body: {} }),
     async captureShell(
       path = requiredArgument('runtime.captureShell(path, options)', 'a portal-relative path'),
-      { richText, timeoutMs: captureTimeoutMs = 0, ...unknown } = {},
+      { richText, shell, timeoutMs: captureTimeoutMs = 0, ...unknown } = {},
     ) {
-      assertKnownOptions('runtime.captureShell(path, options)', unknown, ['richText', 'timeoutMs']);
+      assertKnownOptions('runtime.captureShell(path, options)', unknown, ['richText', 'shell', 'timeoutMs']);
       return request('/assets/capture-shell', {
         method: 'POST',
-        body: { path, ...(richText === false ? { richText: false } : {}) },
+        body: { path, ...(richText === false ? { richText } : {}), ...(shell === false ? { shell } : {}) },
         captureReport: true,
         timeoutMs: captureTimeoutMs ?? 0,
       });

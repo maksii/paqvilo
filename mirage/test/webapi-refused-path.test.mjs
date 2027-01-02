@@ -16,7 +16,6 @@ const ROW = `${SET}(${LINE})`;
 // Each entity as written and percent-encoded.
 const ENTITIES = ['&lt;', '&gt;', '&amp;', '%26lt%3B', '%26gt%3B', '%26amp%3B', '%26lt;'];
 const HOSTED = {
-  webApiReadResponse: 'jsonnet-indented',
   webApiWriteResponse: 'portal-empty-204',
   evidence: 'Invented loopback fixture for a hosted site.',
 };

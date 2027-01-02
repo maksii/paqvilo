@@ -90,14 +90,21 @@ const awaitingActivation = (key) =>
 
 // A slice replaces patched rows and appends inserts. Keep the original rows for Solution keys awaiting
 // activation so the installer can report pre-existing duplicates exactly as it does for a standalone preset.
-export function snapshotSolutionKeys(state, selected) {
+// `base` are the rows of its base preset, which seed as a startup preset does.
+export function snapshotSolutionKeys(state, selected, base = {}) {
   const seeds = new Map();
   for (const table of selected) {
     const mapping = state.mappings[table];
     const keys = mapping?.alternateKeys?.filter(awaitingActivation);
-    const rows = state.tables[table];
-    if (keys?.length && rows?.length)
-      seeds.set(table, { mapping, keys, rows: pagedRecordsOf(rows)?.fork() ?? rows.slice() });
+    const rows = state.tables[table] ?? [];
+    const added = Object.hasOwn(base, table) ? base[table] : [];
+    if (!keys?.length || !(rows.length || added.length)) continue;
+    const kept = pagedRecordsOf(rows)?.fork() ?? rows.slice();
+    seeds.set(table, {
+      mapping,
+      keys,
+      rows: added.length ? [...readRecordValues(kept), ...readRecordValues(added)] : kept,
+    });
   }
   return seeds;
 }

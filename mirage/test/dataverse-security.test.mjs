@@ -164,6 +164,37 @@ test('insert-only security seed preserves edited grants across all supported GUI
   assert.deepEqual(store.snapshot(), before, 'A conflicting duplicate cannot partially seed security.');
 });
 
+test('a state with two different rows of one id is refused with the id and the way to reset it', async () => {
+  const { state } = await seeded();
+  const [row] = state.tables.roleprivileges;
+  state.tables.roleprivileges.push({ ...row, versionnumber: row.versionnumber + 1 });
+  await assert.rejects(ensureSecurityModel(new DataStore({ state }), SETTINGS), (error) => {
+    assert.deepEqual([error.status, error.code], [409, 'SecuritySeedIdentityConflict']);
+    assert.ok(error.message.includes(`two rows with the ID ${row.roleprivilegeid} differ`), error.message);
+    assert.match(error.message, /Reset it with paqvilo mirage reset/);
+    return true;
+  });
+});
+
+test('replacing the grants of a role outside an import writes one row for a repeated privilege', async () => {
+  const store = await seeded();
+  const { roleid } = store.state.tables.role.find((row) => row.name === 'Basic User');
+  const [{ privilegeid }] = store.state.tables.privilege;
+  const grants = Array.from({ length: 2 }, () => ({ privilegeid, mask: DEPTH.Global }));
+  assert.equal(applyRoleGrants(store, roleid, grants), `${guidKey(privilegeid)}:${DEPTH.Global}`);
+  const rows = store.state.tables.roleprivileges.filter((row) => guidKey(row.roleid.id) === guidKey(roleid));
+  assert.deepEqual(
+    rows.map((row) => row.privilegedepthmask),
+    [DEPTH.Global],
+  );
+  const before = store.snapshot();
+  assert.throws(() => applyRoleGrants(store, roleid, [...grants, { privilegeid, mask: DEPTH.Basic }]), {
+    code: 'SecuritySeedIdentityConflict',
+    message: /^Role Basic User has the privilege \S+ at different depths: Global, Basic\./,
+  });
+  assert.deepEqual(store.snapshot(), before, 'a refused list leaves the grants as they were');
+});
+
 test('the organization row takes auditing, duplicate detection, locale and base currency from the settings', async () => {
   const store = new DataStore({ state: fixtureState() });
   const { auditing, duplicateDetection, localeId, currencyCode, currencySymbol } = dataverseSettings({
@@ -1085,6 +1116,30 @@ test("a Basic role with isinherited 0 gives its team privileges on team-owned ro
     () => p.authorize({ user: member, entity: 'widget', operation: 'read', row: ownRow }),
     denial('AccessDenied', '0x80048306'),
   );
+});
+
+test('the reach of a privilege names its depth, and null when it reaches every row', async () => {
+  const store = await seeded();
+  const p = createPrincipals(store, SETTINGS);
+  const reach = (user, entity, operation) => p.privilegeReach({ user, entity, operation });
+  const admin = p.resolve({ oid: ADMIN_OID }).user;
+  const basic = p.resolve({ oid: BASIC_OID }).user;
+  assert.equal(reach(admin, 'widget', 'read'), null);
+  assert.deepEqual(reach(basic, 'widget', 'update'), { depth: 'Basic', ownRow: false });
+  // The rows of an organization-owned table have no owner to test.
+  assert.equal(reach(basic, 'region', 'read'), null);
+
+  // A role that gives its team's privileges only: a row of the member itself is out of reach, whatever the operation.
+  const member = p.resolve({ oid: NOROLE_OID }).user;
+  assert.throws(() => reach(member, 'widget', 'create'), denial('PrivilegeDenied', '0x80040220'));
+  const rights = ['prvReadWidget', 'prvCreateWidget'].map((name) => [name, DEPTH.Basic]);
+  const role = await makeRole(store, 'Team Reach', rights);
+  await store.transact(() => {
+    store.state.tables.role.find((r) => r.roleid === role).isinherited = 0;
+  });
+  await makeTeam(store, 'Team Reach Team', { members: [member], roles: [role] });
+  for (const operation of ['read', 'create'])
+    assert.deepEqual(reach(member, 'widget', operation), { depth: 'Team', ownRow: false }, operation);
 });
 
 // @test-kind security: an effective principal never holds more than both users hold

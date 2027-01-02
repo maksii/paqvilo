@@ -1,74 +1,367 @@
-/* Local equivalent of the MultiSelectPicklist control stylesheet (controlsAssets/msos.<hash>.css):
-   the control states observed on first load (editing: closed list, no view mode; empty:
-   no selected-items strip; read-only: view mode only) and the host's hidden chrome. */
-.msos-hidden {
-  display: none;
+/* Toolkit-authored equivalent of the MultiSelectPicklist control stylesheet (controlsAssets/msos.<hash>.css) together
+   with the corrections the platform's own control bundle makes to it, not a copy of either. Written from the computed
+   styles of a hosted control in each of its states (recorded 2027-01-01). A rule is important where the hosted one wins
+   over a page's own rule, and single-class where a page's rule wins over it. */
+.msos-hidden,
+.msos-filtered-search {
+  display: none !important;
 }
-.msos-a11y {
-  position: absolute;
+.msos-invisible {
+  visibility: hidden !important;
+}
+.msos-a11y,
+.msos-alert-text {
+  position: absolute !important;
   width: 1px;
   height: 1px;
   overflow: hidden;
-  clip: rect(0, 0, 0, 0);
+  clip: rect(1px, 1px, 1px, 1px);
+  white-space: nowrap;
+  opacity: 0.01;
 }
-.msos-container .msos-viewmode-container {
-  display: none;
-}
-.msos-container.msos-disabled .msos-viewmode-container {
-  display: block;
-}
-.msos-invisible {
-  visibility: hidden;
-}
-.msos-container.msos-none-selected .msos-selecteditems-container,
-.msos-container.msos-disabled .msos-selecteditems-container,
-.msos-container.msos-disabled .msos-inner-container {
-  display: none;
-}
-.msos-container:not(.msos-none-selected):not(.msos-disabled) .msos-inner-container {
-  display: none;
-}
-.msos-inner-container[aria-expanded='false'] .msos-selection-container {
-  display: none;
-}
-.msos-inner-container {
+.msos-container {
+  position: relative;
   display: flex;
   flex-direction: column;
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 50px;
+  min-height: 35px !important;
+  padding: 0 !important;
+  font:
+    14px/1.4 'Segoe UI',
+    Helvetica,
+    Arial,
+    sans-serif;
+  color: #333;
+  outline: none;
+}
+.msos-container:not(.msos-disabled) {
+  border: 1px solid #949494;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.08);
+  transition:
+    border-color 0.15s ease-in-out,
+    box-shadow 0.15s ease-in-out;
+}
+.msos-container:not(.msos-disabled).msos-focused {
+  border-color: #69c !important;
+  box-shadow:
+    inset 0 1px 1px rgba(0, 0, 0, 0.08),
+    0 0 8px rgba(102, 175, 233, 0.6);
+}
+
+/* The chevrons and the cross are drawn here: the hosted icon font is not part of the toolkit. */
+.msos-glyph {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+}
+.msos-glyph::after {
+  content: '';
+  width: 9px;
+  height: 9px;
+  background-color: currentColor;
+  -webkit-mask: var(--msos-glyph) center / contain no-repeat;
+  mask: var(--msos-glyph) center / contain no-repeat;
+}
+.msos-caret-button,
+.msos-viewmode-button {
+  --msos-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Cpath d='M.4 2.4l4.1 4.1 4.1-4.1' fill='none' stroke='%23000' stroke-width='.9'/%3E%3C/svg%3E");
+}
+.msos-open .msos-caret-button {
+  --msos-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Cpath d='M.4 6.6l4.1-4.1 4.1 4.1' fill='none' stroke='%23000' stroke-width='.9'/%3E%3C/svg%3E");
+}
+.msos-quick-delete {
+  --msos-glyph: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 9 9'%3E%3Cpath d='M.5.5l8 8m0-8l-8 8' fill='none' stroke='%23000' stroke-width='.9'/%3E%3C/svg%3E");
+}
+.msos-caret-button,
+.msos-viewmode-button,
+.msos-quick-delete,
+.msos-selecteditems-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  font-size: 1em;
+  outline: none;
+  cursor: pointer;
+}
+
+/* Read-only: the chosen labels as text. */
+.msos-viewmode-container {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-height: inherit;
+}
+.msos-container:not(.msos-disabled) .msos-viewmode-container {
+  display: none;
+}
+.msos-viewmode-content {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+.msos-viewmode-text {
+  overflow: hidden;
+  font-family: SegoeUI, 'Segoe UI', Helvetica, Arial, sans-serif;
+  font-weight: 600;
+  line-height: 28px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.msos-viewmode-button {
+  padding: 7px 6px 7px 7px;
+}
+
+/* The chosen options. */
+.msos-selecteditems-container {
+  display: none;
+}
+.msos-selecteditems-container:focus {
+  outline: 0;
+}
+.msos-container:not(.msos-none-selected):not(.msos-disabled) .msos-selecteditems-container {
+  display: flex;
+}
+.msos-selecteditems {
+  display: flex !important;
+  flex-flow: row wrap;
+  max-height: 34px;
+  margin: 0;
+  padding: 0 0 0 13px;
+  overflow: hidden;
+  list-style: none;
+  outline: none;
+}
+.msos-selecteditems-expanded .msos-selecteditems {
+  max-height: 136px;
+  overflow-y: auto;
+}
+.msos-selected-display-item {
+  position: relative;
+  display: flex;
+  max-width: 100%;
+  height: 28px;
+  margin: 2.5px 7px 2.5px 0 !important;
+  background: #efefef;
+  line-height: 28px;
+  cursor: default;
+  outline: none;
+}
+html[dir='rtl'] .msos-selected-display-item {
+  margin: 2.5px 0 2.5px 7px !important;
+}
+.msos-selected-display-item-text {
+  padding: 0 3.5px 0 7px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.msos-quick-delete {
+  position: relative;
+  padding: 0 7px 0 3.5px;
+}
+.msos-quick-delete:hover {
+  background: #b3b3b3;
+  color: #000;
+}
+.msos-selecteditems-toggle-container {
+  display: flex;
+  width: min-content;
+  margin-inline-start: auto;
+  padding: 5px 0 0;
+}
+.msos-selecteditems-toggle {
+  height: 28px;
+  padding: 0 7px;
+  color: #2975b2;
+  line-height: 28px;
+  white-space: nowrap;
+}
+.msos-selecteditems-toggle:hover {
+  color: #6199d1;
+}
+.msos-selecteditems-expanded .msos-selecteditems-toggle {
+  margin-top: auto;
+}
+
+/* The search box and its arrow: always there without a selection, otherwise while the control has the focus. */
+.msos-inner-container {
+  position: relative;
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 3px 0 0;
+}
+.msos-none-selected .msos-inner-container {
+  padding-top: 0;
+}
+.msos-none-selected:not(.msos-disabled) .msos-inner-container,
+.msos-focused:not(.msos-disabled) .msos-inner-container {
+  display: flex;
 }
 .msos-filter-container {
   display: flex;
-  align-items: stretch;
+  width: 100%;
 }
 .msos-input-container {
+  display: flex;
   flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0 0 0 13px;
 }
-.msos-input {
+.msos-input-container > input {
   width: 100%;
-  box-sizing: border-box;
-  min-height: 34px;
-  padding: 6px 12px;
-  border: 1px solid #ccc;
-  border-radius: 4px 0 0 4px;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background-color: transparent;
+  box-shadow: none;
 }
-.msos-caret-button,
-.msos-quick-delete,
-.msos-viewmode-button {
-  background: none;
-  border: 1px solid #ccc;
+.msos-input-container > input:focus {
+  border: none !important;
+  box-shadow: none;
+  outline: none;
+}
+.msos-caret-container {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  min-height: 28px;
+  padding: 0;
+}
+.msos-caret-button {
+  padding: 7px 0;
+}
+
+/* The list. */
+.msos-selection-container {
+  display: none;
+  top: 100%;
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 6px;
+  padding-top: 13px;
+  border: 1px solid #666;
+  background: #fff;
+  background-clip: padding-box;
+  z-index: 10000;
+}
+.msos-open .msos-selection-container {
+  display: flex;
+  flex-direction: column;
+}
+.msos-open .msos-inner-container .msos-selection-container {
+  position: absolute !important;
+  top: 28px !important;
+  left: 0 !important;
+  z-index: 1000;
+}
+.msos-action-buttons,
+.msos-option {
+  position: relative;
+  display: flex;
+}
+.msos-action-buttons:hover,
+.msos-option:hover {
+  background: #efefef;
+  color: #000;
+}
+.msos-option-selected {
+  background: #d8d8d8;
+}
+.msos-option-selected:hover {
+  background: #b3b3b3;
+}
+.msos-option-focused::after,
+.msos-selecteditems:focus .msos-selecteditem-active::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid #000;
+  pointer-events: none;
+}
+.msos-label {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 35px;
+  margin-bottom: 0;
+  overflow: hidden;
   cursor: pointer;
 }
-.msos-selecteditems {
-  list-style: none;
+.msos-label .msos-checkbox {
+  position: absolute !important;
+  width: 1px;
+  height: 100%;
   margin: 0;
-  padding: 0;
+  overflow: hidden;
+  clip: rect(1px, 1px, 1px, 1px);
+  opacity: 0.01;
+}
+.msos-label .msos-label-text {
+  padding: 8px 0 7px 35px;
+  font-weight: 400 !important;
+  word-break: break-word;
+}
+.msos-action-buttons .msos-label .msos-label-text {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  flex: 1 1 auto;
+}
+.msos-label-text .msos-optionitem-text {
+  flex: 1 1 auto;
+}
+.msos-label-text .msos-itemcount-text {
+  flex: 0 0 auto;
+  padding: 0 14px;
+  color: #666;
+}
+.msos-label .msos-checkbox + .msos-label-text::before {
+  content: ' ' !important;
+  position: absolute;
+  top: 10px;
+  left: 0;
+  display: inline-block !important;
+  padding: 0 15px !important;
+  font-size: 12px !important;
+}
+.msos-label .msos-checkbox:checked + .msos-label-text::before {
+  content: '\2713' !important;
+  padding: 0 10px !important;
 }
 .msos-selection {
-  list-style: none;
+  position: relative;
+  max-height: 140px;
   margin: 0;
   padding: 0;
+  overflow: auto;
+  outline: none;
+}
+.msos-selection-hidden {
+  display: none;
+}
+.msos-no-results {
+  height: 35px;
+  max-height: 35px;
+  padding-left: 13px;
+  overflow: hidden;
+  line-height: 35px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: default;
 }
 #UpdMSPicklistControl > .b {
   display: none;

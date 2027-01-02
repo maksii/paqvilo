@@ -394,6 +394,9 @@ function renderInspectionEvidenceImpl(evidence, options = {}) /* NOSONAR */ {
     // Why the file is listed, and only what was seen on this page: an unobserved step is not news.
     const why = [
       typeof ref.evidenceLabel === 'string' ? ref.evidenceLabel : '',
+      ref.correction
+        ? `Changed by the local correction ${ref.correction.id}: its file opens, because an edit of the export would not show`
+        : '',
       seen(observations.served) ? 'Loaded by this page' : '',
       seen(observations.executed) ? 'Ran on this page' : '',
       seen(observations.mounted) ? 'Mounted on this page' : '',

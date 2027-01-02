@@ -40,7 +40,7 @@ async function storedItemIsPaged(file) {
   const storage = new StateStorage(file);
   try {
     const state = await storage.load();
-    return Boolean(storage.recordReferences && pagedRecordsOf(state.tables.item));
+    return Boolean(storage.journal && pagedRecordsOf(state.tables.item));
   } finally {
     storage.recordSession?.close();
   }

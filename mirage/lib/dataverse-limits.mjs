@@ -4,7 +4,7 @@
 import { DataError } from './data-error.mjs';
 import { groupDigitRuns } from './group-digit-runs.mjs';
 
-const WINDOW_MS = 300000;
+export const WINDOW_MS = 300000;
 const thousands = (n) => groupDigitRuns(String(n), ',');
 
 export function createServiceProtection({

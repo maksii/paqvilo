@@ -51,15 +51,33 @@ const wordsOf = (name) =>
     .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2') // as in PWFile
     .toLowerCase()
     .split(/[^a-z]+/);
-const namesSecret = (name) =>
+/** Whether a name alone marks a secret. */
+export const namesSecret = (name) =>
   SECRET_NAME.test(name) ||
   PASSWORD_NAME.test(name) ||
   /^code$/i.test(name) ||
   wordsOf(name).some((word) => SECRET_WORDS.has(word));
 
-const CREDENTIAL_TEXT = /(?:AccountKey|SharedAccessKey|SharedAccessSignature|Password|Pwd)\s*=/i;
+// Ordinary words in which a word for a secret occurs by chance.
+const ORDINARY_WORDS =
+  'secretariat secretarial secretaries secretary secretion keyword keyboard keynote keystone'.split(' ');
+// Short ones count only where a word starts: x_commonkey is a key.
+const SHORT_WORDS =
+  'monkey turkey donkey hockey jockey whiskey bypass compass surpass trespass overpass underpass encompass'.split(' ');
+const ORDINARY = new RegExp(`${ORDINARY_WORDS.join('|')}|(?<![a-z])(?:${SHORT_WORDS.join('|')})`, 'gi');
+/**
+ * Whether the logical name of a column marks a secret. It is strict, because nothing separates the words of such a name
+ * (x_clientsecretvalue) and the answer is a question to a person: only known ordinary words are taken out.
+ */
+export const columnNamesSecret = (column) => namesSecret(column.replaceAll(ORDINARY, '_'));
+
+/** The parts of a connection string that hold a credential. */
+export const CONNECTION_SECRETS = ['AccountKey', 'SharedAccessKey', 'SharedAccessSignature', 'Password', 'Pwd'];
+const CREDENTIAL_TEXT = new RegExp(String.raw`(?:${CONNECTION_SECRETS.join('|')})\s*=`, 'i');
 // Long and random, as generated keys are.
 const GENERATED = /^(?!\/)(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[\w+/=~-]{20,}$/;
+/** Whether a text has the form of a generated key. */
+export const looksGenerated = (text) => GENERATED.test(text);
 // Settings that are no secrets: a number with its parts (a port, a version, an IP address, a time) and a date.
 const PLAIN = [/^\d{1,5}(?:[.:]\d{1,5}){0,5}$/, /^\d{4}-\d\d-\d\d$/];
 // The longer words among log levels, environments and switches, which occur in ordinary lines.

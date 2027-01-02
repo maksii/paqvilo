@@ -7,6 +7,7 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { buildStartupHook, functionsApp, outputMask } from './functions-app.mjs';
 import {
   amqp,
@@ -18,12 +19,15 @@ import {
   messageBody,
 } from './functions-amqp.mjs';
 import { createLocalDispatcher, entityPath } from './functions-dispatcher.mjs';
+import { challenge, createTokenCheck, identityHeaders, withoutIdentity } from './functions-auth.mjs';
 import { applyCors, httpRoute, refusedCaller, runHttpFunction, traceContext } from './functions-http.mjs';
 import { findRoute } from './functions-routes.mjs';
 import { decodeMessage, encodeMessage, typedData } from './functions-protobuf.mjs';
 import { GRPC, grpcError } from './functions-rpc.mjs';
 import { startFunctionsWorker } from './functions-worker.mjs';
+import { serviceClientEnvironment } from './service-client.mjs';
 import { loopbackName } from './loopback-url.mjs';
+import { keepIdleConnections } from './idle-connections.mjs';
 import { isAlive } from '../../lense/process-identity.mjs';
 
 // Named by this host for its worker, or belonging to this process only.
@@ -218,7 +222,7 @@ async function listening(uri, stopped) {
 
 const REFUSED = {
   host: 'The local Functions host answers only under localhost, 127.0.0.1 or [::1].',
-  page: 'The local Functions host does not answer web pages of other sites. Host.CORS in local.settings.json names exceptions.',
+  page: 'The local Functions host does not answer web pages of other sites. --cors, or Host.CORS in local.settings.json, names exceptions.',
 };
 /** Administration paths answer local tools only: not a page of another origin, nor a name that resolves to loopback. */
 function administrator({ headers }) {
@@ -321,6 +325,19 @@ function filterPath(name) {
   return entityPath({ topic, subscription });
 }
 
+function assertServiceAssembly(file) {
+  if (file && !fs.existsSync(file)) throw new Error(`The service override assembly ${file} does not exist.`);
+}
+
+function corsSettings(app, given) {
+  const cors = { ...app.cors, ...given };
+  const origins = String(cors.origins ?? '').split(',');
+  // The project's own Host.CORS counts too: with the wildcard every page could call with the visitor's cookies.
+  if (cors.credentials && origins.some((origin) => origin.trim() === '*'))
+    throw new Error('CORS credentials need the origins by name: the allowed origins must not hold *.');
+  return cors;
+}
+
 /**
  * Starts the host and resolves once every function is loaded and the port answers.
  *
@@ -329,7 +346,12 @@ function filterPath(name) {
  * @param {number} [options.port] loopback port of the HTTP triggers (0 chooses one)
  * @param {Record<string, number>} [options.timers] function name to an interval in milliseconds; other timers run on request
  * @param {Record<string, string>} [options.filters] `topic/subscription` to the only `To` value the subscription receives
+ * @param {{ origins?: string, credentials?: boolean, exposed?: string[] }} [options.cors] `origins` (comma-separated) and
+ *   `credentials` take the place of Host.CORS and Host.CORSCredentials; `exposed` names response headers for pages to read
+ * @param {{ authority: string, issuers?: string[], audiences?: string[] }} [options.auth] HTTP functions run only with an access
+ *   token of this local authority (createTokenCheck)
  * @param {string} [options.services] assembly with a static ConfigureLocalServices(IServiceCollection) method
+ * @param {string} [options.serviceClient] origin of the local Dataverse API that ServiceClient connection strings reach
  * @param {(context: object) => object | Promise<object>} [options.createDispatcher] another broker in place of the in-process one. The
  *   project's own ServiceBusClient registrations are left alone, unless the broker names a `connectionString` for them.
  * @param {Function} [options.prepareHook] test seam: supplies the compiled startup hook
@@ -345,7 +367,10 @@ export async function startFunctionsHost({
   timers = {},
   filters = {},
   maxDeliveryCount = 10,
+  cors: givenCors = {},
+  auth,
   services,
+  serviceClient,
   createDispatcher,
   prepareHook = buildStartupHook,
   startWorker = startFunctionsWorker,
@@ -355,11 +380,11 @@ export async function startFunctionsHost({
 }) {
   signal?.throwIfAborted();
   const app = functionsApp(directory);
+  const cors = corsSettings(app, givenCors);
   const settings = { ...app.values, ...env };
   const names = new Map(Object.keys(settings).map((key) => [key.toUpperCase(), key]));
   const setting = (name) => settings[name] ?? settings[names.get(name.toUpperCase())];
-  if (services && !fs.existsSync(services))
-    throw new Error(`The service override assembly ${services} does not exist.`);
+  assertServiceAssembly(services);
 
   // The startup hook's client reaches this process through an address that no other program can guess.
   const access = randomBytes(24).toString('hex');
@@ -369,6 +394,7 @@ export async function startFunctionsHost({
     return message === error.message ? error : new Error(message);
   };
   const log = (level, text) => write(level, masked(text));
+  const checkToken = auth && createTokenCheck(auth, { log });
   const bodyLimit = Number(setting('FUNCTIONS_REQUEST_BODY_SIZE_LIMIT')) || DEFAULT_BODY_LIMIT;
 
   // Ends the host when something it depends on is gone; before it is ready, the start fails with the same error.
@@ -400,6 +426,7 @@ export async function startFunctionsHost({
   const work = workFolder();
   const intervals = [];
   const running = new Map();
+  let invocations = 0;
   let dispatcher = null,
     worker = null,
     server = null,
@@ -445,6 +472,7 @@ export async function startFunctionsHost({
 
   async function invoke(fn, payload) {
     running.set(fn.name, (running.get(fn.name) ?? 0) + 1);
+    invocations++;
     log('info', `Executing ${fn.name}`);
     try {
       const result = await worker.invoke(fn.id, payload);
@@ -556,16 +584,34 @@ export async function startFunctionsHost({
     const before = Object.keys(busyFunctions()).length;
     const bus = await dispatcher.idle();
     const functions = busyFunctions();
-    return { ...bus, idle: bus.idle && !before && !Object.keys(functions).length, functions };
+    // Two idle readings with the same count mean that nothing ran between them (companion-settle.mjs).
+    return { ...bus, idle: bus.idle && !before && !Object.keys(functions).length, functions, invocations };
   }
-  /** Waits until nothing runs or waits for a function, or until `signal` aborts; returns the state it ended with. */
+  /**
+   * Waits until nothing runs or waits for a function, or until `signal` aborts; returns the last state it read. A reading of
+   * the bus that is still open then is not waited for: without an earlier one the state has no `entities`.
+   */
   async function drain(signal) {
-    let current = await state();
-    while (!current.idle && !signal?.aborted) {
-      await new Promise((resolve) => setTimeout(resolve, POLL_MS));
-      current = await state();
+    const aborted = new Promise((resolve) => {
+      if (signal.aborted) resolve(null);
+      else signal.addEventListener('abort', () => resolve(null), { once: true });
+    });
+    let last = null;
+    while (!signal.aborted) {
+      const current = await Promise.race([state(), aborted]);
+      if (current?.idle) return current;
+      last = current ?? last;
+      await delay(POLL_MS, undefined, { signal }).catch(() => {}); // It rejects only when the signal aborts.
     }
-    return current;
+    return last ?? { idle: false, functions: busyFunctions(), invocations };
+  }
+
+  /** Drains for at most `seconds`, or until the caller leaves. No time to wait asks for one reading, as GET does. */
+  function drainFor(seconds, response) {
+    if (seconds === 0) return state();
+    const gone = new AbortController();
+    response.once('close', () => gone.abort());
+    return drain(AbortSignal.any([gone.signal, AbortSignal.timeout(Math.ceil(seconds * 1000))]));
   }
 
   /** Runs a timer, or a Service Bus function with `input` as the message body, without waiting for its result. */
@@ -606,9 +652,7 @@ export async function startFunctionsHost({
       const seconds = Number(url.searchParams.get('timeoutSeconds') ?? 60);
       if (!(seconds >= 0 && seconds <= 3600))
         return sendJson(response, 400, { error: 'timeoutSeconds must be from 0 to 3600.' });
-      const gone = new AbortController();
-      response.once('close', () => gone.abort());
-      const result = await drain(AbortSignal.any([gone.signal, AbortSignal.timeout(seconds * 1000)]));
+      const result = await drainFor(seconds, response);
       return sendJson(response, result.idle ? 200 : 504, result);
     }
     const name = /^POST \/admin\/functions\/([^/]+)$/.exec(at)?.[1];
@@ -623,21 +667,38 @@ export async function startFunctionsHost({
   }
 
   async function answer(request, response) {
-    const refused = refusedCaller(app.cors, request);
+    const refused = refusedCaller(cors, request);
     if (refused) return sendJson(response, 403, { error: REFUSED[refused] });
     const url = URL.parse(`http://${request.headers.host ?? '127.0.0.1'}${request.url}`);
     if (!url) return sendJson(response, 400, { error: 'The request address is not valid.' });
-    if (applyCors(app.cors, request, response)) return;
+    if (applyCors(cors, request, response)) return;
     if (url.pathname === '/admin' || url.pathname.startsWith('/admin/')) return administration(request, response, url);
     const routes = functions.filter((fn) => fn.route).map((fn) => ({ ...fn.route, fn }));
     const found = findRoute(routes, request.method, url.pathname);
+    // Mirage and people ask here whether the host runs, so it needs no token.
+    if (!found && url.pathname === '/' && ['GET', 'HEAD'].includes(request.method))
+      return response.writeHead(200, { 'content-type': 'text/plain' }).end('The local Functions host is running.\n');
+    const checked = await checkToken?.(request.headers.authorization);
+    // A caller that left while the keys were read is gone for good: nothing later would hear of it.
+    if (response.destroyed) return;
+    if (checked && !checked.claims) return challenge(response, checked.refused);
     if (found) {
       const { capabilities } = worker;
       const failed = (fn, error) => log('error', `The request to ${fn.name} failed: ${error.message}`);
-      return runHttpFunction({ ...found, request, response, url, capabilities, invoke, failed, limit: bodyLimit });
+      return runHttpFunction({
+        ...found,
+        request,
+        // Without the gate they pass: a test may state an identity by hand.
+        headers: checked ? withoutIdentity(request.headers) : request.headers,
+        identity: checked && identityHeaders(checked.claims),
+        response,
+        url,
+        capabilities,
+        invoke,
+        failed,
+        limit: bodyLimit,
+      });
     }
-    if (url.pathname === '/' && ['GET', 'HEAD'].includes(request.method))
-      return response.writeHead(200, { 'content-type': 'text/plain' }).end('The local Functions host is running.\n');
     return response.writeHead(404, { 'content-length': '0' }).end();
   }
 
@@ -671,11 +732,14 @@ export async function startFunctionsHost({
         'warn',
         `The project targets ${later.name} ${later.version}, which is not installed. It runs on ${later.found}.`,
       );
+    const workerEnv = serviceClient
+      ? serviceClientEnvironment(settings, { origin: serviceClient, into: work, label: '--service-client' })
+      : env;
     worker = await startWorker({
       appRoot: app.root,
       calls,
       posts,
-      launch: workerLaunch({ app, env, hook, later, services }),
+      launch: workerLaunch({ app, env: workerEnv, hook, later, services }),
       signal: starting.signal,
       endpoint(uri) {
         const address = createDispatcher ? dispatcher.connectionString : `${uri}/${access}/`;
@@ -699,9 +763,11 @@ export async function startFunctionsHost({
     if (worker.capabilities.HttpUri) await listening(worker.capabilities.HttpUri, () => starting.signal.aborted);
     // Together, so that a message sent while the worker started reaches every subscription of its topic.
     await Promise.race([startEnded, Promise.all(enabled('servicebustrigger').map(subscribe))]);
-    server = http.createServer((request, response) => {
-      answer(request, response).catch((error) => refuse(response, error));
-    });
+    server = keepIdleConnections(
+      http.createServer((request, response) => {
+        answer(request, response).catch((error) => refuse(response, error));
+      }),
+    );
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(port, '127.0.0.1', resolve);

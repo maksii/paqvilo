@@ -22,8 +22,10 @@ const complete = {
   operations: ['create'],
   when: "x_name ne 'skip'",
   pluginSteps: ['11111111-1111-4111-8111-111111111111'],
+  values: { label: { op: 'upper', args: [named] } },
   defaults: { x_code: { op: 'sequence', args: ['reports', 'R-', 6] } },
   set: {
+    x_label: '$values.label',
     x_name: { literal: { op: 'kept', anything: true } },
     x_owner: { op: 'find', args: ['contact', 'fullname'], match: { contactid: { op: 'lower', args: [named] } } },
     x_owners: { op: 'join', args: [{ op: 'findMany', args: ['contact'], match: { fullname: named } }, ', '] },

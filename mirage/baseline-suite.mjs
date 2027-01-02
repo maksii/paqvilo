@@ -36,6 +36,7 @@ import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.
 import { runMutatingHook, MUTATING_HOOK_FAILURE } from './baseline-hooks.mjs';
 import { randomBytes } from 'node:crypto';
 import {
+  CAPTURE_FILES,
   captureNetDecision,
   captureScenario,
   pageRunnerSource,
@@ -53,6 +54,7 @@ import {
 } from './baseline-compare.mjs';
 import { startMcpServer } from './mcp-stdio.mjs';
 import { openBrowserWriteNet, connectCdpTransport } from './lib/browser-write-net.mjs';
+import { assertKeepsInputs, assertKeepsSources } from './lib/report-output.mjs';
 import { keepIdleConnections } from './lib/idle-connections.mjs';
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -586,13 +588,14 @@ async function mirageSide({ matrix, config, site, env, source, state, headed, wo
     });
   }
   const preset = matrix.mirage?.preset ?? siteMirage?.preset ?? null;
+  const { observedWithoutProfiles } = await import('./lib/project-settings.mjs');
   const owned = await startIsolatedMirage({
     sourceDir,
     dataPacks: siteMirage?.dataPacks ?? [],
     baselineState: state ? path.resolve(state) : undefined,
     ...(roots ? { solutionRoots: roots.roots, solutionOrder: roots.order } : {}),
     ...selectedPluginSettings(siteMirage),
-    ...(siteMirage?.observed ? { observed: siteMirage.observed } : {}),
+    observed: observedWithoutProfiles(siteMirage?.observed),
     preset,
     origin: matrix.origin ?? 'https://baseline.invalid',
     workDir,
@@ -932,6 +935,59 @@ async function main() {
   return runCompareAction({ action, values, matrix, outDir, only });
 }
 
+const selectedScenarios = (matrix, only) => matrix.scenarios.filter((item) => !only || only.includes(item.id));
+
+/** Refuses a run that would write one of `outputs` over a file that its options name, or over one of `captures`. */
+async function assertSuiteOutputs(values, outputs, captures = []) {
+  const { matrix, ids, config, state, allowlist, only } = values;
+  const inputs = [matrix, ids, config, state, allowlist, values['evidence-changes'], ...captures];
+  if (only?.startsWith('@')) inputs.push(only.slice(1));
+  await assertKeepsInputs(outputs, inputs);
+}
+
+/** Refuses a capture of Mirage that would write over a file that the catalogue site names, or into the sources. */
+async function assertSiteOutputs({ config, site, env, source }, outputs) {
+  const [{ resolveSolutionRoots }, { siteInputFiles }] = await Promise.all([
+    import('./lib/solution-roots.mjs'),
+    import('./lib/site-input-files.mjs'),
+  ]);
+  const cfg = site ? await (await import('../lense/config.mjs')).loadConfig({ site, env, config, source }) : null;
+  const sourceDir = path.resolve(source ?? cfg.sourceDir);
+  const { roots } = await resolveSolutionRoots({ sourceDir, catalogue: cfg?.mirageConfig });
+  await assertKeepsInputs(outputs, await siteInputFiles({ configFile: cfg?.configFile }, cfg?.mirageConfig));
+  await assertKeepsSources(outputs, [sourceDir, ...roots]);
+}
+
+const captureOutputs = (outDir, scenarios, label) =>
+  scenarios.flatMap((item) => CAPTURE_FILES.map((name) => path.join(scenarioDir(outDir, item, label), name)));
+
+/** The side that `--side` names, ready to capture. */
+async function captureSide({ values, matrix, matrixFile, outDir }) {
+  if (values.side === 'live') {
+    if (!matrix.origin) throw new Error('matrix.origin (HTTPS reference origin) is required for the live side.');
+    return liveSide({
+      matrix,
+      allowWrites: Boolean(values['allow-writes']),
+      cwd: path.dirname(matrixFile),
+      outputRoot: outDir,
+      signInOut: path.join(outDir, '_sign-in'),
+    });
+  }
+  if (values.side === 'mirage') {
+    return mirageSide({
+      matrix,
+      config: values.config,
+      site: values.site,
+      env: values.env,
+      source: values.source,
+      state: values.state,
+      headed: Boolean(values.headed),
+      workDir: path.resolve(values['work-dir'] ?? path.join(outDir, '.runtime')),
+    });
+  }
+  throw new Error('--side must be live or mirage.');
+}
+
 async function runCaptureAction({ action, values, matrix, matrixFile, outDir, only }) {
   // `run` is a short token scenarios embed in values that must be unique per run yet equal on both sides.
   const ids = {
@@ -940,9 +996,12 @@ async function runCaptureAction({ action, values, matrix, matrixFile, outDir, on
   };
   assertRecordAliases(matrix, only, ids, values.ids);
   const label = validateCaptureLabel(values.label ?? values.side);
+  const selected = selectedScenarios(matrix, only);
+  const outputs = [path.join(outDir, `run-${label}.json`), ...captureOutputs(outDir, selected, label)];
+  await assertSuiteOutputs(values, outputs);
   // The output-boundary (linked folder) preflight is a safety check and runs first; the source requirement follows,
   // still before any runtime or browser work.
-  for (const scenario of matrix.scenarios.filter((item) => !only || only.includes(item.id)))
+  for (const scenario of selected)
     await ensureCaptureDestination(scenarioDir(outDir, scenario, label), outDir, { create: false });
   await ensureCaptureDestination(path.join(outDir, '_sign-in'), outDir, { create: false });
   if (values.side === 'mirage' && !values['work-dir'])
@@ -956,28 +1015,8 @@ async function runCaptureAction({ action, values, matrix, matrixFile, outDir, on
     throw new Error(
       `A mirage capture needs the portal source: --source DIR or --config FILE --site ID.\n${mirageToolUsage('baseline-suite')}`,
     );
-  let side;
-  if (values.side === 'live') {
-    if (!matrix.origin) throw new Error('matrix.origin (HTTPS reference origin) is required for the live side.');
-    side = await liveSide({
-      matrix,
-      allowWrites: Boolean(values['allow-writes']),
-      cwd: path.dirname(matrixFile),
-      outputRoot: outDir,
-      signInOut: path.join(outDir, '_sign-in'),
-    });
-  } else if (values.side === 'mirage') {
-    side = await mirageSide({
-      matrix,
-      config: values.config,
-      site: values.site,
-      env: values.env,
-      source: values.source,
-      state: values.state,
-      headed: Boolean(values.headed),
-      workDir: path.resolve(values['work-dir'] ?? path.join(outDir, '.runtime')),
-    });
-  } else throw new Error('--side must be live or mirage.');
+  if (values.side === 'mirage') await assertSiteOutputs(values, outputs);
+  const side = await captureSide({ values, matrix, matrixFile, outDir });
 
   let results;
   try {
@@ -1022,6 +1061,17 @@ async function runCaptureAction({ action, values, matrix, matrixFile, outDir, on
 }
 
 async function runCompareAction({ action, values, matrix, outDir, only }) {
+  const selected = selectedScenarios(matrix, only);
+  const labels = [values.live ?? 'live', values.mirage ?? 'mirage', values['second-live']].filter(Boolean);
+  await assertSuiteOutputs(
+    values,
+    [
+      path.join(outDir, 'report.json'),
+      path.join(outDir, 'summary.md'),
+      ...selected.map(({ id }) => path.join(outDir, ...id.split('/'), 'diff.json')),
+    ],
+    labels.flatMap((label) => captureOutputs(outDir, selected, label)),
+  );
   const allowlist = values.allowlist ? await loadAllowlist(values.allowlist) : { entries: [] };
   const changes = values['evidence-changes'] ? (await loadEvidenceChanges(values['evidence-changes'])).changes : [];
   const report = {
@@ -1035,7 +1085,7 @@ async function runCompareAction({ action, values, matrix, outDir, only }) {
     scenarios: [],
   };
   const results = [];
-  for (const scenario of matrix.scenarios.filter((item) => !only || only.includes(item.id))) {
+  for (const scenario of selected) {
     const liveDir = scenarioDir(outDir, scenario, report.live);
     const mirageDir = scenarioDir(outDir, scenario, report.mirage);
     const secondDir = values['second-live'] ? scenarioDir(outDir, scenario, values['second-live']) : null;

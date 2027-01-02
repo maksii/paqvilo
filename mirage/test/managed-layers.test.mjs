@@ -197,22 +197,6 @@ test('an unmanaged customization stays on top across a managed import without ov
   assert.equal(removed.json.Success, false);
 });
 
-test('a legacy single-entry managed layer reads as a one-entry stack and still uninstalls', async (t) => {
-  const dst = await server(t);
-  await importZip(dst, base);
-  const solutionid = dst.store.state.tables.solution.find((s) => s.uniquename === 'fx_base').solutionid;
-  await dst.store.transact(() => {
-    for (const layer of Object.values(dst.store.state.dataverse.managedLayers)) {
-      const top = layer.stack.at(-1);
-      delete layer.stack;
-      Object.assign(layer, { body: top.body, solutionid, seq: top.seq });
-    }
-  });
-  await uninstall(dst, 'fx_base');
-  assert.equal(dst.store.state.mappings.fx_widget, undefined);
-  assert.equal(Object.values(dst.store.state.dataverse.managedLayers ?? {}).length, 0);
-});
-
 // A Solution role carried by two managed solutions: uninstalling the upper one restores the lower one's privileges (the
 // managed solution below takes effect); the last layer removes the role row and its grants.
 test('uninstalling the upper managed layer of a Solution role restores the lower privileges; the last removes the role', async (t) => {

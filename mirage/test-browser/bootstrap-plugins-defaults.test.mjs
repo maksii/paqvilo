@@ -454,9 +454,9 @@ test('collapse, dropdown, tab, popover and alert calls follow Bootstrap 3.4.1 de
     window.jQuery('#pop').popover();
   });
   await page.locator('#pop').click();
-  assert.equal(await page.locator('.paqvilo-mirage-popover').count(), 1);
+  assert.equal(await page.locator('.popover').count(), 1);
   await page.locator('#pop').click();
-  assert.equal(await page.locator('.paqvilo-mirage-popover').count(), 0);
+  await page.locator('.popover').waitFor({ state: 'detached' });
   // Alerts: data-dismiss/data-bs-dismiss close their alert; .alert() only initialises; "close" closes.
   await page.locator('#a1 [data-dismiss=alert]').click();
   await page.getByRole('button', { name: 'Close info' }).click();

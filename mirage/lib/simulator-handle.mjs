@@ -1,7 +1,11 @@
 // The methods of a simulator handle that take options, and its trace methods. Both hosts build their handle with them,
 // so a misspelt option is refused as in createSimulator itself, before the method reads or starts anything.
 import { queryNames } from './admin-routes.mjs';
+import { DataError } from './data-error.mjs';
+import { FLOW_RUN_FILTERS, flowRunFilters } from './flow-run-query.mjs';
+import { flowRunsOf } from './flow-runs.mjs';
 import { assertKnownOptions } from './known-options.mjs';
+import { redactSecrets } from './sim-messaging-routes.mjs';
 
 /** Pack metadata can contain raw JSON numbers. When a structured copy cannot represent them,
  * use the same exact-number representation as the admin endpoint. */
@@ -65,12 +69,47 @@ export function sourceSettlement({ idle, ended }) {
   };
 }
 
-export const handleMethods = ({ state, preflight, reload, sourcesSettled }) => ({
+export const handleMethods = ({
+  state,
+  preflight,
+  reload,
+  sourcesSettled,
+  settle,
+  dataverse,
+  store,
+  applyDataset,
+}) => ({
+  // An access token of a registered application, so that a test can call as it without a secret of its own.
+  applicationToken(appId, options = {}) {
+    assertKnownOptions('simulator.applicationToken(appId, options)', options, ['resource']);
+    if (typeof appId !== 'string' || !appId)
+      throw new TypeError('simulator.applicationToken(appId, options): appId must be the client ID of an application.');
+    if (options.resource !== undefined && typeof options.resource !== 'string')
+      throw new TypeError('simulator.applicationToken(appId, options): resource must be a string.');
+    const api = dataverse();
+    if (!api) throw new DataError('The Dataverse API is disabled for this runtime.', 404, 'DATAVERSE_DISABLED');
+    return api.applicationToken({ appId, resource: options.resource });
+  },
+  // Resolves once every committed-event job (asynchronous plug-in steps, web hooks, row-triggered flows, due scheduled
+  // jobs) has run: the durable job queue runs on the scheduler, so awaiting the store queue alone is not enough.
+  // `companions: true` also waits for the Functions hosts among the companion services (companion-settle.mjs).
+  async settle(options) {
+    assertKnownOptions('simulator.settle(options)', options, ['companions', 'timeoutMs']);
+    return settle(options);
+  },
   // Resolves once the source watcher has nothing left to apply: { reloads, changed }. With `after` it rejects when the
   // reload of what changed since then failed (docs/public-api.md).
   async sourcesSettled(options) {
     assertKnownOptions('simulator.sourcesSettled(options)', options, ['after']);
     return sourcesSettled(options);
+  },
+  // Applies a dataset object to the running state (dataset-apply.mjs).
+  applyDataset,
+  // The tracked cloud flow runs, newest first, as GET /_sim/api/flow-runs lists them.
+  flowRuns(filters) {
+    assertKnownOptions('simulator.flowRuns(filters)', filters, FLOW_RUN_FILTERS);
+    const checked = flowRunFilters('simulator.flowRuns(filters)', filters);
+    return redactSecrets(flowRunsOf(store)?.list(checked) ?? []);
   },
   state(options) {
     assertKnownOptions('simulator.state(options)', options, ['summary']);

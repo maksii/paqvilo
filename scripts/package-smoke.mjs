@@ -18,8 +18,8 @@ import { createWorkFolder, releaseOnExit, releaseWorkFolder, removeTree, sweepWo
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const directory = path.join(root, '.paqvilo', 'distribution');
-/** The work folders this script creates in its state folder, and the script a process that owns one runs. */
-export const SMOKE_WORK = { prefix: 'smoke-', scripts: ['package-smoke.mjs'] };
+/** The work folders this script creates in its state folder. */
+export const SMOKE_WORK = { prefix: 'smoke-' };
 /**
  * Runs `body` in a new work directory of `parent`, after removing the directories that earlier runs left there and no
  * live process owns (work-folders.mjs). The directory is removed whether the smoke passes, fails or is interrupted;
@@ -31,7 +31,7 @@ export async function withWorkDirectory(
   body,
   { keep = false, remove = removeTree, report = console.error, events = process, ...owners } = {},
 ) {
-  await sweepWorkFolders(parent, SMOKE_WORK, { remove, report, ...owners });
+  sweepWorkFolders(parent, SMOKE_WORK, { remove, report, ...owners });
   const work = createWorkFolder(parent, SMOKE_WORK.prefix);
   const release = () => releaseWorkFolder(work, { keep, remove, report, label: 'smoke' });
   const finish = releaseOnExit(release, { events });

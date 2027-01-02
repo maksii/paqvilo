@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   reconcileQuickViewAssetReplacement,
+  reconcileQuickViewMove,
   reconcileQuickViewReload,
   reconcileQuickViewReplacement,
 } from '../lib/quick-view-replacements.mjs';
@@ -266,6 +267,13 @@ test('several URL changes in a row end in one completed reload', () => {
   assert.equal(reload(), null, 'another control was loaded in between');
 });
 
+test('a given-up load that had its 200 answer is proven like one without an answer', () => {
+  const { before, failure, reload } = observedReload();
+  Object.assign(before, { status: 200, mimeType: 'text/html' });
+  failure.status = 200;
+  assert.equal(reload()?.status, 200);
+});
+
 test('an abort without a completed reload of the same control stays a failure', () => {
   const refused = {
     'no successor': ({ rows }) => rows.pop(),
@@ -288,11 +296,116 @@ test('an abort without a completed reload of the same control stays a failure', 
     'never committed': ({ events }) => events.pop(),
     'a network error instead of an abort': ({ failure }) => (failure.errorText = 'net::ERR_CONNECTION_RESET'),
     'the first document failed': ({ before }) => (before.status = 500),
+    'the first load was answered with something else than HTML': ({ before }) =>
+      Object.assign(before, { status: 200, mimeType: 'application/json' }),
+    'the browser reports another status': ({ failure }) => (failure.status = 500),
+    'the last address answered 404': ({ successor }) => (successor.status = 404),
+    'a load between failed': ({ rows, form, binding }) =>
+      rows.splice(1, 0, {
+        ...rows[0],
+        path: form + binding('broken'),
+        requestId: 'request-1c',
+        loaderId: 'loader-1c',
+        startedTimestamp: 1.05,
+        status: 503,
+        failure: undefined,
+      }),
+    'the last load never finished after an earlier completed one': ({ rows, successor }) =>
+      rows.push({
+        ...successor,
+        requestId: 'request-3',
+        loaderId: 'loader-3',
+        startedTimestamp: 1.4,
+        finishedTimestamp: undefined,
+      }),
+    'the frame ends on an address nobody set': ({ events, form, binding }) =>
+      (events[0].path = form + binding('unset')),
+    'no navigation was asked for': ({ events }) => events.shift(),
+    'the frame was emptied in between': ({ events, requested }) => events.unshift(requested('about:blank', 185)),
+    'the frame was removed after the completed load': ({ events }) =>
+      events.push({ event: 'frameDetached', frameId: 'child', observedTicks: 900 }),
+    'the last address is no quick view address': ({ successor, events }) => {
+      successor.path += '&extra=1';
+      events[0].path = successor.path;
+    },
   };
   for (const [name, change] of Object.entries(refused)) {
     const observed = observedReload();
     assert.ok(observed.reload(), name);
     change(observed);
     assert.equal(observed.reload(), null, name);
+  }
+});
+
+/** The iframe moves from its first frame to `count` further ones; the last one completes the same address. */
+function observedMove(count = 1) {
+  const { before, request, failure, origin } = { ...observedReload(), origin: 'http://127.0.0.1:3000' };
+  const attached = (frameId, observedTicks) => ({
+    event: 'frameAttached',
+    frameId,
+    parentFrameId: 'parent',
+    observedTicks,
+  });
+  const rows = [before];
+  const events = [attached('child', 90)];
+  request.endedTicks = 191;
+  for (let index = 1; index <= count; index++) {
+    const at = 100 + index * 90;
+    const from = rows.at(-1);
+    Object.assign(from, { failure: 'net::ERR_ABORTED', finishedTimestamp: undefined });
+    events.push({ event: 'frameDetached', frameId: from.frameId, reason: 'remove', observedTicks: at });
+    events.push(attached(`moved-${index}`, at + 1));
+    rows.push({
+      ...before,
+      failure: undefined,
+      frameId: `moved-${index}`,
+      requestId: `request-moved-${index}`,
+      loaderId: `loader-moved-${index}`,
+      status: 200,
+      mimeType: 'text/html',
+      startedTimestamp: 1 + index / 10,
+      finishedTimestamp: 1.05 + index / 10,
+      observedTicks: at + 2,
+    });
+  }
+  const shown = rows.at(-1);
+  const commit = { event: 'frameNavigated', frameId: shown.frameId, parentFrameId: 'parent', loaderId: shown.loaderId };
+  events.push({ ...commit, observedTicks: 900 });
+  const move = () => reconcileQuickViewMove(failure, { request, rows, events, origin });
+  return { before, shown, request, failure, rows, events, move };
+}
+
+test('a quick view whose iframe a script moved is proven by the same address in the frame that took its place', () => {
+  const proof = observedMove().move();
+  assert.equal(proof.classification, 'page-quick-view-moved');
+  assert.equal(proof.control, 'detail');
+  assert.equal(proof.requestId, 'request-1');
+  assert.equal(proof.frameId, 'child');
+  assert.equal(proof.replacement.requestId, 'request-moved-1');
+  assert.equal(proof.replacement.frameId, 'moved-1');
+  assert.equal(observedMove(3).move().replacement.requestId, 'request-moved-3', 'moved again while it loaded');
+});
+
+test('a removed quick view without the same completed address in its place stays a failure', () => {
+  const refused = {
+    'the iframe was only removed': ({ rows }) => rows.pop(),
+    'another address': ({ shown }) => (shown.path += '&other=1'),
+    'still loading': ({ shown }) => delete shown.finishedTimestamp,
+    'the new load failed': ({ shown }) => (shown.status = 503),
+    'the new load was given up': ({ shown }) => (shown.failure = 'net::ERR_ABORTED'),
+    'in another parent': ({ events }) => (events[2].parentFrameId = 'other'),
+    'inserted much later': ({ events }) => (events[2].observedTicks += 5000),
+    'inserted before the removal': ({ events }) => events.splice(1, 2, events[2], events[1]),
+    'the frame changed its process': ({ events }) => (events[1].reason = 'swap'),
+    'never committed': ({ events }) => events.pop(),
+    'the request ended at another time': ({ request }) => (request.endedTicks = 2000),
+    'a network error instead of an abort': ({ failure }) => (failure.errorText = 'net::ERR_CONNECTION_RESET'),
+    'the first document failed': ({ before }) => (before.status = 500),
+  };
+  for (const [name, change] of Object.entries(refused)) {
+    const observed = observedMove();
+    assert.ok(observed.move(), name);
+    change(observed);
+    assert.equal(observed.move(), null, name);
   }
 });

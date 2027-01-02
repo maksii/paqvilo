@@ -111,6 +111,9 @@ export function targetOf(state, siteId) {
       switches,
       source: portal?.source ?? null,
       sourceStatus: portal?.sourceStatus ?? null,
+      dataModel: portal?.dataModel ?? null,
+      facts: portal?.facts,
+      ignoredFacts: portal?.ignoredFacts,
       solutionRoots: (settings.solutions ?? []).map((item) => item.path),
       solutions: state.solutions ?? [],
       packs: state.packs ?? [],
@@ -136,6 +139,9 @@ export function targetOf(state, siteId) {
     switches,
     source: site.source,
     sourceStatus: site.sourceStatus,
+    dataModel: site.dataModel ?? null,
+    facts: site.facts,
+    ignoredFacts: site.ignoredFacts,
     solutionRoots: mirage.solutionRoots ?? [],
     defaultSolutions: state.settings?.solutionRoots ?? [],
     solutions: site.solutions ?? [],
@@ -154,6 +160,8 @@ export function targetOf(state, siteId) {
 
 const targetFindings = (state, target) =>
   (state.findings ?? []).filter((item) => !item.site || !target || item.site === target.id);
+/** A finding that leaves the project ready: it is shown, and no step waits for it. */
+export const isWarning = (finding) => finding.severity === 'warning';
 const unavailable = (node) => node.status === 'missing' || node.status === 'error';
 
 /** Quick steps with their state: done, current (the first open one) or todo. */
@@ -175,7 +183,11 @@ export function quickSteps(state, target, session, { dashboard, dashboardError }
       optional: true,
     },
     { id: 'run', title: 'Run it', done: running },
-    { id: 'check', title: 'Check', done: running && !healthFailed && !targetFindings(state, target).length },
+    {
+      id: 'check',
+      title: 'Check',
+      done: running && !healthFailed && targetFindings(state, target).every(isWarning),
+    },
   ];
   const current = steps.find((step) => !step.done && !step.optional) ?? null;
   return steps.map((step) => {
@@ -259,17 +271,37 @@ const partsText = (parts) =>
     .filter(([key]) => parts[key])
     .map(([, item]) => item.title)
     .join(', ');
+const MODEL_SOURCE = { export: 'from the export', configured: 'declared', default: 'not declared' };
+const dataModelNote = (model) => (model ? `, ${model.value} data model (${MODEL_SOURCE[model.source]})` : '');
+const FACT_SOURCE = {
+  ...MODEL_SOURCE,
+  default: 'not recorded, so this is the default',
+  'environment variable': 'environment variable',
+};
+/** A declaration that the website export contradicts has no effect. */
+const ignoredFactsNote = (esc, { ignoredFacts = [] }) =>
+  ignoredFacts.map((message) => `<p class="quick-warn" data-ignored-fact>${esc(message)}</p>`).join('');
+/** The authorization model and the Bootstrap version of a website with their sources, and what the export contradicts. */
+export function siteFactsNote(esc, site) {
+  if (!site.facts) return '';
+  const { authorizationModel, bootstrapVersion, withoutProfile } = site.facts;
+  const unread = withoutProfile
+    ? ` Read without deployment profile ${esc(withoutProfile)}: Setup does not run its pages module, which can change them.`
+    : '';
+  const shown = ({ value, source }) => `${esc(value ?? 'unknown')} (${FACT_SOURCE[source]})`;
+  return `<p class="field-hint" data-site-facts>Authorization model: ${shown(authorizationModel)}. Bootstrap version: ${shown(bootstrapVersion)}.${unread}</p>${ignoredFactsNote(esc, site)}`;
+}
 function fileSummary(target, esc) {
   let website = '';
   if (target.parts.website)
     website = target.sourceStatus?.format
-      ? `Website: <code>${esc(target.source)}</code>`
+      ? `Website: <code>${esc(target.source)}</code>${dataModelNote(target.dataModel)}`
       : '<span class="quick-warn">Website export not chosen yet</span>';
   const solutionList = target.solutionRoots.map((item) => `<code>${esc(item)}</code>`).join(', ');
   let apps = 'No Solutions';
   if (target.solutionRoots.length) apps = `Solutions: ${solutionList}`;
   else if (needsSolutions(target.parts)) apps = '<span class="quick-warn">No Solution chosen yet</span>';
-  return [website, apps].filter(Boolean).join(' · ');
+  return [website, apps].filter(Boolean).join(' · ') + ignoredFactsNote(esc, target);
 }
 
 function dataSummary(target, presets, esc) {
@@ -322,13 +354,60 @@ export function partsFieldset(esc, parts, found = {}) {
     .join('');
   return `<fieldset class="quick-choices"><legend>What do you want to run? <span class="muted">Choose one or more.</span></legend>${partItems}</fieldset>`;
 }
+const MODEL_HINT =
+  'The site stores its content in one of two data models. Some answers of its web files follow the model that you choose here. Power Platform admin center: Resources, Power Pages sites, your site, Manage, then Data Model under Site Details. An export that records the model wins.';
+/** The choice that leaves the data model to the settings below: the site states nothing in the edited file. */
+const INHERITED = 'inherited';
+/** The choice that the form shows for a declaration, as the edited file has it. */
+function shownDataModel(current, layer) {
+  const { states, inherited } = current?.layers?.[layer] ?? {};
+  return inherited && !states ? INHERITED : (current?.declared ?? '');
+}
+/**
+ * The data model of one website: a choice, or a line when the export records it. `current` is the state of the site,
+ * `layer` the file that a save edits, and a form that also runs without a website shows the field when Website is ticked.
+ */
+export function dataModelField(
+  esc,
+  id,
+  { name = 'data-model', label = 'Data model', current = null, shown = true, layer = 'shared' } = {},
+) {
+  if (current?.source === 'export')
+    return `<p class="field-hint">Data model: ${esc(current.value)}, as the export records it.</p>`;
+  if (current?.declaredIn)
+    return `<p class="field-hint" data-model-declared>Data model: ${esc(current.value)}, as <code>${esc(current.declaredIn)}</code> declares it. A declaration here has no effect; change it in that file.</p>`;
+  const chosen = shownDataModel(current, layer);
+  const inherited = current?.layers?.[layer]?.inherited;
+  // Short labels: a closed select on a phone cuts a longer one off, and the hint wraps.
+  const notDeclared = current ? 'Not declared' : 'Not sure';
+  const tables = current ? `the tables are read as ${current.assumed}, and ` : '';
+  const below = inherited ? ` Inherited: ${inherited}, as the settings that this project shares declare it.` : '';
+  const hint = `${MODEL_HINT} ${notDeclared}: ${tables}the general defaults apply.${below}`;
+  const options = [
+    ...(inherited ? [[INHERITED, `Inherited: ${inherited}`]] : []),
+    ['', notDeclared],
+    ['standard', 'Standard'],
+    ['enhanced', 'Enhanced'],
+  ]
+    .map(([value, text]) => `<option value="${value}" ${value === chosen ? 'selected' : ''}>${esc(text)}</option>`)
+    .join('');
+  return `<div class="quick-field"${name === 'data-model' ? ' data-website-model' : ''}${shown ? '' : ' hidden'}><label for="${esc(id)}">${esc(label)}</label><select id="${esc(id)}" name="${esc(name)}" aria-describedby="${esc(id)}-help">${options}</select><p class="field-hint" id="${esc(id)}-help">${esc(hint)}</p></div>`;
+}
+/** The data model chosen in a create form for one website export: its own choice, or the only one of the form. */
+export const chosenDataModel = (data) => (portal) =>
+  String(data.get(`data-model:${portal?.value}`) ?? data.get('data-model') ?? '');
+
 /** A standalone project can hold multiple portals. A catalogue gives each site its own project. */
 export function websitesFieldset(esc, portals = [], project = false) {
   if (portals.length < 2) return '';
   const portalItems = portals
-    .map((item) => {
+    .map((item, index) => {
       const profilesNote = item.profiles?.length ? ` · ${item.profiles.length} deployment profile(s)` : '';
-      return `<label class="quick-choice compact"><input type="checkbox" name="website-pick" value="${esc(item.value)}" checked><span><strong>${esc(item.name ?? item.path)}</strong><span class="muted"><code>${esc(item.path)}</code>${profilesNote}</span></span></label>`;
+      const modelField = dataModelField(esc, `website-model-${index}`, {
+        name: `data-model:${item.value}`,
+        label: `Data model of ${item.name ?? item.path}`,
+      });
+      return `<label class="quick-choice compact"><input type="checkbox" name="website-pick" value="${esc(item.value)}" checked><span><strong>${esc(item.name ?? item.path)}</strong><span class="muted"><code>${esc(item.path)}</code>${profilesNote}</span></span></label>${modelField}`;
     })
     .join('');
   return `<fieldset class="quick-group"><legend>Websites to set up <span class="muted">${project ? 'These websites share the same project. The first selected website is the default.' : 'Each one becomes a project of its own, with its own local address.'}</span></legend>${portalItems}</fieldset>`;
@@ -361,7 +440,9 @@ function kindStep({ state, esc, target, quick }, created) {
   if (created)
     return (
       `<form data-form="quick-kind" class="quick-form">${partsFieldset(esc, target?.parts ?? {})}` +
-      (target?.project && !target.source ? websitePath('quick-kind-source') : '') +
+      (target?.project && !target.source
+        ? websitePath('quick-kind-source') + dataModelField(esc, 'quick-kind-model', { shown: target.parts.website })
+        : '') +
       '<div class="toolbar"><button type="submit" class="button primary">Save</button><button type="button" class="button quiet" data-quick-edit="">Cancel</button></div></form>'
     );
   const found = quick?.candidates ?? { portals: [], solutions: [], packs: [] };
@@ -382,6 +463,7 @@ function kindStep({ state, esc, target, quick }, created) {
     partsFieldset(esc, parts, foundText(found)) +
     websitesFieldset(esc, found.portals, state.kind === 'project') +
     (state.kind === 'project' && !found.portals.length ? websitePath('quick-create-source') : '') +
+    (found.portals.length < 2 ? dataModelField(esc, 'quick-create-model', { shown: parts.website }) : '') +
     packFieldset(esc, found.packs) +
     String.raw`<label class="quick-field">Project name<input name="name" value="${esc(slugName(folder))}" required pattern="[A-Za-z0-9][A-Za-z0-9_\-]*" aria-describedby="quick-name-help"></label><p class="field-hint" id="quick-name-help">Start with a letter or number. Use letters, numbers, hyphens and underscores.</p>` +
     `<div class="toolbar"><button type="submit" class="button primary">Create project</button></div><p class="muted small">Creates the settings file <code>${esc(
@@ -396,7 +478,7 @@ function kindStep({ state, esc, target, quick }, created) {
 const folderRow = (esc, name, value, label = value) =>
   `<li class="quick-folder"><input type="hidden" name="${esc(name)}" value="${esc(value)}"><code>${esc(label)}</code><button type="button" class="button quiet small" data-folder-remove aria-label="Remove ${esc(label)}">Remove</button></li>`;
 export const folderRowHtml = folderRow;
-function filesStep({ esc, target, quick }) {
+function filesStep({ esc, target, quick, layer }) {
   const found = quick?.candidates ?? { portals: [], solutions: [], packs: [] };
   const website = !target.parts.website
     ? ''
@@ -413,7 +495,7 @@ function filesStep({ esc, target, quick }) {
         return (
           `<fieldset class="quick-group"><legend>Website export</legend><p class="muted small">The folder your website was downloaded into from Power Pages (with the Power Platform CLI: <code>pac pages download</code>).</p>${options || '<p class="quick-warn">No website export was found in this project folder. Choose its folder below.</p>'}` +
           `<label class="quick-choice compact"><input type="radio" name="website" value="" ${known ? '' : 'checked'}><span><strong>${options ? 'Another folder' : 'Website export folder'}</strong><span class="quick-picked" data-picked="website">${pickedText}</span></span></label>` +
-          `<input type="hidden" name="website-other" value="${esc(other)}"><button type="button" class="button small" data-pick-folder="website">Choose folder…</button></fieldset>`
+          `<input type="hidden" name="website-other" value="${esc(other)}"><button type="button" class="button small" data-pick-folder="website">Choose folder…</button>${dataModelField(esc, 'quick-files-model', { current: target.dataModel, layer })}${siteFactsNote(esc, target)}</fieldset>`
         );
       })();
   const chosen = new Set(target.solutionRoots.map(sourcePath));
@@ -937,7 +1019,8 @@ function selectedWebsites(found, websites, websitePath, project) {
 /**
  * The configuration document Quick setup and All settings create: one project per chosen website export (each with its own
  * local address and the deployment profiles found in it), or one app or API project without a website; the found Solutions
- * and sample data module, and dry run. `websites` lists the chosen website exports (default: all found).
+ * and sample data module, and dry run. `websites` lists the chosen website exports (default: all found), and
+ * `dataModelOf` answers the declared data model of one of them.
  */
 export function createDocument({
   parts,
@@ -950,6 +1033,7 @@ export function createDocument({
   websites = null,
   websitePath = '',
   packPaths = [],
+  dataModelOf = () => '',
 }) {
   const kind = kindFor(parts),
     found = candidates?.portals ?? [],
@@ -961,6 +1045,10 @@ export function createDocument({
     switches = switchesFor(parts);
   // The API keeps one address across restarts, so scripts and tests can be pointed at it once.
   if (switches.dataverse && apiPort) switches.dataverse.port = apiPort;
+  const modelFor = (portal) => {
+    const dataModel = dataModelOf(portal);
+    return dataModel ? { dataModel } : {};
+  };
   const names = websiteNames(name, chosen.length ? chosen : [null]);
   if (project)
     return {
@@ -970,7 +1058,12 @@ export function createDocument({
       ...(chosen.length
         ? {
             defaultPortal: names[0],
-            portals: chosen.map((portal, index) => ({ id: names[index], path: portal.value, ...profilesFor(portal) })),
+            portals: chosen.map((portal, index) => ({
+              id: names[index],
+              path: portal.value,
+              ...modelFor(portal),
+              ...profilesFor(portal),
+            })),
           }
         : {}),
       solutions: solutions.map((path, index) => ({ id: `solution-${index + 1}`, path })),
@@ -993,6 +1086,7 @@ export function createDocument({
         ...(dataPacks.length ? { dataPacks } : {}),
         ...switches,
         ...own,
+        ...(kind === 'power-pages' ? modelFor(portal) : {}),
         ...profilesFor(portal),
       },
     };
@@ -1041,12 +1135,30 @@ export function partsEdits(target, parts, candidates) {
   appendNewSiteEdits(edits, target, kind, candidates);
   return edits;
 }
-/** Edits for the chosen website export and Solution folders. */
-export function filesEdits(target, { website, solutions }) {
+/** The value of a choice setting from the text of its option: a number, a switch or null is not written as text. */
+export function choiceValue(choices, text) {
+  const index = (choices ?? []).findIndex((choice) => String(choice) === text);
+  return index < 0 ? text : choices[index];
+}
+/** The edit for a changed declaration of the data model in the file of `layer`; '' leaves the model undeclared. */
+export function dataModelEdits(path, current, chosen, layer = 'shared') {
+  if (chosen === undefined || chosen === shownDataModel(current, layer)) return [];
+  if (layer === 'shared' && current?.layers?.personal.states)
+    throw new Error(
+      'Your personal settings override this data model. Select the personal file under All settings before saving.',
+    );
+  if (chosen === INHERITED) return [remove(path)];
+  // An explicit null masks an inherited value, as for the startup preset; a deletion would bring it back.
+  return [chosen || current?.layers?.[layer]?.inherited ? set(path, chosen || null) : remove(path)];
+}
+/** Edits for the chosen website export, its data model and the Solution folders. */
+export function filesEdits(target, { website, solutions, dataModel, layer }) {
   const prefix = ['sites', target.id],
     edits = [];
   if (target.parts.website && website && !samePath(website, target.source))
     edits.push(set([...prefix, 'source'], website));
+  if (target.parts.website)
+    edits.push(...dataModelEdits([...prefix, 'mirage', 'dataModel'], target.dataModel, dataModel, layer));
   const unique = selectedSolutions(target.solutionRoots, solutions);
   if (unique.map(sourcePath).join('\n') !== target.solutionRoots.map(sourcePath).join('\n'))
     edits.push(
@@ -1056,15 +1168,15 @@ export function filesEdits(target, { website, solutions }) {
     );
   return edits;
 }
-function presetEdit(target, path, preset) {
+function presetEdit(path, preset) {
   if (preset && !validId(preset)) throw new Error('Use a valid startup preset ID.');
   // An explicit null masks an inherited catalogue default, while deletion would silently restore it.
-  return !preset && target.project ? remove(path) : set(path, preset || null);
+  return set(path, preset || null);
 }
 function startupEdits(target, prefix, { preset, presetMode, presetConfiguration, discardLink }) {
   const edits = [];
   const changed = preset !== undefined && preset !== (target.preset ?? '');
-  if (changed) edits.push(presetEdit(target, [...prefix, 'preset'], preset));
+  if (changed) edits.push(presetEdit([...prefix, 'preset'], preset));
   const mode = presetMode || (changed && preset && !target.presetMode ? 'bootstrap' : '');
   if (mode && mode !== startupMode(target)) edits.push(set([...prefix, 'presetMode'], mode));
   let link = presetConfiguration;

@@ -10,6 +10,7 @@ import { sdkValueToRecord } from './local-organization-service.mjs';
 import { initializePluginOperation } from './plugin-operation-context.mjs';
 import { pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { choicesOf, settleRowCases } from './plugin-step-cases.mjs';
 import { isDeepStrictEqual } from 'node:util';
 
 const IDENTITY = ['requestId', 'operationId', 'correlationId', 'createdOn', 'createdOnWire'];
@@ -164,6 +165,7 @@ class BulkMessage {
       targets,
       previousRecords: rows.map(({ previous }) => previous),
       records: stage === 40 ? rows.map(({ row }) => row) : [],
+      rowChoices: rows.map(({ row }) => choicesOf(row)),
       bulkOrigin: true,
     };
   }
@@ -248,6 +250,13 @@ export function* elasticBulkSteps(store, mapping, operation, rows, identity, opt
     for (const stage of [10, 20, 40]) {
       const open = writes.filter(({ phase }) => phase);
       if (!open.length) break;
+      settleRowCases(store.pluginPipeline?.steps?.() ?? [], {
+        store,
+        entity: mapping.logicalName,
+        operation: phaseOf(open[0]).operation,
+        stage,
+        rows: () => open.map(phaseOf).map(({ row, target }) => ({ record: row, target })),
+      });
       yield* message.run(stage, open);
       for (const write of open) {
         if (stage === 40) write.record?.();

@@ -44,3 +44,22 @@ export async function startPortalSite(t, { settings = {}, files = {}, initial, o
   call.url = app.url;
   return call;
 }
+
+/** The mapping of an invented table with lookups, given as `{ column: table }`. */
+export const lookupTable = (name, lookups = {}, idColumn = `${name}id`) => ({
+  entitySet: `${name}s`,
+  idColumn,
+  nameColumn: 'x_name',
+  fields: {
+    x_name: { dataverseType: 'nvarchar' },
+    ...Object.fromEntries(
+      Object.entries(lookups).map(([column, target]) => [column, { dataverseType: 'lookup', targets: [target] }]),
+    ),
+  },
+  relationships: Object.fromEntries(
+    Object.entries(lookups).map(([column, target]) => [
+      column,
+      { entity: target, from: column, to: `${target}id`, many: false },
+    ]),
+  ),
+});

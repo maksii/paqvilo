@@ -195,7 +195,27 @@ const ROUTES = [
     BOTH,
     { GET: op('CA certificate of the https listener (PEM)', { type: 'application/x-pem-file' }) },
   ],
-  ['/dataverse/requests', BOTH, { GET: op('Newest Web API requests') }],
+  [
+    '/dataverse/requests',
+    BOTH,
+    {
+      GET: op('Newest requests of the Dataverse listener with their queries', {
+        query: [
+          text('since', 'Only requests that ended at or after this time: milliseconds since 1970, or ISO 8601.'),
+          text('appId', 'Only requests of this application.'),
+        ],
+      }),
+    },
+  ],
+  [
+    '/dataverse/requests/groups',
+    BOTH,
+    {
+      GET: op('Requests of the last 300 seconds by application and query', {
+        query: [text('appId', 'Only requests of this application.')],
+      }),
+    },
+  ],
   [
     '/dataverse/token',
     BOTH,
@@ -279,6 +299,8 @@ const ROUTES = [
   ['/trace/id/{traceId}', BOTH, { GET: op('The span tree of one trace', { query: [TRACE_FORMAT] }) }],
   ['/trace/{traceId}', BOTH, { GET: op('The span tree of one trace', { query: [TRACE_FORMAT] }) }],
 
+  ['/page-coverage', PORTAL, { GET: op('Pages and web templates answered since the start') }],
+  ['/requests', PORTAL, { GET: op('Open portal requests and the last finished ones') }],
   ['/audit', PORTAL, { GET: op('Audit log', { query: AUDIT_QUERY }) }],
   ['/audit/export', PORTAL, { GET: op('Audit log as one JSON document', { query: AUDIT_QUERY }) }],
   ['/audit/clear', PORTAL, { POST: op('Clear the audit log') }],
@@ -378,13 +400,22 @@ const ROUTES = [
   ['/verification-witness', PORTAL, { GET: op('Verification witness of the named tables', { query: ['tables'] }) }],
   ['/reference/enrich', PORTAL, { POST: body('Copy reference rows into the local state') }],
   ['/reference/enrich/validate', PORTAL, { POST: body('Check an enrichment plan without a read') }],
+  ['/local-resources', PORTAL, { GET: op('Local files for external URLs, and the external URLs confinement blocked') }],
   ['/assets/capture', PORTAL, { POST: body('Capture platform assets') }],
   ['/assets/capture-shell', PORTAL, { POST: body('Capture the page shell') }],
   ['/assets/capture-stylesheets', PORTAL, { POST: body('Capture observed stylesheets') }],
   ['/assets/capture-snippet-composition', PORTAL, { POST: body('Capture a snippet composition') }],
   ['/live/connect', PORTAL, { POST: body('Connect the live bridge') }],
   ['/live/disconnect', PORTAL, { POST: op('Disconnect the live bridge') }],
-  ['/reset', PORTAL, { POST: op('Reset the state', { query: FULL }) }],
+  [
+    '/reset',
+    PORTAL,
+    {
+      POST: op('Reset the state', {
+        query: [...FULL, flag('keepCaptures', 'Keep the captured page shell, stylesheets and snippet compositions.')],
+      }),
+    },
+  ],
   ['/reload', PORTAL, { POST: op('Reload the sources', { query: FULL }) }],
   ['/shutdown', BOTH, { POST: op('Stop the runtime', { status: 202 }) }],
 ];

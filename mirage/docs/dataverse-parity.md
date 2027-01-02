@@ -77,9 +77,10 @@ the logical name of the second:
 | `ownerid`         | as `x_parent`                                                              | 400 `90040100` "Attribute ownerid cannot be found for table x_order." |
 
 A portal write is first checked against `Webapi/<table>/fields`, case-sensitively and with the name as sent: a name the
-list does not hold answers 403 `90040101` "Attribute `<name>` in table `<table>` is not enabled for Web Api.". With only
-`x_region` listed, a correct `x_Region@odata.bind` is refused too, so list the navigation property (`x_Region`,
-`x_party_contact`) beside the column. The path of a `$ref` and columns taken from a view (`UseFieldsFromView`) were not
+list does not hold answers 403 `90040101` "Attribute `<name>` in table `<table>` is not enabled for Web Api.". A bind asks for
+its [table permissions](#rights-and-order-of-a-bind) and looks up its row before that. With only `x_region` listed, a correct
+`x_Region@odata.bind` is refused too, so list
+the navigation property (`x_Region`, `x_party_contact`) beside the column. The path of a `$ref` and columns taken from a view (`UseFieldsFromView`) were not
 recorded; there a lookup column enables only the navigation of the same name, so list a navigation with
 another name too. `ownerid@odata.bind` is an association with the user or team it
 names: without Append on that table, or Append To on the written one, it answers 403 `90040106`.
@@ -150,7 +151,7 @@ persona resolution reports the last row:
 
 See [capabilities and preflight](capabilities-and-preflight.md#report-shape). An exported server-logic endpoint that
 Mirage does not support answers 501 with the camelCase fields `requestId`, `success` (false), `serverLogicName` and
-`error`, a text with the reason. With `observed.serverLogicResponse: local`, `error` is an object and `data` is null.
+`error`, a text with the reason.
 
 ## SQL LIKE
 
@@ -215,16 +216,58 @@ them is Global. The filter stands before the joins nested in that join, and each
 | ---------------------------------------------------- | -------------------------------------------------------------------------------------------- |
 | Contact                                              | A `link-type="any"` link to `contact`                                                        |
 | Account                                              | A `link-type="any"` link to `account`                                                        |
-| Self                                                 | A condition on the key of the table                                                          |
+| Self                                                 | A filter with a condition on the key of the table                                            |
 | Custom Access                                        | The filter of the permission                                                                 |
 | Parent                                               | A `link-type="any"` link to the parent table, with the filter of the parent permission in it |
-| Several permissions, for example Contact and Account | All of them, joined with `or`                                                                |
+| Several permissions, for example Contact and Account | All of them, joined with `or`; `Parent` ones stand before `Contact` ones                     |
+
+A `Self` permission on `contact` is the one case that depends on the data model of the site (recorded 2027-01-01 on a
+standard and on an enhanced site, two runs each, signed in, standard authorization, contacts joined by a lookup of a
+listed table under a `Global` permission):
+
+| Permissions on the joined `contact` | Standard data model                                   | Enhanced data model                                                                                   |
+| ----------------------------------- | ----------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
+| `Self`                              | The visitor's own contact only                        | **Every joined contact**: no filter. `PERMISSION_JOIN_SELF_UNFILTERED` names the table                |
+| `Self` and `Parent`                 | The own contact and those of the `Parent` permission  | Those of the `Parent` permission only. When it does not reach the own contact, that one is hidden too |
+| `Self` and `Global`                 | Every joined contact, no filter                       | Every joined contact, no filter                                                                       |
+| None with Read                      | Every joined contact (`PERMISSION_JOIN_WITHOUT_READ`) | The same, also without a sign-in                                                                      |
+
+This concerns the `fetchxml` tag only. A query on `contact` itself, `$expand` and the list of contacts in the portal Web API
+apply `Self` on both data models and answer 403 `90040120` without a permission with Read. Lists, subgrids and `entityview`
+[do not filter the joined contacts](#joined-tables-of-lists-subgrids-and-entityview) on either. Mirage keeps the `Self` filter
+in every other join, and in a Web API `fetchXml` of a signed-in visitor, on both data models. On the standard data model this is
+recorded for contacts behind another join too; on the enhanced one these were not recorded.
+
+A `Contact` or `Account` permission that names no relationship makes the `fetchxml` tag fail when it gives Read to a web role
+of the visitor and its table is listed or joined, outer or inner (recorded 2027-01-01, two runs on each data model). The page
+shows `Liquid error: Entity Permission <name> <id> Contact Relationship Name field is null.` in place of the tag, with the
+word "Contact" for both scopes, and goes on. The variable of the tag keeps its earlier value, and the other queries work. A
+`Global` permission beside it prevents the error; a `Parent` one does not. A list, a subgrid and an `entityview` that join the
+table show all its rows without an error. Where such a permission is the visitor's only one on the table that they list
+themselves, they fail too (recorded 2027-01-01, two runs on each data model, signed in):
+
+| Read of the table with the permission | Answer                                                                                                                                                     |
+| ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Data of a list or a subgrid           | 500 `{"InternalServerError":500,"Message":"Entity Permission <name> <id> Contact Relationship Name field is null."}`                                       |
+| `entityview`                          | Each use of `records` and `total_records` prints `Liquid error: Exception has been thrown by the target of an invocation.`; `columns` works                |
+| Web API list                          | 500 `9004010A`, also beside a `Parent` permission. On the standard data model an `$expand` of a table without Read answers its 403 first                   |
+| Web API `fetchXml`                    | Enhanced data model: 500 `9004010A`, also for a joined table and beside a `Parent` permission. Standard: a joined table without Read answers its 403 first |
+
+The finding `PERMISSION_RELATIONSHIP_MISSING` names the permission behind a failed list, subgrid or `entityview`. Choose the
+relationship in the permission to repair all of them. The other reads were not recorded and stay refused as for a visitor
+without a permission: downloads, dialogs, calendars, code components, a visitor who is not signed in, a list beside a `Parent`
+permission (it shows the rows of that one), and on the standard data model a `fetchXml` whose other tables are all readable.
+
+A web role that the contact does not hold has no such effect, also when it has the name of one that they hold.
 
 The join then returns only rows in the scope of a permission: an inner join drops the other rows, and an outer join leaves
 their columns empty. A visitor who meets no permission, for example an Account permission without an account, gets no row
 of the joined table: an inner join has no rows then and a count is 0. This is Mirage's rule in Liquid and in the default
-profile of the portal Web API. With `tablePermissionQueryPipeline: "native-classic"` the Web API answers 403 `90040120`. What the hosted site answers to a
-signed-in visitor without an account is not recorded, neither for a join nor for the table itself. The filter is the same
+profile of the portal Web API. With `tablePermissionQueryPipeline: "native-classic"` the Web API answers 403 `90040120`. For a
+signed-in visitor without an account one case is recorded: a `fetchxml` tag on the standard data model over contacts under a
+`Parent` permission below an `Account` one (2027-01-01, two runs). The filter compares with the empty id and reaches no row, and
+a `Self` permission beside it still shows the own contact. The enhanced data model, the Web API query and an `Account`
+permission of the table itself are not recorded. The filter is the same
 for a visitor who owns no parent: such a join has no rows and its count is 0.
 
 The portal Web API applies the same scopes to joins and to `$expand`, and writes the same filters into a `fetchXml` query.
@@ -290,11 +333,73 @@ For this visitor, these were recorded too (2026-12-25, two runs):
 - The portal Web API refuses each of these queries with 403 `90040120` and names the outermost joined table that the visitor
   has no permission for. A plain read of a joined table without a permission names that table.
 
-Mirage treats an inner lookup join inside child rows the same way, although it was not recorded. It opens these and asks
-the permission in every other case: another link type, a join from the listed table to the rows that name it, a join by
-other columns, an `any` link or a many-to-many join inside a join, a Parent permission with a web role of its own below
-a switched-off one of another scope or without that role (not recorded), another scope on the listed table, and the
-portal Web API. The hosted site may show more rows there.
+A larger recording (2026-12-31, two runs, 420 equal answers, not signed in and signed in, enhanced data model) shows the rule
+behind these:
+
+- **Only the listed table needs a permission with Read.** Without one the query returns no row and `permission_granted` is
+  `false`, whatever it joins.
+- **A joined table without a permission of the visitor is not filtered**, also below a table that has one.
+- **A permission of the visitor's own web role on a joined table filters the link of that table only.** An outer join keeps the
+  row, one for each pair of a many-to-many join, with empty values. The joins inside that link stay open for the rows that
+  pass. Without a sign-in a `Contact` or `Account` permission compares with the empty id, so no row passes.
+
+A second recording on the same site (2026-12-31, two runs, 360 equal answers, enhanced data model, standard authorization) holds
+the rule for joins up to four tables deep, and adds:
+
+- **A `Contact` or `Account` permission on the listed table filters the listed table only.** What a row that passes joins is
+  not filtered.
+- **A `Parent` permission on a joined table filters its link by the path of the permission**, also when the query reaches the
+  table by another lookup. With `x_part` below `x_order`, a query that joins the parts of an `x_case` shows only the parts
+  that name an order. An outer join keeps the case with empty values, an inner join drops it.
+- Notes follow the same rule. A `Parent` permission on `annotation` below the table that the notes belong to shows them; one
+  below another table hides them.
+
+For a visitor who is not signed in, Mirage applies the rule to these joins to a table without a permission. Every join is by a
+lookup, to child rows, or many-to-many, the last also of a table with itself:
+
+| Permission on the listed table | Open joins                                                                                                                                                                                     |
+| ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Global`                       | Inner and outer, at every depth, through tables without a permission or under a `Global` one. The two links of a many-to-many join may have different types only directly inside an inner join |
+| `Contact`                      | The same behind a lookup or child rows of the listed table, through tables without a permission, and its own many-to-many join with links of one type and nothing behind it                    |
+| `Account`                      | The same as `Contact`, without the many-to-many join of the listed table itself                                                                                                                |
+
+The same joins are open behind a lookup of a `Global` listed table to a table under the visitor's own `Contact`, `Account`, `Parent`
+or `Self` permission (2027-01-01, two runs, 204 equal answers, same site). That permission filters the link of its own table only:
+
+- `Contact` and `Account`: without a sign-in no row passes, so the branch behind it is empty. An outer join keeps the listed row, unless
+  a join further inside is inner.
+- `Parent`: the rows that pass show everything that they join. Below a `Global` permission, every row with a parent passes, for
+  each visitor.
+- `Self` on `contact`: the portal adds **no condition** to such a join for a visitor who is not signed in. Liquid, and a Web API
+  `fetchXml` whose other tables are permitted, return every joined contact (recorded on the enhanced data model; Mirage does the
+  same on the standard one). `PERMISSION_JOIN_SELF_UNFILTERED` names it. Do not give the Anonymous Users web role a `Self`
+  permission on `contact`. For a signed-in contact the [data model decides](#default-query-shape).
+
+The intersect table needs no permission, also when the query returns its column.
+
+This is wider than the recording in four points: Mirage opens every depth, where four tables were recorded, and two
+behind a joined table under a scoped permission; it opens each kind of join behind each other kind, where
+only some orders were recorded; it passes through more than one joined table under a `Global` permission; and it takes a `Parent`
+permission on the first joined table below any other permission, where one below a `Global` permission was recorded.
+
+An outer join to `mspp_webrole`, the virtual table of web roles, returns the rows with an empty `mspp_name`, for an
+administrator too (the recording of 420 answers). Join `powerpagecomponent` and read `name` instead.
+
+The portal Web API is stricter in both recordings. It asks for a permission on the listed table and on every joined one, and
+answers 403 `90040120` with the name of the first table that has none. For an intersect table it asks for the other table of the
+relationship. A joined table that does not exist answers 500 `9004010A`, before any permission is asked.
+
+Mirage asks the permission in every other case, because it was not recorded: another link type, a join by other columns that is
+not an outer join of the listed table, an `any` link inside a join, a many-to-many join with two link types outside an inner join,
+any join behind a table under the visitor's own scoped permission that is not a lookup of the listed table, a many-to-many join
+directly behind a table under an `Account` permission, a table under a `Global` permission between a listed table under `Contact` or `Account`
+and the join, any join from a listed table under a `Parent` or `Self` permission, a Parent permission with a web role of its own
+below a switched-off one of another scope or without that role, and enhanced authorization. The hosted site may show more rows there.
+
+One read of a hosted site on the standard data model (2026-12-31, not signed in) showed the columns of joined notes although the
+visitor's web role has a Parent permission on notes, below a `Global` one on another table. The recording above, on the enhanced
+data model, showed no notes for such a permission. Mirage leaves the columns empty: which part of the other setup opens the join is
+not known.
 
 Where Mirage keeps such a Liquid join closed, the finding `PERMISSION_JOIN_NOT_RECORDED` names the joined table. Give the
 visitor's web role a permission with Read on it, or remove the join.
@@ -340,22 +445,23 @@ that the visitor may read:
 ##### Joined tables of lists, subgrids and entityview
 
 The hosted site reads some tables that the view of a grid joins without a permission filter (recorded 2026-12-24, two
-runs). Mirage does so only for the joins that were recorded, and asks the permission of the joined table for every other
+runs; `Parent`, `Self` and the inner joins of a list, a subgrid and an `entityview` 2027-01-01, two runs on each of two
+sites). Mirage does so only for the joins that were recorded, and asks the permission of the joined table for every other
 join:
 
-| Grid                                              | Outer join of the listed table | Inner join of the listed table | A join inside outer joins                 |
-| ------------------------------------------------- | ------------------------------ | ------------------------------ | ----------------------------------------- |
-| List, subgrid, `entityview`                       | `Contact`, `Account`, none     | `Contact`                      | `Contact`, `Contact` with `Account`, none |
-| Lookup dialog of a basic form, insert mode        | `Contact`, `Account`, none     | `Contact`, none                | Checked                                   |
-| Lookup dialog of an edit form, of a step          | `Contact`                      | none                           | Checked                                   |
-| Calendar of a list, its iCalendar address         | `Contact`                      | `Contact`                      | `Contact`, none                           |
-| Excel download of a list                          | `Contact`, none                | `Contact`                      | `Contact`, none                           |
-| Excel download of a subgrid                       | `Contact`                      | `Contact`                      | `Contact`, none                           |
-| Dialog that associates rows, many-to-many subgrid | `Contact`                      | Checked                        | none                                      |
-| Dialog that associates rows, one-to-many subgrid  | `Contact`                      | Checked                        | Checked                                   |
-| CSV download of a list                            | `Contact`, none                | `Contact`, none                | With an inner join, see below             |
-| CSV download of a subgrid                         | Checked                        | `Contact`                      | `Contact`, none                           |
-| Dataset code component of a list                  | `Contact`, none                | `Contact`, none                | Checked                                   |
+| Grid                                              | Outer join of the listed table                                                  | Inner join of the listed table                                       | A join inside outer joins                 |
+| ------------------------------------------------- | ------------------------------------------------------------------------------- | -------------------------------------------------------------------- | ----------------------------------------- |
+| List, subgrid, `entityview`                       | `Contact`, `Account`, `Parent`, `Self`, `Contact` or `Self` with `Parent`, none | `Contact`, `Parent`, `Self`, `Contact` or `Self` with `Parent`, none | `Contact`, `Contact` with `Account`, none |
+| Lookup dialog of a basic form, insert mode        | `Contact`, `Account`, none                                                      | `Contact`, none                                                      | Checked                                   |
+| Lookup dialog of an edit form, of a step          | `Contact`                                                                       | none                                                                 | Checked                                   |
+| Calendar of a list, its iCalendar address         | `Contact`                                                                       | `Contact`                                                            | `Contact`, none                           |
+| Excel download of a list                          | `Contact`, none                                                                 | `Contact`                                                            | `Contact`, none                           |
+| Excel download of a subgrid                       | `Contact`                                                                       | `Contact`                                                            | `Contact`, none                           |
+| Dialog that associates rows, many-to-many subgrid | `Contact`                                                                       | Checked                                                              | none                                      |
+| Dialog that associates rows, one-to-many subgrid  | `Contact`                                                                       | Checked                                                              | Checked                                   |
+| CSV download of a list                            | `Contact`, none                                                                 | `Contact`, none                                                      | With an inner join, see below             |
+| CSV download of a subgrid                         | Checked                                                                         | `Contact`                                                            | `Contact`, none                           |
+| Dataset code component of a list                  | `Contact`, none                                                                 | `Contact`, none                                                      | Checked                                   |
 
 The downloads of a subgrid were recorded with an inner join that has no join below it and no filter. An inner join of the
 listed table with one of these keeps the permission there, unless the visitor reads its table by a Global permission.
@@ -384,13 +490,20 @@ The data request of a classic list or subgrid whose view has a link with `link-t
 with the page of the web server (recorded 2026-12-24, two runs). The finding `PORTAL_VIEW_LINK_REFUSED` names the view.
 Use another condition in that view. What a visitor who is not signed in gets there is not recorded.
 
-A join is open for a signed-in visitor only when the visitor holds on the joined table what its cell names:
-`Contact` or `Account` mean that every permission by which the visitor reads that table has that scope, and none means
-that the visitor's web roles have no table permission for it at all: a permission without Read, a Custom Access
-permission that does not apply, and one below an inactive or missing permission are not none. A Global permission reads
-every row in any case. The lookup dialog was recorded without any permission with a join on a text column. A missing
-`link-type` is an inner join. The third row is the lookup dialog of a basic form that edits and of a step of an advanced (multi-step) form that inserts.
-A step that edits, a form that only shows and a create dialog are not recorded and keep the permission.
+A join is open for a signed-in visitor only when the visitor holds on the joined table what its cell names: `Contact`,
+`Account`, `Parent` or `Self` mean that every permission by which the visitor reads that table has that scope (a `Parent`
+permission below the listed table or below another one, a `Self` one on `contact`), two scopes mean that the visitor has
+both, and none means that the visitor's web roles have no table permission for it at all: a permission without Read, a
+Custom Access permission that does not apply, and one below an inactive or missing permission are not none. A Global
+permission reads every row in any case. The lookup dialog was recorded without any permission with a join on a text
+column. A missing `link-type` is an inner join. The third row is the lookup dialog of a basic form that edits and of a
+step of an advanced (multi-step) form that inserts. A step that edits, a form that only shows and a create dialog are
+not recorded and keep the permission.
+
+In a list, a subgrid and an `entityview`, `Parent`, `Self`, `Contact` or `Self` with `Parent`, none over an inner join, and a
+`Contact` or `Account` permission that names no relationship (2027-01-01, two runs on each data model) were recorded for a join through a
+lookup of the listed table, without a join below it or a filter of its own. Mirage keeps
+the permission there for every other join, for example one to child rows or to an intersect table.
 
 For a visitor who is not signed in, only these reads of a join of the listed table are open (recorded 2026-12-24, two
 runs); every other join keeps its permission:
@@ -666,7 +779,7 @@ Dataverse" is `Number of link entity: 16 exceed limit 15. isReport=False.`
 | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One-to-many relation of a Liquid record      | The page is 200. `{% assign %}` with the relation or a loop over it prints `Liquid error: ` and the text of Dataverse once. The assigned variable stays empty, and the record itself reads normally              |
 | `entityview`, alone or inside `entitylist`   | The page is 200. `records.size`, `total_records`, `total_pages` and a loop over `records` each print `Liquid error: Exception has been thrown by the target of an invocation.` `entityview.error` prints nothing |
-| Basic form in Edit mode, ID from the address | The whole page is the error page of the portal with status 500 and an error ID, for every row, whatever `pageErrorPresentation` says                                                                             |
+| Basic form in Edit mode, ID from the address | The whole page is the error page of the portal with status 500 and an error ID, for every row                                                                                                                    |
 | Subgrid                                      | The form is shown. The data request answers 500 `{"InternalServerError":500,"Message":"<the text of Dataverse>"}`, and the grid shows the text in its red box                                                    |
 | Lookup dialog                                | The dialog opens. Its data request gives the same answer, and the text is in the same red box                                                                                                                    |
 
@@ -710,7 +823,9 @@ joined row.
 | A join to a table with an Account permission, or a Parent one under it                 | Recorded 2026-12-23, two runs |
 | A join to a table with a Contact and an Account permission                             | Recorded 2026-12-23, two runs |
 | A join through a many-to-many relationship to a table with a Contact permission        | Recorded 2026-12-23, two runs |
-| A join to a table with a Self permission, or a Parent one under it                     | Inferred: the same filter     |
+| A lookup join to contacts with a Self permission, signed in, on each data model        | Recorded 2027-01-01, two runs |
+| A join to a table with a Self permission in another position, or a Parent one under it | Inferred: the same filter     |
+| A lookup join to contacts with a Self permission, without a sign-in                    | No filter: 2027-01-01, 2 runs |
 | A join to a table with several permissions, one of them Global                         | Recorded 2026-12-23, two runs |
 | A join to a table with a Custom Access permission                                      | Inferred: the same filter     |
 | A join to a table without a permission, or without Read on it                          | Recorded 2026-12-23, two runs |
@@ -816,9 +931,7 @@ instead: `PERMISSION_LINK_BUDGET_EXCEEDED` when [table permissions add the links
 A page connected to a live site also runs its query when it reads the results. There `q.xml` is the query as you wrote it, and
 `q.permission_granted` runs the query, because only the site knows the answer.
 
-No recorded site prints anything else, so there is no setting for it. `observed.liquidFetchExecution` and
-`observed.liquidFetchErrorMessage` from earlier versions are still accepted. They change nothing with any value, and
-`OBSERVED_VALUE_REDUNDANT` names them, so delete both lines.
+No recorded site prints anything else, so there is no setting for it.
 
 ### Parent permissions without Read
 
@@ -866,6 +979,53 @@ A site with enhanced authorization has [rules of its own](#rows-below-a-parent-p
 
 Also not recorded: the Liquid join returns only parent rows in the scope of the parent permission, and only when the visitor
 has no Read on the parent table through another permission. With such a permission, that one decides.
+
+### Web roles from the parent permission
+
+A table permission can name a parent permission and still have another scope than Parent. Without a web role of its own it
+applies to the web roles of the parent permission, and keeps its own scope and its own rights. Recorded on 2026-12-31 for a
+Global permission with Read, Create and Append To below a Global one that has the web role (two runs, enhanced data model,
+standard authorization, a signed-in visitor), with and without the name of a relationship:
+
+- Liquid, portal Web API lists, `?fetchXml=` and entity lists show every row of the child table, also one without a parent.
+  The query has no join and no `distinct`, as for any Global permission.
+- A `POST` creates the row. One that also sets the lookup to the parent table answers 403 `90040106`, because the parent
+  permission gives only Read: the child permission opens nothing on the parent table.
+- A visitor without that web role reads nothing (403 `90040120`) and creates nothing (403 `90040103`).
+- With the Parent scope the child shows only the rows with a parent. Liquid then sends `distinct="true"` and a `not-null`
+  condition on the lookup to the parent table, without a join: that is the query for one lookup below a Global permission.
+  In a joined table (`link-entity`) Liquid links the parent table with `link-type="any"` and a `not-null` condition on its key
+  (recorded 2027-01-01 for contacts of accounts, two runs on each data model).
+
+Mirage follows the chain of parent permissions up to the first one with a web role, for every scope and in both data models;
+only the Global and the Parent scope below one Global permission, with standard authorization, are recorded.
+Enhanced authorization, longer
+chains and the Contact, Account, Self and Custom Access scopes are not, so check there that the hosted site also shows what
+Mirage opens. A permission with a web role of its own keeps it. When no
+permission of the chain has a web role, or the parent permission is inactive or missing, the permission stays closed with
+`PERMISSION_ROOT_ROLE_MISSING`, which names the parent permissions that were followed. `/_sim/` shows the web roles as
+inherited and names the parent permission.
+
+#### A saved scope drops the parent link
+
+On a site with the standard data model, a write of a table permission can empty its parent permission and its relationship. It
+answers 204 and gives no warning. A permission without a web role of its own then gives nothing. Recorded on 2027-01-01 on one
+site, the creates and the first update twice, the other updates once:
+
+| Write of the table permission                                                                | Parent permission and relationship |
+| -------------------------------------------------------------------------------------------- | ---------------------------------- |
+| Create with the scope Parent                                                                 | Kept                               |
+| Create with the scope Global or Contact                                                      | Emptied                            |
+| Update that sends the parent and the relationship without the scope, also on a Global one    | Kept                               |
+| Update of the name or a right only, and deactivating and activating                          | Kept                               |
+| Update that sends the scope Global, also when it was Global before or the parent is sent too | Emptied                            |
+
+Mirage does the same when its Dataverse API writes a row of `adx_entitypermission`. The scopes Account and Self, an update to
+Contact and an import were not recorded, and Mirage keeps the link there. The enhanced data model keeps it (recorded).
+
+The finding `PERMISSION_ROLES_FROM_PARENT_LINK` (info) of `mirage inspect` and `mirage preflight` names the permissions of a
+standard data model source that have another scope than Parent and take their web roles from a parent permission. Add the web roles to such a permission
+itself, so that its access does not depend on the link.
 
 ### Columns and joins the Web API does not enable
 
@@ -948,7 +1108,7 @@ filters, or 10 joins with 17 such filters answer, and one more fails; beside 14 
 own links answers and each of those six fails ([default query shape](#default-query-shape)). For a query over a limit by itself, the
 finding `PortalQueryAdmissionFailure` names the reason.
 
-`paqvilo mirage query-inventory --portal <dir> [--json]` counts the literal `{% fetchxml %}` blocks in exported web
+`paqvilo mirage query-inventory (--site <id> | --portal <dir>) [--deployment-profile <name>] [--bare] [--json]` counts the literal `{% fetchxml %}` blocks in exported web
 templates (root tables, the most link-entities and the deepest nesting per block, and the unresolved or dynamic blocks
 it cannot count) so you can see how close authored queries are to these budgets before permission joins are added.
 
@@ -956,36 +1116,26 @@ it cannot count) so you can see how close authored queries are to these budgets 
 
 Each setting below is set under the site's [`observed`](../../docs/configuration.md#observed-platform-behaviour) block;
 the configuration is refused with a value outside the listed ones. Without a setting Mirage takes its first value,
-unless the row says what it does then; a setting with a single value is off. A few are only accepted from earlier
-versions and change nothing. On how many sites each was recorded, and what to check before you set it, is in
-[the table of every setting](../../docs/configuration.md#which-settings-does-your-project-need).
+unless the row says what it does then; a setting with a single value is off. On how many sites each was recorded, and what
+to check before you set it, is in [the table of every setting](../../docs/configuration.md#which-settings-does-your-project-need).
 
 | Setting                                    | Values                                                                                    | Local effect                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | Evidence to collect                                                                                                                                                                                                                                        |
 | ------------------------------------------ | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `tablePermissionQueryPipeline`             | `row-filtered`, `native-classic`                                                          | The captured lane admission contract ([native-classic profile](#native-classic-profile)): Web API reads check authored linked-table grants (403 `90040120` for an unreadable one) and expanded budgets before plug-ins; Liquid executes its compiled root query against backend relationship rows, authored joins included, and a denied root returns an empty result and normalized authored XML without a Dataverse invocation.                                                                                                                                                                                                                                                                                                                                                              | The site's classic authorization behaviour, including joined columns its Liquid query exposes.                                                                                                                                                             |
-| `portalFetchTextInequality`                | `include-explicit-null`                                                                   | Accepted for existing configurations; every query already compares this way. A literal FetchXML `ne` (`neq`) on a declared text column, a declared lookup or a lookup's name column also matches a row whose column is null, nulled explicitly or never set, in Liquid, the portal Web API and SDK queries; a portal Web API `$filter` comparing a text column with a text literal by `ne` matches the same rows. A null from a computed column or from Dataverse field security does not match, and stored empty text keeps the ordinary FetchXML comparison. The typed FetchXML comparison rule below applies independently of this setting. Other operators, column comparisons and SQL keep their null semantics.                                                                          | Dataverse Web API FetchXML queries and portal Web API FetchXML and `$filter` queries returning the rows with a null column for a text, lookup and lookup-name inequality.                                                                                  |
 | `webApiFetchJoinFields`                    | `listed`, `structural`                                                                    | Default `structural`: portal Web API FetchXML link-entity `from`/`to` keys need no `Webapi/<table>/fields` listing (the native-classic lane always admits them). Projected, filtered and ordered columns are still checked. `listed` checks the keys as columns.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | A native query joining through an unlisted lookup answering 200 while selecting or filtering that lookup answers 403 `90040101`.                                                                                                                           |
 | `parentScopeUnboundCreate`                 | `parent-required`, `global-chain`                                                         | A portal create (Web API or form) whose row leaves a Parent-scope grant's lookup empty. By default the grant admits it in the recorded cases; `global-chain` admits it at any level below a Global root and not under an Account, Contact or Self root, and `parent-required` never admits it ([Parent-scope create](#parent-scope-create)).                                                                                                                                                                                                                                                                                                                                                                                                                                                   | The answer of a native create of an unbound child row where the only Create grants are Parent-scope children of an active permission.                                                                                                                      |
-| `contactScopeUnboundCreate`                | `contact-required`, `admit`                                                               | A portal create whose row leaves a Contact-scope grant's contact lookup empty. By default the grant admits the recorded create only ([Contact-scope create](#contact-scope-create)); for a signed-in visitor `admit` admits every such create (Web API or form), and `contact-required` none. The scope still limits later reads and writes of the row.                                                                                                                                                                                                                                                                                                                                                                                                                                        | A native create answering 204 for a row with no contact bound where the only Create grant is Contact-scope, while a later Update or Delete of that row is refused.                                                                                         |
+| `contactScopeUnboundCreate`                | `admit`                                                                                   | A portal create whose row leaves a Contact-scope grant's contact lookup empty. By default the grant admits the recorded create only ([Contact-scope create](#contact-scope-create)); for a signed-in visitor `admit` admits every such create (Web API or form). The scope still limits later reads and writes of the row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | A native create answering 204 for a row with no contact bound where the only Create grant is Contact-scope, while a later Update or Delete of that row is refused.                                                                                         |
 | `webApiManyToManyParentChain`              | `unexpected-error`                                                                        | A portal Web API OData collection read of a table with a read grant whose Parent-scope chain passes a many-to-many relationship answers 400 `9004010D` "Common Data Service error occurred." with cdscode `0x80040216`; FetchXML reads of the table still answer.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | A native OData list, count or `$apply` of such a table answering 400 `9004010D` / `0x80040216` while the FetchXML read of the same table answers 200.                                                                                                      |
-| `webApiNavigationListing`                  | `by-name`, `local`                                                                        | A `$ref` of a single-valued navigation named otherwise than its lookup column (one target's navigation of a polymorphic lookup, `<customer>_contact`) is enabled for Web API writes only when `Webapi/<table>/fields` names the navigation itself (default); with `local` its lookup column enables it. A property of a request body, `<navigation>@odata.bind` included, needs its own name in the list on every site, with or without this setting.                                                                                                                                                                                                                                                                                                                                          | A native `<navigation>/$ref` write answering 403 `90040101` "Attribute <navigation> in table <table> is not enabled for Web Api." while the lookup column is listed.                                                                                       |
 | `webApiPagingCursor`                       | `keyset`                                                                                  | A portal Web API `@odata.nextLink` resumes after the previous page's last row and its order values: a write between pages normally preserves its position. For order values too long for the cursor, it uses the row ID alone and falls back to the offset if that row disappears. It is read under the `$select`, `$filter`, `$orderby` and `$top` it is sent with and pages by its own `odata.maxpagesize` (5000 without one); it stays bound to the path (another table's token answers 400 `0x80041103`) and the persona. The default cursor and expanded child links bind the full request and data revision.                                                                                                                                                                             | A native next page after a create answering the rows after the first page's last row, or a `$skiptoken` reused with another `$select` answering 200.                                                                                                       |
 | `webApiGlobalPaging`                       | `maxpagesize`                                                                             | A Global portal Web API read with neither `$filter` nor `$top` is paged by `Prefer: odata.maxpagesize`, with the whole `@odata.count` on every page. By default the preference is ignored for such a read, as a code component host's Global read answered every row.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | A native unfiltered Global read with `odata.maxpagesize` answering a page and an `@odata.nextLink`.                                                                                                                                                        |
-| `webApiApply`                              | `rows-only`, `local`                                                                      | Every portal Web API `$apply` of `groupby` or `aggregate` steps, after an optional `filter`, answers one empty object per matching row under the select-less context URL, as a filter followed by an aggregation does on every site (default). The warning `WEBAPI_APPLY_VALUES_DROPPED` says so and names the aggregate FetchXML query that sends the values. A `filter` then a `groupby` by columns of related tables only answers the groups instead, without an aggregate value. With `local` a plain `groupby` and an `aggregate` without a filter group and aggregate the rows.                                                                                                                                                                                                          | A native `$apply=groupby((<column>))` or `$apply=aggregate($count as n)` answering `[{}, {}, …]`, one per row.                                                                                                                                             |
-| `webApiFieldListCase`                      | `exact`, `local`                                                                          | A `$ref` write naming a navigation in another case than its relationship declares, and not listed in that case, answers 403 `90040101` "Attribute <name> in table <table> is not enabled for Web Api.", also while the lookup is listed (default); the declared name (`x_Owner` with `x_owner` listed) stays enabled. With `local` such a name, listed in another case, reaches the navigation check. A property of a request body is compared with the list exactly on every site, with or without this setting.                                                                                                                                                                                                                                                                              | A wrong-case `$ref` answering 403 `90040101` while its lookup is listed.                                                                                                                                                                                   |
 | `webApiUpdatePermissionQuery`              | `native-classic`                                                                          | A portal Web API Update builds its complete source-derived Update permission query before checking the addressed row. Above the Dataverse join budget it answers 500 `9004010A` before any record hook or write, also for a foreign row that would otherwise answer 403 `90040102`; an admitted query uses the ordinary row permissions. The compiler counts the actual Update grant paths; it does not select outcomes by table name. Independent of the read profile; no effect on SDK writes, Create or Delete.                                                                                                                                                                                                                                                                             | That the 500 comes from permission admission and not from a business plug-in.                                                                                                                                                                              |
 | `webApiFetchXmlLinkTypes`                  | `portal-classic`, `dataverse`                                                             | Portal Web API FetchXML turns authored `exists`, `in` and `matchfirstrowusingcrossapply` links into ordinary inner-join results (one row per joined row) and rejects `not any`, `all` and `not all` filter links with 400 `9004010D`, inner `0x8004111c` "Invalid link type in a FetchXML filter." The conversion runs before permission expansion; never rewrites compiler-generated permission subqueries, Liquid or SDK queries. With `dataverse` the documented Dataverse link semantics apply.                                                                                                                                                                                                                                                                                            | Queries on the site whose duplicate rows show the difference.                                                                                                                                                                                              |
 | `liquidFetchXmlLinkTypes`                  | `portal-classic`, `dataverse`                                                             | The same implicit-inner fallback for those three authored Liquid link types, keeping their projections and link-budget cost. Authored filter links using `not any`, `all` or `not all` also lose `link-type`; they stay visible in the rewritten XML and fail during backend execution, after PreOperation, unlike the Web API's earlier rejection. Deferred XML preview uses the same authoring conversion, DISTINCT rule and alias allocation as execution. Compiler-owned permission subqueries and SDK/backend reads are unchanged.                                                                                                                                                                                                                                                        | As above, through Liquid.                                                                                                                                                                                                                                  |
 | `webApiFetchXmlTransport`                  | `{encoding: "double-rfc3986", maxHeaderXmlBytes, maxUrlXmlBytes, maxConstructedXmlBytes}` | Applies only with `tablePermissionQueryPipeline: "native-classic"`. Measures the double-escaped size of the complete permission-expanded portal Web API FetchXML: above `maxConstructedXmlBytes` the generic 500 `9004010A`; above `maxUrlXmlBytes` CDS 414; above `maxHeaderXmlBytes` CDS 400; the 414 and 400 carry the HTTP.sys error page as inner message. Precedes backend admission and observers and never removes links. Liquid and SDK reads keep their own execution contracts.                                                                                                                                                                                                                                                                                                     | Each limit measured on the site just below and just above its boundary: effective byte budgets after the deployment's fixed backend URI/header overhead, ordered integers from 1 to 4,000,000. No token or header values or per-table outcomes are inputs. |
-| `fetchAllWithoutFilter`                    | `sql-error`, `modeled`                                                                    | An `all` link with no own filter fails with the witnessed backend `0x80044150` execution failure (default; the portal Web API answers its generic 500, and the finding names the link). `modeled` evaluates it. Filtered quantifiers keep their documented semantics.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | The witnessed backend failure.                                                                                                                                                                                                                             |
 | `fetchLinkBudgetError`                     | `documented`, `reported-counts`                                                           | The budget error text ([join budgets](#join-budgets)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | The backend's error text.                                                                                                                                                                                                                                  |
 | `fetchPreOperationSerialization`           | `{ <logical table>: "compact" }`, at most 100 tables                                      | Stage 10 (PreValidation) observers receive the initial expanded bytes; later stages receive compact XML. In the native Liquid profile `xml` keeps the exposed Liquid query and `executedXml` names the backend query. Nothing is inferred for other tables.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Captures showing the serialization change between PreValidation and PreOperation; neither field substitutes for a plug-in capture.                                                                                                                         |
-| `liquidFetchExecution`                     | `lazy-query-drop`, `eager`                                                                | Accepted from earlier versions; it changes nothing. Every query runs when the page first reads its results ([when a Liquid query runs](#when-a-liquid-query-runs)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            | None needed.                                                                                                                                                                                                                                               |
-| `liquidFetchTop`                           | `drop-valid`                                                                              | Accepted from earlier versions; it changes nothing. Every portal drops `top` ([top and order](#top-and-order-in-portal-fetchxml)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             | None needed.                                                                                                                                                                                                                                               |
-| `portalFetchXmlAuthoring`                  | `portal-classic`, `local`                                                                 | The portal object model re-serialises authored FetchXML on Liquid `{% fetchxml %}` and the Web API `fetchXml` parameter before Dataverse sees it: `rowaggregate` is removed from its attribute (the attribute and its alias stay) and `datasource` is removed (`bin` reads the ordinary rows). A valid `top` is removed without this setting too. Runs before the Web API column checks and permission compilation; malformed `top` still fails validation. Direct Dataverse FetchXML keeps its own refusals. The `top` removal and the link-type fallbacks are recorded as the `portal-dataverse-query/hosted-f1-fetchxml` replay cases; `rowaggregate` and `datasource` (whose recorded rows differed between runs) are observation tests.                                                   | Native Liquid and Web API queries with `rowaggregate` and `datasource`, showing the returned rows.                                                                                                                                                         |
 | `portalFetchIdentityOperators`             | `application-user`                                                                        | Portal `eq-userid`, `ne-userid`, `eq-businessid` and `ne-businessid` compare with the principal portal queries run as: the site's application user (observed `portalApplicationUserId`, else the local one once it exists; before that, no user and the root business unit). Without it `eq-businessid` and `ne-businessid` are refused locally, after the Web API column checks. The team and user-hierarchy operators stay refused.                                                                                                                                                                                                                                                                                                                                                          | Native queries over rows owned by another user in the application user's business unit.                                                                                                                                                                    |
 | `portalQueryTimeZone`                      | an IANA zone name, or `runtime`                                                           | Portal queries (Liquid and the portal Web API) evaluate conditions on UserLocal date and time columns in this zone, with its daylight-saving rules: `on`, `today`, `last-x-days` and the other calendar operators, and zone-less datetime literals. A form reads a posted time without `Z` in the time zone of its own visitor. DateOnly and TimeZoneIndependent columns, and direct Dataverse queries, keep `settings.timeZoneOffsetMinutes`. `runtime` is the zone this local runtime is configured for. The hosted portal evaluated in the visitor browser's zone, but where it takes the zone from is not identified (overriding its time-zone cookies changed nothing), so name the zone the site was observed in. Recorded as the `portal-dataverse-query/hosted-f1-dates` replay cases. | Native date conditions over rows near midnight in the visitor's zone, in summer and in winter.                                                                                                                                                             |
-| `liquidFetchErrorMessage`                  | `target-invocation`, `diagnostic`                                                         | Accepted from earlier versions; it changes nothing. A failed query prints the text of the portal, and the finding `liquid-fetchxml-error` has the reason ([when a Liquid query runs](#when-a-liquid-query-runs)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              | None needed.                                                                                                                                                                                                                                               |
 | `liquidFetchRights`                        | `read-only`, `native-classic`                                                             | The `right` of a `fetchxml` tag ([Liquid rights](#liquid-rights)). Without the setting Mirage does what every recorded site does. `read-only` ignores the right. `native-classic` applies it in every case, also where nothing is recorded, and requires `tablePermissionQueryPipeline: "native-classic"`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | For `read-only`: `right:'write'` returns rows that the visitor can read but not write. For `native-classic`: the rows of the case that you need, such as `right:'delete'`.                                                                                 |
 | `sharePointIntegration`                    | `storage`, `off`                                                                          | `off`: the SharePoint integration is off although a `sharepointDocuments` storage route exists: `sharepointdocument` reads with a regarding condition answer 400 `0x80071017` ([SharePoint](sharepoint.md)). `storage` (default) turns it on with the route.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | The environment's SharePoint integration setting (admin center), which no export carries.                                                                                                                                                                  |
 | `tablePermissionGrantOrder`                | `{ normalizedGraphHash, tables: { <logical table>: [[permissionGuid], ...] } }`           | Orders permission alternatives the export does not order ([grant order](#grant-order)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | An order captured for the current permission graph; an order captured with all roles is not guaranteed to hold for every subset of roles.                                                                                                                  |
@@ -994,7 +1144,7 @@ versions and change nothing. On how many sites each was recorded, and what to ch
 | `odataPermissionQueryPipeline`             | `modeled`, `native-classic`                                                               | The captured compact FetchExpression for scalar portal OData reads ([OData permission queries](#odata-permission-queries)).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Captured OData backend queries.                                                                                                                                                                                                                            |
 | `odataPermissionGrantOrder`                | Same shape as `tablePermissionGrantOrder`                                                 | Orders the OData profile's permission alternatives, separately from the Liquid ordering.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | As for `tablePermissionGrantOrder`.                                                                                                                                                                                                                        |
 | `odataSameTableParentAnchor`               | `shared-root`                                                                             | The captured same-table Parent anchor of the OData profile.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Captured OData backend queries.                                                                                                                                                                                                                            |
-| `odataGlobalGrantParentPaths`              | `unbound`, `nested-lookup-error`                                                          | `nested-lookup-error`: under a Global read grant the visitor's Parent paths of the table are still bound, so a path of more than two scalar lookups answers 501 `0x8006088a`; by default a Global grant reads unfiltered.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | A native collection read answering 501 `0x8006088a` for a visitor holding a Global read grant and inherited Parent paths of three or more lookups.                                                                                                         |
+| `odataGlobalGrantParentPaths`              | `unbound`, `nested-lookup-error`                                                          | `nested-lookup-error`: under a Global Read permission the visitor's [Parent paths of four or more lookups](#long-parent-paths-in-a-web-api-list) still answer 501 `0x8006088a`; by default a Global grant reads unfiltered. Without a Global grant the setting has no effect.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | A native collection read answering 501 `0x8006088a` for a visitor holding a Global read grant and a Parent path of four or more lookups.                                                                                                                   |
 
 Literal FetchXML `ne` (`neq`) also matches stored nulls for declared integer, Boolean and choice columns. Read-only
 portal Web API FetchXML probes returned the same permitted null row for each of these types and for memo text. A
@@ -1032,20 +1182,27 @@ quote that ends the value early, and an `&` that starts no entity:
 
 All three texts were recorded in every lane.
 
-#### Settings without an effect
+#### Recorded behaviour without a setting
 
-No recorded site shows a second behaviour for these settings, so Mirage always answers as recorded. It still accepts them, so
-that an existing configuration starts, and reports each as `OBSERVED_VALUE_REDUNDANT`: delete the line.
+No recorded site shows a second behaviour here, so Mirage always answers like this.
 
-| Setting                        | What Mirage does                                                                                                                                                                                                                                                                                                                                                                                                        | Recorded on                               |
-| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------- |
-| `webApiDateParsing`            | The portal Web API reads [month-first dates](#observed-portal-culture-parsed-dates) in a write of an instant column.                                                                                                                                                                                                                                                                                                    | One site, 170 cases                       |
-| `webApiCountSegment`           | `/$count` of a table with a column list answers 400 `9004010D`, `0x80060888`: the portal applies the list to the scalar route. Use the query option `$count=true`.                                                                                                                                                                                                                                                      | Two sites                                 |
-| `webApiFetchAllAttributes`     | A portal Web API FetchXML `<all-attributes/>`, or a query without any attribute, on a table with a column list answers 403 `90040101` "Attribute All Columns in table <table> is not enabled for Web Api." A list that comes from a view (`UseFieldsFromView`) is refused the same way, which is not recorded.                                                                                                          | At least two sites                        |
-| `webApiFetchNameAttributes`    | A portal Web API FetchXML `<attribute>` of the queried table naming a virtual display column (`<lookup>name`, `statecodename`) needs no listing, returns no value and is not named in the context URL, whether or not `Webapi/<table>/fields` lists the name. A condition or an order on it is still checked. With an `alias`, or in a `link-entity`, the name must be listed; how a site answers that is not recorded. | Two sites                                 |
-| `webApiMutationPermissionText` | A refusal reads "You don’t have permission to update contact table." or "… delete contact table.", and "You don’t have permission to create records for contact table." (typographic apostrophe).                                                                                                                                                                                                                       | At least two sites                        |
-| `modalFormShell`               | [The modal route without a form](forms-lists-parity.md) answers 200 with an empty document, signed in, and signed out without a query.                                                                                                                                                                                                                                                                                  | Signed out on one site, signed in on more |
-| `modalFormWebsite`             | The modal route accepts any text as its website segment and answers 404 without one.                                                                                                                                                                                                                                                                                                                                    | Two sites                                 |
+| What Mirage does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Recorded                                                                                                                                                                  |
+| ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A literal FetchXML `ne` (`neq`) on a declared text column, a declared lookup or a lookup's name column also matches a row whose column is null, nulled explicitly or never set, in Liquid, the portal Web API and SDK queries; a portal Web API `$filter` comparing a text column with a text literal by `ne` matches the same rows. A null from a computed column or from Dataverse field security does not match, and stored empty text keeps the ordinary FetchXML comparison. Other operators, column comparisons and SQL keep their null semantics.                                                                                                                                                                | Dataverse Web API FetchXML queries and portal Web API FetchXML and `$filter` queries returning the rows with a null column for a text, lookup and lookup-name inequality. |
+| An `all` link with no own filter fails with the witnessed backend `0x80044150` execution failure (the portal Web API answers its generic 500, and the finding names the link). Filtered quantifiers keep their documented semantics.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | The witnessed backend failure.                                                                                                                                            |
+| The portal object model re-serialises authored FetchXML on Liquid `{% fetchxml %}` and the Web API `fetchXml` parameter before Dataverse sees it: `rowaggregate` is removed from its attribute (the attribute and its alias stay) and `datasource` is removed (`bin` reads the ordinary rows). A valid `top` is removed too. Runs before the Web API column checks and permission compilation; malformed `top` still fails validation. Direct Dataverse FetchXML keeps its own refusals. The `top` removal and the link-type fallbacks are recorded as the `portal-dataverse-query/hosted-f1-fetchxml` replay cases; `rowaggregate` and `datasource` (whose recorded rows differed between runs) are observation tests. | Native Liquid and Web API queries with `rowaggregate` and `datasource`, showing the returned rows.                                                                        |
+| A `$ref` of a single-valued navigation named otherwise than its lookup column (one target's navigation of a polymorphic lookup, `<customer>_contact`) is enabled for Web API writes only when `Webapi/<table>/fields` names the navigation itself. A property of a request body, `<navigation>@odata.bind` included, needs its own name in the list too.                                                                                                                                                                                                                                                                                                                                                                | A native `<navigation>/$ref` write answering 403 `90040101` "Attribute <navigation> in table <table> is not enabled for Web Api." while the lookup column is listed.      |
+| A `$ref` write naming a navigation in another case than its relationship declares, and not listed in that case, answers 403 `90040101` "Attribute <name> in table <table> is not enabled for Web Api.", also while the lookup is listed; the declared name (`x_Owner` with `x_owner` listed) stays enabled. A property of a request body is compared with the list exactly too.                                                                                                                                                                                                                                                                                                                                         | A wrong-case `$ref` answering 403 `90040101` while its lookup is listed.                                                                                                  |
+| Every portal Web API `$apply` of `groupby` or `aggregate` steps, after an optional `filter`, answers one empty object per matching row under the select-less context URL, as a filter followed by an aggregation does on every site. The warning `WEBAPI_APPLY_VALUES_DROPPED` says so and names the aggregate FetchXML query that sends the values. A `filter` then a `groupby` by columns of related tables only answers the groups instead, without an aggregate value.                                                                                                                                                                                                                                              | A native `$apply=groupby((<column>))` or `$apply=aggregate($count as n)` answering `[{}, {}, …]`, one per row.                                                            |
+| The portal Web API reads [month-first dates](#observed-portal-culture-parsed-dates) in a write of an instant column.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | One site, 170 cases                                                                                                                                                       |
+| `/$count` of a table with a column list answers 400 `9004010D`, `0x80060888`: the portal applies the list to the scalar route. Use the query option `$count=true`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Two sites                                                                                                                                                                 |
+| A portal Web API FetchXML `<all-attributes/>`, or a query without any attribute, on a table with a column list answers 403 `90040101` "Attribute All Columns in table <table> is not enabled for Web Api." A list that comes from a view (`UseFieldsFromView`) is refused the same way, which is not recorded.                                                                                                                                                                                                                                                                                                                                                                                                          | At least two sites                                                                                                                                                        |
+| A portal Web API FetchXML `<attribute>` of the queried table naming a virtual display column (`<lookup>name`, `statecodename`) needs no listing, returns no value and is not named in the context URL, whether or not `Webapi/<table>/fields` lists the name. A condition or an order on it is still checked. Not recorded: with an `alias`, a name must be listed; in a `link-entity` a lookup's must, a choice's not.                                                                                                                                                                                                                                                                                                 | Two sites                                                                                                                                                                 |
+| A refusal reads "You don’t have permission to update contact table." or "… delete contact table.", and "You don’t have permission to create records for contact table." (typographic apostrophe).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       | At least two sites                                                                                                                                                        |
+| [The modal route without a form](forms-lists-parity.md) answers 200 with an empty document, signed in, and signed out without a query.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  | Signed out on one site, signed in on more                                                                                                                                 |
+| The modal route accepts any text as its website segment and answers 404 without one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Two sites                                                                                                                                                                 |
+| An entity write through the portal Web API ignores `Prefer: return=representation`, `If-Match` and `If-None-Match`: a stale update is written. The warning `WEBAPI_WRITE_HEADER_IGNORED` names the header. Direct Dataverse requests are unaffected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | Three sites                                                                                                                                                               |
+| The download of a file column through the portal Web API sends no ETag and no Accept-Ranges, treats `bytes=-N` as `bytes=0-N` and sends `cache-control: no-cache`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | Three sites                                                                                                                                                               |
 
 #### Native-classic profile
 
@@ -1266,7 +1423,9 @@ switch off in `/_sim/` stays off.
 
 For table permissions, a visitor who is not signed in is a visitor with the empty id. A Contact, Account or Self permission
 with the web role for anonymous users, or a Parent permission below one, still counts for a read, and its condition matches
-nothing (recorded 2026-12-24, two runs):
+nothing (recorded 2026-12-24, two runs). A `fetchxml` join to contacts under a Self permission is the exception: it gets no condition.
+
+The answers by permission:
 
 | Permissions with the role                                                            | List, `fetchXml` and Liquid           | Read by id      |
 | ------------------------------------------------------------------------------------ | ------------------------------------- | --------------- |
@@ -1408,7 +1567,8 @@ Without Append on the parent the `PUT` answers 403 `90040106`.
 
 A `DELETE` of the `$ref` of a lookup or of a one-to-many link asks `Webapi/<table>/fields` for no name, from the parent or
 from the child (recorded 2026-12-24, two runs). A `PUT` asks for the lookup in the fields of the child, and a `POST` for the
-navigation in the fields of the parent. A many-to-many link was not recorded: its `DELETE` still asks for the navigation.
+navigation in the fields of the parent. The `DELETE` of a many-to-many link asks for no name either.
+That of a web role membership was not recorded and asks for the navigation.
 
 Writes through the one-to-many collection of a row, with a Parent scope on the child table below a Contact scope (recorded
 2026-12-24, two runs):
@@ -1452,11 +1612,60 @@ Writes through the one-to-many collection of a row, with a Parent scope on the c
   [Dataverse refuses the `DELETE`](#rows-below-a-parent-permission-under-enhanced-authorization) also with every right. The
   new row gets its parent after the create, so a Parent permission must also admit [a create without a parent](#parent-scope-create).
 
+#### Long Parent paths in a Web API list
+
+The portal sends a Web API list with a `$filter` that follows the lookups of each Parent permission of the visitor up to its
+top permission. Dataverse limits that filter, so the length of the path decides about the list (recorded 2026-12-31, two
+runs, standard authorization, on an ordinary table and on notes, signed in and not). Count the lookups from the listed table
+up to the top permission, and one more when that is a Contact permission:
+
+| Lookups counted                        | List `/_api/<set>`, also with `$select`, `$filter`, `$orderby` or `$top`                                      |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| up to 2                                | the permitted rows                                                                                            |
+| 3 with a Contact permission at the top | the permitted rows; none for a visitor who is not signed in                                                   |
+| 3 with a Global permission at the top  | 200 with an empty `value`                                                                                     |
+| 4 or more                              | 501 `9004010D`, inner error `0x8006088a`: `$filter clauses with more than 1 nested lookup are not supported.` |
+
+A Global Read permission on the listed table that reaches the visitor lifts the rule: the list then has every row. For notes
+the lookup to the row they belong to is the first one. A read by id and `?fetchXml=` do not follow the rule and answer the
+permitted rows (`?fetchXml=` over three lookups and more was recorded in one run). With standard authorization Mirage does the same in both pipelines, without a setting. The findings
+`PERMISSION_LIST_PATH_TOO_LONG` and `PERMISSION_LIST_PATH_EMPTY` name the table and the permissions. To repair such a list,
+shorten the chain, give the visitor a Global Read permission or read the table with `?fetchXml=`.
+
+One signed-in observation on 2026-12-31 also gave 501 for three lookups ending at an active Contact permission
+with every right except Read. The Contact lookup still counts toward the limit. This check can refuse a list.
+It grants no access to individual rows.
+
+`$expand` does not change the answer of the listed table. Each table in `$expand` follows the rule by its own path, whatever
+permission the listed table has (recorded 2027-01-01, two runs on each of two sites, signed in and not, for a lookup and a
+one-to-many `$expand`). This holds in a list and also in a read by id, although a read by id of the table itself does not
+follow the rule:
+
+| Lookups counted for the table in `$expand` | Answer                                                       |
+| ------------------------------------------ | ------------------------------------------------------------ |
+| 3 with a Global permission at the top      | 200; the lookup is `null` and the collection is `[]`         |
+| 4 or more                                  | 501 as above for the whole request, also where no row is set |
+
+A table in `$expand` without a Read permission still answers 403 `90040120`. In a read by id of a visitor who is not signed in,
+the 403 names the table of the row when that one has no Read permission either.
+
+Not recorded, so Mirage does this:
+
+- with enhanced authorization the default pipeline does not follow the rule and lists the permitted rows. Under
+  `native-classic` such a site also answers 501;
+- a path to an Account or a Self permission does not follow the rule: the list has the permitted rows. Under
+  `native-classic` it answers 501 from three lookups on;
+- a path over a many-to-many relationship, to child rows or within one table does not count;
+- an empty path beside another permission of the visitor on the table gives every permitted row, with the finding;
+- an `$expand` inside another one, a many-to-many `$expand` and an `$expand` of a list without rows do not follow the rule:
+  the permitted rows are there;
+- `/$count`, `$apply` and the rows of a navigation property do not follow the rule.
+
+`odataGlobalGrantParentPaths: "nested-lookup-error"` keeps the 501 under a Global Read permission. One other site answered so,
+on notes; the recorded site above did not.
+
 #### OData permission queries
 
-Use `observed.odataPermissionQueryPipeline: native-classic` to reproduce a captured nested OData failure. For example,
-on both standard and enhanced sites a Contact scope followed by three lookup steps can return HTTP 501 (portal code `9004010D`).
-Web API FetchXML and Liquid can still return the permitted rows on the same chain.
 Leave the default `modeled` for ordinary reads of the permitted rows. This choice does not determine which privileges
 an enhanced security role holds. A missing Read can refuse a request before the OData query runs.
 
@@ -1473,7 +1682,7 @@ permissions allow, and the finding `ODATA_PERMISSION_QUERY_MODELED` names the ta
 
 - a table with several permissions, none of them Global, without `odataPermissionGrantOrder`. Several Self permissions need no
   order for a signed-in visitor: the list compares the key once for each of them (recorded 2026-12-24, two runs);
-- a Parent path that ends at a Global permission, except over one many-to-many relationship for a signed-in visitor, or at
+- a Parent path of up to three lookups that ends at a Global permission, except over one many-to-many relationship for a signed-in visitor, or at
   another one than Contact, Account or Self;
 - a Parent path with a parent permission on the same table further up, or on the same table itself without
   `odataSameTableParentAnchor` when it has more than one step;
@@ -1483,7 +1692,8 @@ permissions allow, and the finding `ODATA_PERMISSION_QUERY_MODELED` names the ta
 
 These reads stay refused under `native-classic`:
 
-- a Parent path of three or more lookups, 501 `0x8006088a`, and a many-to-many relationship after a lookup, 400
+- a Parent path of three or more lookups to a Contact, Account or Self permission, or of four or more to a Global one, 501
+  `0x8006088a`, and a many-to-many relationship after a lookup, 400
   `0x80040216`: the hosted site refuses them;
 - an `odataPermissionGrantOrder` that does not match the permissions or does not list one of them, 501
   `PermissionGrantOrderUnqualified`;
@@ -1501,7 +1711,7 @@ RetrieveMultiple admission: an N:N lambda beneath a lookup produces CDS `0x80040
 scalar lookup depth produces `0x8006088a` (501). Binding visits OR alternatives in their independently qualified writer
 order, checking scalar null guards before the collection lambda within each path. Reversing alternatives can change the
 first error from 400 to 501. A Global read grant reads unfiltered and binds no other grant; with
-`odataGlobalGrantParentPaths: "nested-lookup-error"` its holder's Parent paths are still checked for the 501 scalar depth.
+`odataGlobalGrantParentPaths: "nested-lookup-error"` its holder's Parent paths are still checked for the 501.
 No links are removed to meet the query budget. The profile does not model further
 navigation, continuation, permission deduplication that depends on authored links, Custom Access filters, enhanced
 authorization or other graph combinations. [Permission access
@@ -1517,7 +1727,8 @@ Dataverse](https://learn.microsoft.com/en-us/power-pages/security/unify-pages-se
 (Migration in progress) and 2 (Migration Failed) run the standard model. A hosted site kept the standard model while its
 migration ran and with 2 written directly: it queried as its application user with the standard permission FetchXML and
 ignored Custom Access. Each start records `PORTAL_AUTHORIZATION_MODEL` (info) naming the state and the model, and a
-denied request's `TABLE_PERMISSION_DENIED` diagnostic names the model.
+denied request's `TABLE_PERMISSION_DENIED` diagnostic names the model. An export whose site record has no such value can
+declare the model with [`authorizationModel`](../../docs/configuration.md#declare-the-facts-of-each-site-first).
 
 In the enhanced model every web role maps to a Dataverse security role whose privileges are derived from the role's
 table permissions (one privilege per operation and table), and every visitor runs as a mapped Dataverse user: one per
@@ -1530,7 +1741,8 @@ to the site's anonymous user) apply to every read (Liquid, lists, forms, search,
 write, and the Web API column permissions are not evaluated. Every portal write (the Web API, forms, list and subgrid
 actions, notes and server logic's Dataverse connector) runs as the mapped user called by the site's application user, so
 `createdby`/`modifiedby` name the mapped user. Server logic's `InvokeCustomApi` runs as the mapped user. A table
-permission without a web role grants nothing in the enhanced model; a wildcard (`*`) table permission expands to every
+permission without a web role, its own or [one of its parent permission](#web-roles-from-the-parent-permission), grants
+nothing in the enhanced model; a wildcard (`*`) table permission expands to every
 mapped table when the roles are derived.
 
 The mapped security roles are platform-managed: they mirror the current web roles (the role of a removed web role is
@@ -1945,6 +2157,14 @@ refusal. Metadata-declared intersect rows do not require a separate Create/Delet
 Direct intersect-table writes and manually configured edge mappings retain their own CRUD checks. Export bootstrap preserves explicit Append and AppendTo flags, including false
 values.
 
+A `POST /_api/emails` with `email_activity_parties` is an association of `activityparty` too. Without a table permission on
+`activityparty` it answers 403 `90040106` and creates no email; the Web API settings of that table do not change this. With a
+Global permission that has Create, Read, Write, Append and Append To it answers 204 and stores the parties. An email created
+there also gets the Owner party of the platform. Recorded 2027-01-01, two runs, for a signed-in visitor of a portal with the
+enhanced data model. A party that names a contact needs Append on `contact` in Mirage, as every bind does. Not recorded: a
+permission on `activityparty` with fewer rights or another scope, for which Mirage creates the email without these parties; a
+`PATCH` with parties; and other activities.
+
 On the enhanced data model the web role memberships are the N:N `powerpagecomponent_mspp_webrole_contact`, which
 Mirage derives from the export and the personas. A `$ref`
 through it follows the checks above in the hosted order (observed with and without Web API settings; replay cases
@@ -1972,6 +2192,31 @@ the witnessed `90040106` message with the `EntityPermissionAppendToIsMissingDuri
 for those schemas. The profile requires site evidence; other relationships and unqualified sites answer `90040106` with
 the generic inner error, and SDK errors keep their independent contract.
 
+#### Rights and order of a bind
+
+A `POST` or `PATCH` with an `@odata.bind` runs these checks, and the first that fails decides the answer. A refused request
+writes nothing. Recorded on 2026-12-31 and 2027-01-01 in two runs on a site with the standard and a site with the enhanced data
+model, standard authorization, for a signed-in visitor (replay suite `portal-webapi/upstream-bind-rights`):
+
+| Check                                                         | Refusal                                                      |
+| ------------------------------------------------------------- | ------------------------------------------------------------ |
+| 1. Create (`POST`) or Write (`PATCH`) on the written table    | 403 `90040103` or 403 `90040102`                             |
+| 2. Append To on the written table                             | 403 `90040106`, also when the row in the bind does not exist |
+| 3. The row in the bind exists                                 | 404 `9004010D` without a code                                |
+| 4. `Webapi/<table>/fields` names the lookup                   | 403 `90040101`                                               |
+| 5. Append on the row in the bind, within its permission scope | 403 `90040106`                                               |
+
+- Read on the table of the bound row is not needed. A write without a bind needs neither Append nor Append To.
+- The scope of the permission that gives Append counts. With Contact scope, or Parent scope below a Contact permission, the
+  visitor can bind only rows within that scope.
+- A visitor with Append To on the written table can find out whether a row of the other table exists: a missing one answers 404,
+  an existing one without Append 403. The hosted site does the same.
+
+Not recorded: the order of checks 4 and 5; Append To with a narrower scope than Write, for which Mirage refuses a missing row
+with 403 when the stored row is out of that scope; and a bind inside a nested new row, for which Mirage asks Create on the
+outer row first. When only Parent scope permissions give Create and none gives Append To, Mirage runs the steps of the create
+before it refuses an existing row, and the column list comes before check 2.
+
 ## Select-less portal Web API reads
 
 Live sites differ from the documentation here. Microsoft Learn (Power Pages read operations) says a read without
@@ -1989,6 +2234,39 @@ documented should send `$select`.
 On the same sites, `$select=*` on a table with a column list answers 403 `90040101` "Attribute All Columns in table
 <table> is not enabled for Web Api."; `$select=<column>,<lookup logical name>` answers 200 without the lookup's value
 and names both in the context URL.
+
+That holds for a lookup whose single-valued navigation property is spelled exactly like its logical name. The spelling
+decides, in upper and lower case too (recorded 2026-12-31 in two runs, signed in and signed out, over a list and over one
+row: replay cases `portal-webapi/upstream-lookup-selects`; a site on the standard data model answered the names alone in
+the same way):
+
+| `$select`      | Navigation property `x_cat`    | Navigation property `x_Cat`                   |
+| -------------- | ------------------------------ | --------------------------------------------- |
+| `x_cat`        | 403 `90040101`, All Columns    | 400 `9004010A`, as a name that does not exist |
+| `x_Cat`        | 400 `9004010A`                 | 403 `90040101`, All Columns                   |
+| `x_name,x_cat` | 200 without the lookup's value | 400 `9004010A`                                |
+| `x_name,x_Cat` | 400 `9004010A` (not recorded)  | 200 without the lookup's value                |
+| `_x_cat_value` | 200 when that name is listed   | 200 when that name is listed                  |
+
+With the navigation property `x_cat` its two answers are the same whether `Webapi/<table>/fields` names the column, its
+`_x_cat_value` or both; `x_Cat` was recorded with a list that names both. The answer marked as not recorded follows from
+the recorded 400 for `x_Cat` alone and for an unknown name beside a listed column. Also not recorded: a list that itself
+holds the capital spelling `x_Cat`; Mirage answers `$select` then as for the other lists.
+
+A customer column has a navigation property for each of its tables, so its own name answers 400, also to a visitor who may
+not read the table; `parentcustomerid_account` answers that visitor 403 `90040120` and a visitor who may read the table 403
+`90040101`, All Columns.
+
+Mirage takes the spelling from the key of the table's `relationships` entry, the name `$expand` and `@odata.bind` use:
+
+- A Solution relationship gives its `NavigationPropertyName`. Without one, Mirage uses the lookup's schema name as the
+  relationship spells it.
+- A hand-written mapping gives the key you write, so write it as the environment's metadata does.
+- `ownerid`, `createdby` and the other platform lookups are spelled like their columns.
+- Without a relationship for the column the spelling is unknown. Mirage then answers as if it were the logical name (403
+  alone, 200 beside a listed column), because a guess would refuse selections that work on the site.
+
+Select `_<name>_value` to read a lookup: that name does not depend on the spelling.
 
 Not modelled, because the Solution metadata Mirage reads cannot express them: a hosted `account` row carried
 `address1_composite` when address parts were listed, and `$select=name,address1_composite` answered 403 `90040101`
@@ -2084,8 +2362,8 @@ routes below to upload or delete a file.
   documented headers. Image bytes default to
   the thumbnail; `size=full` requests the full image when its column stores one, else answers 204. A thumbnail read
   ignores `Range` and answers the whole thumbnail, as the hosted portal does; a file or `size=full` read allows a
-  single `Range: bytes=start-end` download with status 206 and `Content-Range`. Clients can pass the returned ETag
-  in `If-Match` when requesting another range to avoid combining bytes from two file versions.
+  single `Range: bytes=start-end` download with status 206 and `Content-Range`. The answer has no ETag, so a client
+  cannot tell that the file changed between two ranges.
 - `DELETE /_api/<set>(<id>)/<column>` clears the column and answers 204. An empty image column answers 204 too, runs the
   `Update` steps and gives the row a new version; an empty file column does neither. An image put over another one runs no
   step and keeps the row version (recorded 2026-12-24, two runs, on an image column that keeps the thumbnail only). See
@@ -2184,15 +2462,14 @@ A server-side failure on the portal Web API keeps its status: 501 answers code `
 (a `POST /_api/cloudflow/...` outside `/<version>/trigger/<id>`, which the [flow API](operations.md#power-pages-flow-api)
 answers, with no simulator endpoint: "Cloud flow triggers are not run locally; configure a simulator endpoint for
 <path> to answer this request."), any other 5xx answers `9004010A` "An unexpected error
-occurred while processing the request" (for one, an `all` link without a filter under
-`fetchAllWithoutFilter: "sql-error"`), and a local state conflict answers 409 `StateConflict` with the local reason (a
+occurred while processing the request" (for one, an `all` link without a filter), and a local state conflict answers 409 `StateConflict` with the local reason (a
 write while another writer holds the state file's lock). A JSON body over 8 MiB and a file upload over 128 MiB both
 answer 413 `0x8004418a` "Request message length is too large.".
 
 The portal Web API runs `$apply` (`groupby`, `aggregate` and `filter` transformations). `$skip`, `$search`, `$compute`,
 `savedQuery` and `userQuery` are not portal Web API options: the first one in the URL answers 400 `9004010B` "The
 `<option>` query parameter is not supported" on every read route, whatever its value (inner error type
-`QueryParamNotSupported`). A JSON.NET portal answers so for any parameter that it does not read, on a read of a table or
+`QueryParamNotSupported`). The portal answers so for any parameter that it does not read, on a read of a table or
 a row, and also on a `DELETE` of a row, before it looks for the row (the `DELETE` recorded 2026-12-24, two runs). A create
 in a table and a change of a row (`POST <set>`, `PATCH <set>(<id>)`) are refused in the same way and write nothing, whatever
 the value of the parameter; `$select` and `$filter` are read there (recorded 2026-12-24, two runs). A `PUT` and a write
@@ -2415,8 +2692,7 @@ The site setting `Webapi/error/innererror` decides whether refusals carry `inner
 (`9004010D`) has the Dataverse code and message without a type. Without the setting no refusal has one. No `observed`
 setting is needed. The 404 of a missing row has none in either case.
 
-Other portal-specific error text, anti-forgery behaviour and reference errors require `observed` settings
-(default first):
+Other portal-specific error text and anti-forgery behaviour have `observed` settings (default first):
 
 - `webApiInnerError`: `all-errors` (default), or `dataverse-errors`, which limits `innererror` to Dataverse failures while
   the site setting is `true`. An early note names one such site; its recording is not kept. Before you set it, read the site
@@ -2424,11 +2700,39 @@ Other portal-specific error text, anti-forgery behaviour and reference errors re
 - `webApiCdsErrorMessage`: the outer message of a `9004010D` CDS error, `Common Data Service error occurred.` (every
   hosted capture) or `CDS error occurred.`.
 - `webApiAntiForgery`: `decryption-401` (the default) or `cookie-mismatch-403` (see [token failures](#token-failures)).
-- `webApiReferenceErrors`: `unexpected` answers a bind to another origin with 500 `9004010A` and a missing target with
-  404 `9004010D`, both without `innererror`; `dataverse` answers both with 400 `9004010D` (`0x80040217` for the second).
-  The finding has the reason in both cases.
-- `webApiInvalidDate`: `crm-minimum` or `invalid-format` (see [culture-parsed
-  dates](#observed-portal-culture-parsed-dates)).
+
+A bind that is no readable reference answers 500 `9004010A`, and one to a missing row 404 `9004010D`, both without
+`innererror`. A bind to another origin answers 400 `9004010D` with an inner message that names both addresses. The finding
+has the reason in each case.
+
+When more than one thing is wrong in a relationship write, the first of these checks that fails decides the answer. Recorded
+2026-12-31 and 2027-01-01 in two runs, for a signed-in visitor with every right on the tables (replay suite
+`portal-webapi/upstream-refusal-order`). One run on a site with the standard data model answered the same:
+
+| Request                                 | First                                     | Then                             | Then                                        | Last                                 |
+| --------------------------------------- | ----------------------------------------- | -------------------------------- | ------------------------------------------- | ------------------------------------ |
+| `POST` to the `$ref` of a collection    | Unknown navigation: 400 `9004010A`        | No row in the address: plain 404 | No row in `@odata.id`: plain 404            | Navigation not listed: 403           |
+| `PUT` of the `$ref` of a lookup         | Unknown navigation: 400 `9004010A`        | No row in the address: plain 404 | Lookup not listed: 403                      | No row in `@odata.id`: 404 with code |
+| `DELETE` of a `$ref`                    | Unknown navigation: 400 `9004010A`        | No row in the address: plain 404 | No linked row in the address: 404 with code | The list is not asked                |
+| `PATCH` or `POST` with an `@odata.bind` | `PATCH`: no row in the address: plain 404 | Unknown navigation: 403          | No row in the bind: plain 404               | Lookup not listed: 403               |
+
+A visitor without every right gets the refusals of a bind in [this order](#rights-and-order-of-a-bind).
+
+- "Plain" is the 404 `9004010D` without `cdscode` and `innererror`. "With code" has `cdscode` `0x80040217`, because Dataverse
+  refused the request. Each 403 is `90040101` and names the navigation as sent.
+- "Listed" means named in `Webapi/<table>/fields`. A list that holds only `_x_value` refuses a write like a list without the
+  lookup.
+- A `DELETE` of a pair of existing rows that are not linked answers 204 and changes nothing.
+- A `POST` to a collection's `$ref` looks up the row in the address before it reads the body, and the row in `@odata.id` also
+  under another host (one hosted site, 2026-12-31). With the body inside a JSON string
+  (`webApiRequestBody: portal-classic`) the list comes before the row in `@odata.id`, whose 404 then has the code.
+
+Not recorded: an unknown navigation together with a missing row in the address; a `$ref`, or an unknown navigation in a bind,
+by a visitor without the rights; a `PATCH` or `DELETE` of a missing row by such a visitor, which Mirage answers with 404; a
+`$ref` that names a column, or a navigation
+in another letter case, for which Mirage asks the list; a `POST` to the `$ref` of a lookup, which Mirage checks like the
+`PUT`; `ownerid@odata.bind` with a missing row, for which the list comes first; and an existing row under another host in a
+`$ref`, which Mirage refuses with 400 `9004010D`.
 
 Set API response headers through `observed.headers.webApi`. When a site uses different headers for successful primitive
 `/$value` text reads, set the differing headers under `observed.headers.webApiValue`. These reads inherit all other Web
@@ -2463,18 +2767,18 @@ query that selects the generated column directly and by alias. Use a known nonem
 matching and nonmatching filters still give the expected rows. The lookup value and its own display annotation are
 separate from the generated scalar. This setting applies to authored portal FetchXML.
 
-By default (`webApiErrorDetails: odata-wrapper`) supported JSON-reader failures are formatted from the submitted
+Supported JSON-reader failures are formatted from the submitted
 value and imported Edm column type. It preserves the stable OData exception and nested conversion cause while omitting
-generated CLR stacks. The `diagnostic` mode and non-Web-API errors keep their
+generated CLR stacks. Non-Web-API errors keep their
 own diagnostics, and the finding always has the reason. Inner errors
 still require the source setting; IEEE754-compatible Decimal strings and unobserved JSON grammar retain diagnostics
 rather than assuming a hosted parser contract.
 
 An explicitly registered trusted pack can supply evidenced reader-specific error suffixes (its `webApiErrorTemplates`;
 see [captured error templates](data-packs.md#captured-error-templates)) under `observed.webApiErrorStacks:
-response-template`. The suffix is appended to the `odata-wrapper` inner message when the method and descriptor match
+response-template`. The suffix is appended to the inner message when the method and descriptor match
 a trusted template. Payload errors use `POST` or `PATCH`. The scalar `/$count` selection error uses `GET` and
-`{ kind: "count-select" }`, so it also needs the default `webApiErrorDetails` and `Webapi/error/innererror`. This is captured response emulation, separate from original CLR execution. It requires
+`{ kind: "count-select" }`, so it also needs `Webapi/error/innererror`. This is captured response emulation, separate from original CLR execution. It requires
 immutable source and fresh-variation hashes and preserves exact CRLF bytes. Defaults, unsupported branches, SDK/flow
 errors and write behaviour remain unchanged.
 
@@ -2494,10 +2798,9 @@ impossible dates (`2/30/2025`) remain errors. Direct datastore and SDK writes, q
 keep their contracts. This is a bounded English month-first parser; it does not implement every .NET culture or infer one
 from the browser locale. How a site in another language reads such text is not recorded.
 
-With `webApiInvalidDate: invalid-format`, failed conversions keep the submitted literal in the message. The default
-`crm-minimum` answers "DateTime is less than minumum value supported by CrmDateTime. Actual value: …" (spelled as
-captured) with the minimum .NET date (`01/01/0001 00:00:00`) for a failed conversion and the parsed value for a date
-below Dataverse's 1753 minimum.
+A failed conversion answers "DateTime is less than minumum value supported by CrmDateTime. Actual value: …" (spelled as
+captured) with the minimum .NET date (`01/01/0001 00:00:00`) , and a date below Dataverse's 1753 minimum the same
+sentence with the parsed value.
 
 Behaviour and display format are independent. UserLocal and TimeZoneIndependent columns return UTC instants even with
 `Format: DateOnly`; the latter changes their formatted annotation only. Solution XML's `Format: date` and `DateOnly`

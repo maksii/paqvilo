@@ -406,10 +406,10 @@ test('export streams json, ndjson and otlp, bounded by limit (default 200, at mo
     code: 2,
     message: 'Invented failure.',
   });
-  // A web hook delivery is a PRODUCER span; a cancelled span has the unset status; every span carries its level.
+  // A message send is a PRODUCER span; a cancelled span has the unset status; every span carries its level.
   const delivery = traces.start({
-    kind: 'webhook',
-    name: 'POST invented-queue',
+    kind: 'servicebus',
+    name: 'Send local/invented-queue',
     attributes: { transport: 'servicebus' },
   });
   delivery.end({ status: 'cancelled' });

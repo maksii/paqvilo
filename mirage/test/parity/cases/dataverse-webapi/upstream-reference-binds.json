@@ -1,0 +1,2281 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "upstream-reference-binds",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse Web API",
+    "version": "9.2",
+    "scope": "POST and PATCH with an odata.bind whose navigation or entity set does not fit the column or the row: a lookup to one table, to two tables and to a customer, with another existing set, an unknown set, the navigation of another target, a navigation that no target has and the bare column name; then what the row holds over the Web API, $expand and a FetchXML join. Recorded 2026-12-31 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-reference-binds-a",
+      "sha256": "b871c547dddbeffc2311c57e115c94f2ce39438a3f5258e780e11524b444c646",
+      "capturedAt": "2026-12-31"
+    },
+    {
+      "id": "upstream-reference-binds-b",
+      "sha256": "ed2457838bcd4a70db189d92f7798871413664288652a382f1fe02aeed271b64",
+      "capturedAt": "2026-12-31"
+    }
+  ],
+  "cases": [
+    {
+      "id": "webapi-cust-patch-account-suffix-and-set-id-of-contact",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099576",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH account suffix and set, id of contact start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099576)",
+        "body": {
+          "ctso_cust_account@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099576",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099576\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099576\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'Account' With Id = c5c5c5c5-0000-4000-8000-000000009806 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009806",
+              "table": "contact",
+              "navigation": "ctso_cust_contact",
+              "name": "Invented contact"
+            },
+            "expands": {
+              "ctso_cust_account": null,
+              "ctso_cust_contact": "c5c5c5c5-0000-4000-8000-000000009806"
+            },
+            "joins": {
+              "account": [],
+              "contact": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009806",
+                  "table": "contact",
+                  "name": "Invented contact"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-patch-account-suffix-contact-set-id-of-account",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099580",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH account suffix, contact set, id of account start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099580)",
+        "body": {
+          "ctso_cust_account@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099580",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099580\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099580\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009805",
+              "table": "account",
+              "navigation": "ctso_cust_account",
+              "name": "Invented account"
+            },
+            "expands": {
+              "ctso_cust_account": "c5c5c5c5-0000-4000-8000-000000009805",
+              "ctso_cust_contact": null
+            },
+            "joins": {
+              "account": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009805",
+                  "table": "account",
+                  "name": "Invented account"
+                }
+              ],
+              "contact": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-patch-account-suffix-contact-set-id-of-contact",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099584",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH account suffix, contact set, id of contact start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099584)",
+        "body": {
+          "ctso_cust_account@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099584",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099584\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099584\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'Account' With Id = c5c5c5c5-0000-4000-8000-000000009806 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009806",
+              "table": "contact",
+              "navigation": "ctso_cust_contact",
+              "name": "Invented contact"
+            },
+            "expands": {
+              "ctso_cust_account": null,
+              "ctso_cust_contact": "c5c5c5c5-0000-4000-8000-000000009806"
+            },
+            "joins": {
+              "account": [],
+              "contact": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009806",
+                  "table": "contact",
+                  "name": "Invented contact"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-patch-contact-suffix-account-set-id-of-account",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099588",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH contact suffix, account set, id of account start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099588)",
+        "body": {
+          "ctso_cust_contact@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099588",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099588\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099588\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'Contact' With Id = c5c5c5c5-0000-4000-8000-000000009805 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009806",
+              "table": "contact",
+              "navigation": "ctso_cust_contact",
+              "name": "Invented contact"
+            },
+            "expands": {
+              "ctso_cust_account": null,
+              "ctso_cust_contact": "c5c5c5c5-0000-4000-8000-000000009806"
+            },
+            "joins": {
+              "account": [],
+              "contact": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009806",
+                  "table": "contact",
+                  "name": "Invented contact"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-patch-correct",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099592",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH correct start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099592)",
+        "body": {
+          "ctso_cust_account@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099592",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099592\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099592\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009805",
+              "table": "account",
+              "navigation": "ctso_cust_account",
+              "name": "Invented account"
+            },
+            "expands": {
+              "ctso_cust_account": "c5c5c5c5-0000-4000-8000-000000009805",
+              "ctso_cust_contact": null
+            },
+            "joins": {
+              "account": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009805",
+                  "table": "account",
+                  "name": "Invented account"
+                }
+              ],
+              "contact": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-patch-no-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099596",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH no suffix start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099596)",
+        "body": {
+          "ctso_cust@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099596",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099596\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099596\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_cust' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009806",
+              "table": "contact",
+              "navigation": "ctso_cust_contact",
+              "name": "Invented contact"
+            },
+            "expands": {
+              "ctso_cust_account": null,
+              "ctso_cust_contact": "c5c5c5c5-0000-4000-8000-000000009806"
+            },
+            "joins": {
+              "account": [],
+              "contact": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009806",
+                  "table": "contact",
+                  "name": "Invented contact"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-patch-outside-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099600",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH outside suffix start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099600)",
+        "body": {
+          "ctso_cust_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099600",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099600\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099600\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_cust_ctso_upltgt' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009806",
+              "table": "contact",
+              "navigation": "ctso_cust_contact",
+              "name": "Invented contact"
+            },
+            "expands": {
+              "ctso_cust_account": null,
+              "ctso_cust_contact": "c5c5c5c5-0000-4000-8000-000000009806"
+            },
+            "joins": {
+              "account": [],
+              "contact": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009806",
+                  "table": "contact",
+                  "name": "Invented contact"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-patch-unknown-set",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099604",
+          "ctso_name": "ctso upl webapi ctso_cust PATCH unknown set start",
+          "ctso_cust_contact@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099604)",
+        "body": {
+          "ctso_cust_account@odata.bind": "/ctso_uplnosuchs(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099604",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099604\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099604\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_uplnosuchs' provided in the URL."
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009806",
+              "table": "contact",
+              "navigation": "ctso_cust_contact",
+              "name": "Invented contact"
+            },
+            "expands": {
+              "ctso_cust_account": null,
+              "ctso_cust_contact": "c5c5c5c5-0000-4000-8000-000000009806"
+            },
+            "joins": {
+              "account": [],
+              "contact": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009806",
+                  "table": "contact",
+                  "name": "Invented contact"
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-account-suffix-and-set-id-of-contact",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099608",
+          "ctso_name": "ctso upl webapi ctso_cust POST account suffix and set, id of contact",
+          "ctso_cust_account@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099608",
+            "column": "ctso_cust",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'Account' With Id = c5c5c5c5-0000-4000-8000-000000009806 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-account-suffix-contact-set-id-of-account",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099612",
+          "ctso_name": "ctso upl webapi ctso_cust POST account suffix, contact set, id of account",
+          "ctso_cust_account@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099612",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099612\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099612\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009805",
+              "table": "account",
+              "navigation": "ctso_cust_account",
+              "name": "Invented account"
+            },
+            "expands": {
+              "ctso_cust_account": "c5c5c5c5-0000-4000-8000-000000009805",
+              "ctso_cust_contact": null
+            },
+            "joins": {
+              "account": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009805",
+                  "table": "account",
+                  "name": "Invented account"
+                }
+              ],
+              "contact": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-account-suffix-contact-set-id-of-contact",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099616",
+          "ctso_name": "ctso upl webapi ctso_cust POST account suffix, contact set, id of contact",
+          "ctso_cust_account@odata.bind": "/contacts(c5c5c5c5-0000-4000-8000-000000009806)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099616",
+            "column": "ctso_cust",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'Account' With Id = c5c5c5c5-0000-4000-8000-000000009806 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-contact-suffix-account-set-id-of-account",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099620",
+          "ctso_name": "ctso upl webapi ctso_cust POST contact suffix, account set, id of account",
+          "ctso_cust_contact@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099620",
+            "column": "ctso_cust",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'Contact' With Id = c5c5c5c5-0000-4000-8000-000000009805 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-correct",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099624",
+          "ctso_name": "ctso upl webapi ctso_cust POST correct",
+          "ctso_cust_account@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099624",
+            "column": "ctso_cust",
+            "expands": {
+              "ctso_cust_account": "accountid",
+              "ctso_cust_contact": "contactid"
+            },
+            "joins": {
+              "account": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099624\" />&lt;/filter>&lt;link-entity name=\"account\" from=\"accountid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "contact": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_cust\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099624\" />&lt;/filter>&lt;link-entity name=\"contact\" from=\"contactid\" to=\"ctso_cust\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"lastname\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009805",
+              "table": "account",
+              "navigation": "ctso_cust_account",
+              "name": "Invented account"
+            },
+            "expands": {
+              "ctso_cust_account": "c5c5c5c5-0000-4000-8000-000000009805",
+              "ctso_cust_contact": null
+            },
+            "joins": {
+              "account": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009805",
+                  "table": "account",
+                  "name": "Invented account"
+                }
+              ],
+              "contact": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-no-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099628",
+          "ctso_name": "ctso upl webapi ctso_cust POST no suffix",
+          "ctso_cust@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099628",
+            "column": "ctso_cust",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'ctso_uplrows', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_cust' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-outside-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099632",
+          "ctso_name": "ctso upl webapi ctso_cust POST outside suffix",
+          "ctso_cust_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099632",
+            "column": "ctso_cust",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'ctso_uplrows', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_cust_ctso_upltgt' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-cust-post-unknown-set",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099636",
+          "ctso_name": "ctso upl webapi ctso_cust POST unknown set",
+          "ctso_cust_account@odata.bind": "/ctso_uplnosuchs(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099636",
+            "column": "ctso_cust",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_uplnosuchs' provided in the URL."
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-patch-correct",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099640",
+          "ctso_name": "ctso upl webapi ctso_one PATCH correct start",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099640)",
+        "body": {
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099640",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099640\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099640\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009801"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-patch-correct-set-id-nowhere",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099644",
+          "ctso_name": "ctso upl webapi ctso_one PATCH correct set, id nowhere start",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099644)",
+        "body": {
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009804)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099644",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099644\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099644\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009804 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009802"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-patch-other-set-id-of-target",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099648",
+          "ctso_name": "ctso upl webapi ctso_one PATCH other set, id of target start",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099648)",
+        "body": {
+          "ctso_one@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099648",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099648\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099648\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009801"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-patch-other-set-its-own-row",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099652",
+          "ctso_name": "ctso upl webapi ctso_one PATCH other set, its own row start",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099652)",
+        "body": {
+          "ctso_one@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009803)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099652",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099652\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099652\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009803 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009802"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-patch-system-set-id-of-target",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099656",
+          "ctso_name": "ctso upl webapi ctso_one PATCH system set, id of target start",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099656)",
+        "body": {
+          "ctso_one@odata.bind": "/systemusers(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099656",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099656\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099656\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009801"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-patch-unknown-set",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099660",
+          "ctso_name": "ctso upl webapi ctso_one PATCH unknown set start",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099660)",
+        "body": {
+          "ctso_one@odata.bind": "/ctso_uplnosuchs(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099660",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099660\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099660\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_uplnosuchs' provided in the URL."
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009802"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-post-correct",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099664",
+          "ctso_name": "ctso upl webapi ctso_one POST correct",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099664",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099664\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099664\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009801"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-post-correct-set-id-nowhere",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099668",
+          "ctso_name": "ctso upl webapi ctso_one POST correct set, id nowhere",
+          "ctso_one@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009804)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099668",
+            "column": "ctso_one",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009804 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-post-other-set-id-of-target",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099672",
+          "ctso_name": "ctso upl webapi ctso_one POST other set, id of target",
+          "ctso_one@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099672",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099672\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099672\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009801"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-post-other-set-its-own-row",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099676",
+          "ctso_name": "ctso upl webapi ctso_one POST other set, its own row",
+          "ctso_one@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009803)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099676",
+            "column": "ctso_one",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009803 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-post-system-set-id-of-target",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099680",
+          "ctso_name": "ctso upl webapi ctso_one POST system set, id of target",
+          "ctso_one@odata.bind": "/systemusers(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099680",
+            "column": "ctso_one",
+            "expands": {
+              "ctso_one": "ctso_upltgtid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099680\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_one\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099680\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_one\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_one",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_one": "c5c5c5c5-0000-4000-8000-000000009801"
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-one-post-unknown-set",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099684",
+          "ctso_name": "ctso upl webapi ctso_one POST unknown set",
+          "ctso_one@odata.bind": "/ctso_uplnosuchs(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099684",
+            "column": "ctso_one",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_uplnosuchs' provided in the URL."
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-correct",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099688",
+          "ctso_name": "ctso upl webapi ctso_two PATCH correct start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099688)",
+        "body": {
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099688",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099688\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099688\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009801",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-first-suffix-and-set-id-of-second",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099692",
+          "ctso_name": "ctso upl webapi ctso_two PATCH first suffix and set, id of second start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099692)",
+        "body": {
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009803)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099692",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099692\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099692\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009803 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009802",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-first-suffix-second-set-id-of-first",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099696",
+          "ctso_name": "ctso upl webapi ctso_two PATCH first suffix, second set, id of first start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099696)",
+        "body": {
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099696",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099696\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099696\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009801",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-first-suffix-second-set-id-of-second",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099700",
+          "ctso_name": "ctso upl webapi ctso_two PATCH first suffix, second set, id of second start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099700)",
+        "body": {
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009803)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099700",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099700\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099700\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009803 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009802",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-no-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099704",
+          "ctso_name": "ctso upl webapi ctso_two PATCH no suffix start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099704)",
+        "body": {
+          "ctso_two@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099704",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099704\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099704\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_two' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009802",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-outside-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099708",
+          "ctso_name": "ctso upl webapi ctso_two PATCH outside suffix start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099708)",
+        "body": {
+          "ctso_two_account@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099708",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099708\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099708\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_two_account' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009802",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-second-suffix-first-set-id-of-first",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099712",
+          "ctso_name": "ctso upl webapi ctso_two PATCH second suffix, first set, id of first start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099712)",
+        "body": {
+          "ctso_two_ctso_uploth@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099712",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099712\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099712\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_uploth' With Id = c5c5c5c5-0000-4000-8000-000000009801 Does Not Exist"
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009802",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-patch-unknown-set",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "before": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099716",
+          "ctso_name": "ctso upl webapi ctso_two PATCH unknown set start",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009802)"
+        },
+        "method": "PATCH",
+        "path": "ctso_uplrows(c5c5c5c5-0000-4000-8000-000000099716)",
+        "body": {
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_uplnosuchs(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099716",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099716\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099716\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_uplnosuchs' provided in the URL."
+        },
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009802",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T0"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009802",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009802",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T0"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-correct",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099720",
+          "ctso_name": "ctso upl webapi ctso_two POST correct",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099720",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099720\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099720\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009801",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-first-suffix-and-set-id-of-second",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099724",
+          "ctso_name": "ctso upl webapi ctso_two POST first suffix and set, id of second",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009803)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099724",
+            "column": "ctso_two",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009803 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-first-suffix-second-set-id-of-first",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099728",
+          "ctso_name": "ctso upl webapi ctso_two POST first suffix, second set, id of first",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099728",
+            "column": "ctso_two",
+            "expands": {
+              "ctso_two_ctso_upltgt": "ctso_upltgtid",
+              "ctso_two_ctso_uploth": "ctso_uplothid"
+            },
+            "joins": {
+              "ctso_upltgt": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099728\" />&lt;/filter>&lt;link-entity name=\"ctso_upltgt\" from=\"ctso_upltgtid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>",
+              "ctso_uploth": "<s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\"><s:Header><SdkClientVersion xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts\">9.2</SdkClientVersion></s:Header><s:Body><Execute xmlns=\"http://schemas.microsoft.com/xrm/2011/Contracts/Services\"><request xmlns:a=\"http://schemas.microsoft.com/xrm/2011/Contracts\" xmlns:i=\"http://www.w3.org/2001/XMLSchema-instance\"><a:Parameters xmlns:b=\"http://schemas.datacontract.org/2004/07/System.Collections.Generic\"><a:KeyValuePairOfstringanyType><b:key>Query</b:key><b:value i:type=\"a:FetchExpression\"><a:Query>&lt;fetch>&lt;entity name=\"ctso_uplrow\">&lt;attribute name=\"ctso_two\" />&lt;filter>&lt;condition attribute=\"ctso_uplrowid\" operator=\"eq\" value=\"c5c5c5c5-0000-4000-8000-000000099728\" />&lt;/filter>&lt;link-entity name=\"ctso_uploth\" from=\"ctso_uplothid\" to=\"ctso_two\" alias=\"j\" link-type=\"inner\">&lt;attribute name=\"ctso_name\" />&lt;/link-entity>&lt;/entity>&lt;/fetch></a:Query></b:value></a:KeyValuePairOfstringanyType></a:Parameters><a:RequestId i:nil=\"true\" /><a:RequestName>RetrieveMultiple</a:RequestName></request></Execute></s:Body></s:Envelope>"
+            }
+          }
+        ]
+      },
+      "output": {
+        "status": 204,
+        "fault": null,
+        "rows": [
+          {
+            "value": {
+              "id": "c5c5c5c5-0000-4000-8000-000000009801",
+              "table": "ctso_upltgt",
+              "navigation": "ctso_two_ctso_upltgt",
+              "name": "ctso upl T"
+            },
+            "expands": {
+              "ctso_two_ctso_upltgt": "c5c5c5c5-0000-4000-8000-000000009801",
+              "ctso_two_ctso_uploth": null
+            },
+            "joins": {
+              "ctso_upltgt": [
+                {
+                  "id": "c5c5c5c5-0000-4000-8000-000000009801",
+                  "table": "ctso_upltgt",
+                  "name": "ctso upl T"
+                }
+              ],
+              "ctso_uploth": []
+            }
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-first-suffix-second-set-id-of-second",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099732",
+          "ctso_name": "ctso upl webapi ctso_two POST first suffix, second set, id of second",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_uploths(c5c5c5c5-0000-4000-8000-000000009803)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099732",
+            "column": "ctso_two",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_upltgt' With Id = c5c5c5c5-0000-4000-8000-000000009803 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-no-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099736",
+          "ctso_name": "ctso upl webapi ctso_two POST no suffix",
+          "ctso_two@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099736",
+            "column": "ctso_two",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'ctso_uplrows', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_two' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-outside-suffix",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099740",
+          "ctso_name": "ctso upl webapi ctso_two POST outside suffix",
+          "ctso_two_account@odata.bind": "/accounts(c5c5c5c5-0000-4000-8000-000000009805)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099740",
+            "column": "ctso_two",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80048d19",
+          "message": "Error identified in Payload provided by the user for Entity :'ctso_uplrows', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property 'ctso_two_account' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values."
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-second-suffix-first-set-id-of-first",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099744",
+          "ctso_name": "ctso upl webapi ctso_two POST second suffix, first set, id of first",
+          "ctso_two_ctso_uploth@odata.bind": "/ctso_upltgts(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099744",
+            "column": "ctso_two",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 404,
+        "fault": {
+          "code": "0x80040217",
+          "message": "Entity 'ctso_uploth' With Id = c5c5c5c5-0000-4000-8000-000000009801 Does Not Exist"
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    },
+    {
+      "id": "webapi-two-post-unknown-set",
+      "input": {
+        "lane": "reference-name",
+        "family": "names-more",
+        "via": "webapi",
+        "method": "POST",
+        "path": "ctso_uplrows",
+        "body": {
+          "ctso_uplrowid": "c5c5c5c5-0000-4000-8000-000000099748",
+          "ctso_name": "ctso upl webapi ctso_two POST unknown set",
+          "ctso_two_ctso_upltgt@odata.bind": "/ctso_uplnosuchs(c5c5c5c5-0000-4000-8000-000000009801)"
+        },
+        "reads": [
+          {
+            "id": "c5c5c5c5-0000-4000-8000-000000099748",
+            "column": "ctso_two",
+            "expands": {},
+            "joins": {}
+          }
+        ]
+      },
+      "output": {
+        "status": 400,
+        "fault": {
+          "code": "0x80060888",
+          "message": "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'ctso_uplnosuchs' provided in the URL."
+        },
+        "rows": [null]
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

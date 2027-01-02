@@ -101,7 +101,7 @@ const nativeGatewayRequests = [
   ['PATCH', '{"amount":{"title":"second-object"}}'],
 ];
 const fixturePorts = new WeakMap();
-async function fixture(t, mode, observed = {}, row = {}) {
+async function fixture(t, observed = {}, row = {}) {
   const source = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-reader-error-'));
   ownedFixture(t).remove(() => fs.rm(source, { recursive: true, force: true }));
   await fs.writeFile(
@@ -115,7 +115,7 @@ async function fixture(t, mode, observed = {}, row = {}) {
   const app = await createSimulator({
     sourceDir: source,
     watch: false,
-    observed: { webApiErrorDetails: mode, evidence: 'Invented loopback reader fixture', ...observed },
+    observed: { evidence: 'Invented loopback reader fixture', ...observed },
     initial: {
       mappings: {
         probe: {
@@ -211,7 +211,7 @@ test('reader fixture requests reject unowned external and scheme-relative origin
 
 // @test-kind observation: two authenticated native write cohorts (2026-11-08) recorded in fixtures/webapi-native-portal-write-wire.json as 230 successful POST/PATCH hash records each; request bodies and origin, set and owned IDs are not recorded as replay input, so not a replay case.
 test('observed ordinary writes reproduce the native entity identifiers and204 content headers', async (t) => {
-  const app = await fixture(t, 'odata-wrapper', {
+  const app = await fixture(t, {
     webApiWriteResponse: 'portal-classic',
     evidence: 'Paired native write-wire proof in webapi-native-portal-write-wire.json',
   });
@@ -247,18 +247,8 @@ test('observed ordinary writes reproduce the native entity identifiers and204 co
   }
 });
 
-test('write-header observations leave local answers and unrelated204 routes unchanged', async (t) => {
-  const app = await fixture(t, 'diagnostic', { webApiWriteResponse: 'local' });
-  const response = await fetch(app.url + '/_api/probes(' + id + ')', {
-    method: 'PATCH',
-    headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf },
-    body: '{"title":"Default"}',
-  });
-  assert.equal(response.status, 204);
-  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
-  assert.equal(response.headers.get('entityid'), null);
-  assert.equal(response.headers.get('odata-entityid'), app.url + '/_api/probes(' + id + ')');
-  const observed = await fixture(t, 'odata-wrapper', { webApiWriteResponse: 'portal-classic' });
+test('write-header observations leave unrelated 204 routes unchanged', async (t) => {
+  const observed = await fixture(t, { webApiWriteResponse: 'portal-classic' });
   const removed = await fetch(observed.url + '/_api/probes(' + id + ')', {
     method: 'DELETE',
     headers: { __RequestVerificationToken: observed.csrf },
@@ -283,9 +273,7 @@ test('observed record reads reproduce exact native JSON formatting and hidden lo
     title = JSON.parse(proof.reads.nonempty).value[0].title;
   const app = await fixture(
     t,
-    'odata-wrapper',
     {
-      webApiReadResponse: 'jsonnet-indented',
       webApiGlobalMetadataVersion: '123456',
       evidence: 'Paired native record JSON capsule; metadata version is explicitly configured source data',
     },
@@ -338,27 +326,11 @@ test('observed record reads reproduce exact native JSON formatting and hidden lo
   });
 });
 
-test('read JSON observations preserve local answers, unrelated responses and exact numeric tokens', async (t) => {
-  const app = await fixture(t, 'diagnostic', { webApiReadResponse: 'local' });
-  const response = await fetch(app.url + '/_api/probes?$select=title', {
-    headers: { __RequestVerificationToken: app.csrf },
-  });
-  assert.equal(response.status, 200);
-  assert.equal((await response.text()).includes('\n'), false);
-  const observed = await fixture(t, 'odata-wrapper', { webApiReadResponse: 'jsonnet-indented' });
+test('read JSON observations preserve unrelated responses and exact numeric tokens', async (t) => {
+  const observed = await fixture(t, {});
   const failure = await send(observed, '{');
   assert.equal(failure.status, 400);
-  assert.throws(
-    () => observedConfig({ webApiReadResponse: 'unknown', evidence: 'Invented invalid profile' }),
-    /webApiReadResponse/,
-  );
-  assert.doesNotThrow(() => observedConfig({ webApiReadResponse: 'jsonnet-indented' }));
-  const exact = await fixture(
-    t,
-    'odata-wrapper',
-    { webApiReadResponse: 'jsonnet-indented' },
-    parseExactJson('{"amount":9007199254740993.125}'),
-  );
+  const exact = await fixture(t, {}, parseExactJson('{"amount":9007199254740993.125}'));
   const numeric = await fetch(exact.url + '/_api/probes?$select=amount', {
     headers: { __RequestVerificationToken: exact.csrf },
   });
@@ -369,7 +341,7 @@ test('read JSON observations preserve local answers, unrelated responses and exa
 });
 
 test('observed reader messages preserve native classes and causes without changing rejected writes', async (t) => {
-  const app = await fixture(t, 'odata-wrapper'),
+  const app = await fixture(t),
     baseline = app.store.snapshot().tables;
   const cases = [
     [
@@ -487,12 +459,11 @@ test('observed reader messages preserve native classes and causes without changi
 });
 
 test('authenticated native portal reader cohorts reproduce selected HTTP error facets', async (t) => {
-  const app = await fixture(t, 'odata-wrapper', {
+  const app = await fixture(t, {
     webApiCdsErrorMessage: 'Common Data Service error occurred.',
     webApiCdsErrorCode: 'cdscode',
     webApiInnerError: 'all-errors',
     webApiRequestBody: 'portal-classic',
-    webApiInvalidDate: 'crm-minimum',
     evidence:
       'Two authenticated native2026-11-08 captures; protected webapi-native-portal-reader.json records the exact selected guarantees.',
   });
@@ -522,7 +493,7 @@ test('authenticated native portal reader cohorts reproduce selected HTTP error f
 });
 
 test('bounded observed raw-body errors do not widen unsupported JSON grammar or mutate data', async (t) => {
-  const app = await fixture(t, 'odata-wrapper'),
+  const app = await fixture(t),
     baseline = app.store.snapshot().tables;
   const provenInputs = [];
   for (const [raw, message] of [
@@ -655,7 +626,7 @@ test('bounded observed raw-body errors do not widen unsupported JSON grammar or 
 });
 
 test('authenticated gateway lexer and actual changed-input reader holdouts reproduce native selected facets', async (t) => {
-  const app = await fixture(t, 'odata-wrapper', {
+  const app = await fixture(t, {
     webApiCdsErrorMessage: 'Common Data Service error occurred.',
     webApiCdsErrorCode: 'cdscode',
     webApiInnerError: 'all-errors',
@@ -722,7 +693,7 @@ test('encoded object strings retain ordinary field and private-column denial bef
       (capture) => capture.nativeStatus === 204 && capture.independentlyVerifiedStoredValueEqualsSubmitted,
     ),
   );
-  const app = await fixture(t, 'odata-wrapper', { webApiRequestBody: 'portal-classic' }),
+  const app = await fixture(t, { webApiRequestBody: 'portal-classic' }),
     baseline = app.store.snapshot().tables;
   for (const value of [
     { secret: 'forbidden' },
@@ -736,10 +707,8 @@ test('encoded object strings retain ordinary field and private-column denial bef
 });
 
 test('gateway object decoding is explicit and an allowed empty update preserves authored fields', async (t) => {
-  const app = await fixture(t, 'odata-wrapper', { webApiRequestBody: 'portal-classic' });
-  const defaultApp = await fixture(t, 'diagnostic');
-  assert.equal((await send(defaultApp, JSON.stringify('{}'))).status, 400);
-  const diagnosticsOnly = await fixture(t, 'odata-wrapper');
+  const app = await fixture(t, { webApiRequestBody: 'portal-classic' });
+  const diagnosticsOnly = await fixture(t);
   const diagnosticsBaseline = diagnosticsOnly.store.snapshot().tables;
   assert.equal((await send(diagnosticsOnly, JSON.stringify('{}'))).status, 400);
   assert.equal((await send(diagnosticsOnly, JSON.stringify('{"title":"must not write"}'))).status, 400);
@@ -758,7 +727,7 @@ test('gateway object decoding is explicit and an allowed empty update preserves 
 
 // @test-kind security: Formatting a denied encoded unknown-schema property performs no record query or mutation and preserves known forbidden-field403 and ordinary unknown-field403.
 test('encoded unknown-schema formatting rejects before row access while normal write guards keep precedence', async (t) => {
-  const app = await fixture(t, 'odata-wrapper', { webApiRequestBody: 'portal-classic' });
+  const app = await fixture(t, { webApiRequestBody: 'portal-classic' });
   const baseline = app.store.snapshot().tables;
   assert.equal((await send(app, '{"unknown":1}')).status, 403);
   const calls = [];
@@ -793,18 +762,18 @@ test('encoded unknown-schema formatting rejects before row access while normal w
   assert.deepEqual(app.store.snapshot().tables, baseline);
 });
 
-test('default HTTP and direct data errors retain diagnostics without request-only metadata leakage', async (t) => {
-  const app = await fixture(t, 'diagnostic');
+test('the reader message is of the HTTP answer only: a direct data error keeps its own text and no request metadata', async (t) => {
+  const app = await fixture(t);
   const result = await send(app, '{"quantity":"oops"}');
   assert.equal(
     result.body.error.innererror.message,
-    "Cannot convert the literal 'oops' to the expected type 'Edm.Int32'.",
+    prefix +
+      "Microsoft.OData.ODataException: Cannot convert the literal 'oops' to the expected type 'Edm.Int32'. ---> System.FormatException: Input string was not in a correct format.",
   );
   const error = attachODataReaderDetails(
     new DataError('Original', 400, 'InvalidValue', { innerCode: '0x80048d19' }),
     odataConversionDetails('oops', 'Edm.Int32', 'quantity'),
   );
-  assert.equal(webApiErrorResponse(error, { innerError: true }).body.error.innererror.message, 'Original');
   assert.deepEqual(JSON.parse(JSON.stringify(error)), {
     name: 'DataError',
     status: 400,
@@ -821,23 +790,11 @@ test('default HTTP and direct data errors retain diagnostics without request-onl
       return true;
     },
   );
-  const hidden = webApiErrorResponse(error, { errorDetails: 'odata-wrapper', innerError: false });
+  const hidden = webApiErrorResponse(error, { innerError: false });
   assert.equal(
     Object.hasOwn(hidden.body.error, 'innererror'),
     false,
     'observed descriptors do not enable inner errors',
-  );
-});
-
-test('observed reader contract requires an explicit valid mode', () => {
-  assert.equal(
-    observedConfig({ webApiErrorDetails: 'odata-wrapper', evidence: 'Synthetic fixture' }).webApiErrorDetails,
-    'odata-wrapper',
-  );
-  assert.doesNotThrow(() => observedConfig({ webApiErrorDetails: 'odata-wrapper' }));
-  assert.throws(
-    () => observedConfig({ webApiErrorDetails: 'native-stacks', evidence: 'Synthetic fixture' }),
-    /webApiErrorDetails/,
   );
 });
 
@@ -869,60 +826,53 @@ test('server-side portal Web API errors keep their classified status and a non-e
 });
 
 // @test-kind observation: Repeated portal PATCH probes and independent row reads with Prefer and stale If-Match.
-test('an observed portal can forward or ignore write preferences and conditions', async (t) => {
-  for (const classic of [true, false]) {
-    const app = await fixture(t, 'odata-wrapper', {
-      webApiWriteResponse: 'portal-classic',
-      webApiWriteHeaders: classic ? 'ignored' : 'local',
+test('the portal ignores write preferences and conditions', async (t) => {
+  const app = await fixture(t, {
+    webApiWriteResponse: 'portal-classic',
+  });
+  const created = await fetch(app.url + '/_api/probes', {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      __RequestVerificationToken: app.csrf,
+      Prefer: 'return=representation',
+    },
+    body: '{"title":"Added"}',
+  });
+  assert.equal(created.status, 204);
+  assert.ok(created.headers.get('entityid'));
+  const sendPatch = (title, headers) =>
+    fetch(app.url + '/_api/probes(' + id + ')', {
+      method: 'PATCH',
+      headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...headers },
+      body: JSON.stringify({ title }),
     });
-    const created = await fetch(app.url + '/_api/probes', {
-      method: 'POST',
-      headers: {
-        'content-type': 'application/json',
-        __RequestVerificationToken: app.csrf,
-        Prefer: 'return=representation',
-      },
-      body: '{"title":"Added"}',
+  const preferred = await sendPatch('First', { Prefer: 'return=representation' });
+  assert.equal(preferred.status, 204);
+  assert.equal(preferred.headers.get('entityid'), id);
+  assert.equal((await preferred.arrayBuffer()).byteLength, 0);
+  const stale = await sendPatch('Second', { 'If-Match': 'W/"0"' });
+  assert.equal(stale.status, 204);
+  assert.equal(app.state().data.probe[0].title, 'Second');
+  const existing = await sendPatch('Third', { 'If-None-Match': '*' });
+  assert.equal(existing.status, 204);
+  assert.equal(app.state().data.probe[0].title, 'Third');
+  const remove = () =>
+    fetch(app.url + '/_api/probes(' + id + ')', {
+      method: 'DELETE',
+      headers: { __RequestVerificationToken: app.csrf, 'If-Match': 'W/"0"' },
     });
-    assert.equal(created.status, classic ? 204 : 201);
-    assert.ok(created.headers.get('entityid'));
-    const sendPatch = (title, headers) =>
-      fetch(app.url + '/_api/probes(' + id + ')', {
-        method: 'PATCH',
-        headers: { 'content-type': 'application/json', __RequestVerificationToken: app.csrf, ...headers },
-        body: JSON.stringify({ title }),
-      });
-    const preferred = await sendPatch('First', { Prefer: 'return=representation' });
-    assert.equal(preferred.status, classic ? 204 : 200);
-    if (classic) {
-      assert.equal(preferred.headers.get('entityid'), id);
-      assert.equal((await preferred.arrayBuffer()).byteLength, 0);
-    } else assert.equal((await preferred.json()).title, 'First');
-    const stale = await sendPatch('Second', { 'If-Match': 'W/"0"' });
-    assert.equal(stale.status, classic ? 204 : 412);
-    assert.equal(app.state().data.probe[0].title, classic ? 'Second' : 'First');
-    const existing = await sendPatch('Third', { 'If-None-Match': '*' });
-    assert.equal(existing.status, classic ? 204 : 412);
-    assert.equal(app.state().data.probe[0].title, classic ? 'Third' : 'First');
-    const remove = () =>
-      fetch(app.url + '/_api/probes(' + id + ')', {
-        method: 'DELETE',
-        headers: { __RequestVerificationToken: app.csrf, 'If-Match': 'W/"0"' },
-      });
-    assert.equal((await remove()).status, classic ? 204 : 412);
-    if (classic) {
-      const again = await remove();
-      assert.equal(again.status, 404);
-      const error = (await again.json()).error;
-      assert.equal(error.code, '9004010D');
-      assert.equal(error.innererror, undefined);
-    }
-  }
+  assert.equal((await remove()).status, 204);
+  const again = await remove();
+  assert.equal(again.status, 404);
+  const error = (await again.json()).error;
+  assert.equal(error.code, '9004010D');
+  assert.equal(error.innererror, undefined);
 });
 
 // @test-kind observation: The captured portal omitted Content-Type on property writes and entity deletes.
 test('the empty 204 response profile extends classic portal headers to property writes and entity deletion', async (t) => {
-  const app = await fixture(t, 'odata-wrapper', { webApiWriteResponse: 'portal-empty-204' });
+  const app = await fixture(t, { webApiWriteResponse: 'portal-empty-204' });
   for (const [method, path, body] of [
     ['PUT', '/title', '{"value":"new"}'],
     ['DELETE', '/title'],

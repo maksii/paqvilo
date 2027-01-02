@@ -111,12 +111,33 @@ test('a data reset forgets multistep sessions', () => {
   assert.equal(webFormSession({ webformId: 'survey', owner: 'contact:x', sessions }), null);
 });
 
-test('Bootstrap 3 keeps the row for attached and side-progress forms and places stacked progress in order', async () => {
+const renderBootstrap3 = (metadata) => {
+  const [definition] = portal.advancedForms;
+  return renderComponent(
+    'webform',
+    definition.name,
+    { request: { params: {} } },
+    {
+      portal: {
+        ...portal,
+        settings: {},
+        advancedForms: [{ ...definition, metadata: { ...definition.metadata, ...metadata } }],
+      },
+      store,
+      schemas,
+      webFormSessions: createWebFormSessions(),
+      webFormOwner: () => 'visitor:a',
+    },
+  );
+};
+
+test('Bootstrap 3 keeps the row for attached forms and places stacked progress in order', async () => {
   for (const [position, code, attached, wrapped] of [
     ['top', 756150000, false, false],
     ['bottom', 756150001, false, false],
-    ['left', 756150002, false, true],
-    ['right', 756150003, false, true],
+    ['left', 756150002, false, false],
+    ['left', 756150002, true, true],
+    ['right', 756150003, false, false],
     ['top', 756150000, true, true],
   ]) {
     const [definition] = portal.advancedForms;
@@ -146,6 +167,128 @@ test('Bootstrap 3 keeps the row for attached and side-progress forms and places 
     const configEnd = html.indexOf(closeScript, config);
     assert.ok(config >= 0 && configEnd > config, position);
     assert.equal(html.startsWith('<div class="row">', configEnd + closeScript.length), wrapped, position);
+  }
+});
+
+// @test-kind observation: a hosted Bootstrap 3 site, standard data model, 2027-01, shows an inline multistep form with a title list on the left in this markup.
+test('Bootstrap 3 puts the form panel in a column beside a left title list, without a row', async () => {
+  const html = await renderBootstrap3({ adx_progressindicatorposition: 756150002 });
+  assert.match(
+    html,
+    /<\/script><div id="WebFormControl_survey_ProgressIndicator" class=" col-sm-3 col-md-2 div-left col-sm-3 col-md-2 div-left"><ol class="progress list-group left">/,
+  );
+  assert.match(html, /<\/ol><\/div><div id="WebFormPanel" class="crmEntityFormView right col-md-10"/);
+});
+
+// Each class list of the indicator as it is recorded once; the server writes it twice. An absent one has no class.
+const INDICATORS = {
+  3: {
+    title: {
+      left: 'col-sm-3 col-md-2 div-left',
+      right: 'col-sm-3 col-md-2 div-right col-sm-push-9 col-md-push-10',
+    },
+    'progress-numeric': {
+      top: 'progress-numeric top',
+      bottom: 'progress-numeric bottom',
+      left: 'col-sm-3 col-md-2 progress-numeric left',
+      right: 'col-sm-3 col-sm-push-9 col-md-2 col-md-push-10 progress-numeric right',
+    },
+    progress: {
+      top: 'progress top',
+      bottom: 'progress bottom',
+      left: 'col-sm-3 col-md-2 progress left',
+      right: 'col-sm-3 col-sm-push-9 col-md-2 col-md-push-10 progress right',
+    },
+    panel: { left: ' right col-md-10', right: ' left col-md-10  col-md-pull-2' },
+  },
+  5: {
+    title: { left: 'col-md-3 col-lg-2 div-left order-0', right: 'col-md-3 col-lg-2 div-right order-lg-1' },
+    'progress-numeric': {
+      top: 'progress-numeric top',
+      bottom: 'progress-numeric bottom',
+      left: 'col-md-3 col-lg-2 progress-numeric left',
+      right: 'col-md-3 col-lg-2 order-lg-1 progress-numeric right',
+    },
+    progress: {
+      top: 'progress top',
+      bottom: 'progress bottom',
+      left: 'col-md-3 col-lg-2 progress left',
+      right: 'col-md-3 col-lg-2 order-lg-1 progress right',
+    },
+    panel: { left: ' right col-lg-10 order-1', right: ' left col-lg-10' },
+  },
+};
+const indicatorContent = (version, type, position) => {
+  if (type === 'title')
+    return `<ol class="progress list-group ${position}"><li class="list-group-item active">One</li><li class="list-group-item incomplete">Two</li></ol>`;
+  if (type === 'progress-numeric') return ` Step <span class='number'>1</span>Of <span class='number total'>2</span> `;
+  return `${version === 5 ? '<span>0%</span>' : ''}<div aria-valuenow="0" aria-valuemax="100" aria-label="progressbar" class="bar progress-bar zero" aria-valuetext="0%" tabindex="0" style="width: 0%;" aria-valuemin="0" role="progressbar"><span aria-hidden="true">0%</span></div>`;
+};
+/** The first step, or the second after the first, with an indicator of the type at the position. */
+const renderIndicator = (version, type, position, { second = false } = {}) => {
+  const webFormSessions = createWebFormSessions();
+  if (second) {
+    const session = webFormSessions.create('survey', 'visitor:i');
+    session.history.push({ stepId: 'one', recordId: null, entity: null });
+    session.current = 'two';
+  }
+  const metadata = {
+    adx_progressindicatorenabled: true,
+    adx_progressindicatortype: 756150000 + ['title', 'progress-numeric', 'progress'].indexOf(type),
+    adx_progressindicatorposition: 756150000 + ['top', 'bottom', 'left', 'right'].indexOf(position),
+  };
+  const advancedForms = [{ id: 'survey', name: 'Survey Wizard', metadata }];
+  const settings = version === 5 ? portal.settings : {};
+  return renderComponent(
+    'webform',
+    'Survey Wizard',
+    { request: { params: {} } },
+    {
+      portal: { ...portal, settings, advancedForms },
+      store,
+      schemas,
+      webFormSessions,
+      webFormOwner: () => 'visitor:i',
+    },
+  );
+};
+
+// @test-kind observation: recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each, on the first of two steps with each type at each position
+test('the progress indicator, the row and the panel have the recorded markup for each version, type and position', async () => {
+  for (const version of [3, 5])
+    for (const type of ['title', 'progress-numeric', 'progress'])
+      for (const position of ['top', 'bottom', 'left', 'right']) {
+        const name = `Bootstrap ${version}, ${type} at the ${position}`;
+        const html = await renderIndicator(version, type, position);
+        const list = INDICATORS[version][type][position];
+        const indicator = `<div id="WebFormControl_survey_ProgressIndicator"${list ? ` class=" ${list} ${list}"` : ''}>${indicatorContent(version, type, position)}</div>`;
+        const panel = `<div id="WebFormPanel" class="crmEntityFormView${INDICATORS[version].panel[position] ?? ''}"`;
+        const opening = `</script>${version === 5 ? '<div class="row">' : ''}`;
+        assert.ok(html.includes(opening + (position === 'bottom' ? panel : indicator + panel)), `${name}: ${html}`);
+        if (position === 'bottom') assert.ok(html.includes(`</div>${indicator}`), `${name}: ${html}`);
+      }
+});
+
+// @test-kind observation: recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each, on the second of two steps
+test('the second of two steps has half a bar without the extra percentage, and a marked first title', async () => {
+  for (const [version, icon] of [
+    [3, 'glyphicon glyphicon-ok'],
+    [5, 'fa-solid fa-check'],
+  ]) {
+    const bar = await renderIndicator(version, 'progress', 'top', { second: true });
+    assert.ok(
+      bar.includes(
+        'progress top"><div aria-valuenow="50" aria-valuemax="100" aria-label="progressbar" class="bar progress-bar" aria-valuetext="50%" tabindex="0" style="width: 50%;" aria-valuemin="0" role="progressbar"><span aria-hidden="true">50%</span></div></div>',
+      ),
+      bar,
+    );
+    const title = await renderIndicator(version, 'title', 'top', { second: true });
+    assert.ok(
+      title.includes(
+        `<li class="list-group-item text-muted list-group-item-success">One<span class="${icon}" role="img" aria-label="Completed"></span></li><li class="list-group-item active">Two</li>`,
+      ),
+      title,
+    );
   }
 });
 
@@ -244,6 +387,33 @@ test('Bootstrap 5 side indicators: left progress bar and right title list with t
     /<div id="WebFormControl_survey_ProgressIndicator" class=" col-md-3 col-lg-2 div-right order-lg-1 col-md-3 col-lg-2 div-right order-lg-1"><ol class="progress list-group right">/,
   );
   assert.match(right, /<div id="WebFormPanel" class="crmEntityFormView left col-lg-10"/);
+});
+
+// @test-kind observation: a hosted Bootstrap 5 site made from a Microsoft template, 2026-10, shows a multistep form with a title list on the left in this markup.
+test('Bootstrap 5 left title list has the recorded column classes', async () => {
+  const [definition] = portal.advancedForms;
+  const html = await renderComponent(
+    'webform',
+    definition.name,
+    { request: { params: {} } },
+    {
+      portal: {
+        ...portal,
+        advancedForms: [
+          { ...definition, metadata: { ...definition.metadata, adx_progressindicatorposition: 756150002 } },
+        ],
+      },
+      store,
+      schemas,
+      webFormSessions: createWebFormSessions(),
+      webFormOwner: () => 'visitor:a',
+    },
+  );
+  assert.match(
+    html,
+    /<div class="row"><div id="WebFormControl_survey_ProgressIndicator" class=" col-md-3 col-lg-2 div-left order-0 col-md-3 col-lg-2 div-left order-0"><ol class="progress list-group left">/,
+  );
+  assert.match(html, /<\/ol><\/div><div id="WebFormPanel" class="crmEntityFormView right col-lg-10 order-1"/);
 });
 
 test('a multistep form with the save-changes warning renders the confirm-on-exit fields before its panel', async () => {

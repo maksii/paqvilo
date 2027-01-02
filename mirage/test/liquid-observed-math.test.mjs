@@ -1,10 +1,9 @@
-// @test-kind unproven: finite observed-mode Liquid cases and intentional diagnostic defaults that no recorded case set covers in full.
+// @test-kind unproven: finite Liquid filter cases that no recorded case set covers in full.
 
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
-import { REFERENCE_LIQUID } from './support/reference-liquid.mjs';
 
 function renderer(observed, options = {}) {
   return createPortalRenderer(
@@ -19,22 +18,14 @@ function renderer(observed, options = {}) {
       sitemarkers: {},
       website: {},
       pageTemplates: [],
-      observed: { ...REFERENCE_LIQUID, ...observed },
+      observed,
     },
     options,
   );
 }
 
-test('decimal string multiplication of the pinned reference can be selected', async () => {
-  const source = "{{ '2' | times: 1.0 }}";
-  const expected =
-    "Liquid error: The binary operator Multiply is not defined for the types 'System.String' and 'System.Decimal'.";
-  assert.equal(await renderer().renderString(source), expected);
-  assert.equal(await renderer({ liquidDecimalStringMultiply: 'dotliquid' }).renderString(source), expected);
-});
-
 test('observed decimal string multiplication converts literals and source settings through the renderer', async () => {
-  const engine = renderer({ liquidDecimalStringMultiply: 'convert' });
+  const engine = renderer();
   const context = engine.contextForPage({ id: '00000000-0000-4000-8000-000000000001', url: '/', metadata: {} }, '/');
   const source =
     "{{ '2' | times: 1.0 }}|{{ settings['Fixture/Quantity'] | times: 1.0 }}|{{ '2' | decimal | times: 1.0 }}|{{ 2 | times: 1.0 }}";
@@ -45,8 +36,8 @@ test('observed decimal string multiplication converts literals and source settin
   );
 });
 
-test('observed conversion does not widen other operators or change null, decimal arithmetic and integer repetition', async () => {
-  const engine = renderer({ liquidDecimalStringMultiply: 'convert' });
+test('the conversion does not change null, decimal arithmetic and integer repetition', async () => {
+  const engine = renderer();
   assert.equal(
     await engine.renderString('{{ nil | times: 1.0 }}|{{ 10 | times: 2.2 }}|{{ 10.0 | divided_by: 3 }}'),
     '|22|3.3333333333333333333333333333',
@@ -55,29 +46,27 @@ test('observed conversion does not widen other operators or change null, decimal
     await engine.renderString("{% assign repeated = '2' | times: 2 %}{{ repeated | size }}:{{ repeated | join: ',' }}"),
     '2:2,2',
   );
-  assert.equal(
-    await engine.renderString("{{ '2' | minus: 1.0 }}"),
-    "Liquid error: The binary operator Subtract is not defined for the types 'System.String' and 'System.Decimal'.",
-  );
-  assert.equal(
-    await engine.renderString("{{ 2 | times: '2' }}"),
-    "Liquid error: The binary operator Multiply is not defined for the types 'System.Int32' and 'System.String'.",
-  );
 });
 
 test('explicit renderer observations override a portal observation', async () => {
   const engine = renderer(
-    { liquidDecimalStringMultiply: 'dotliquid' },
-    { observed: { liquidDecimalStringMultiply: 'convert' } },
+    { liquidStripHtmlScriptText: 'remove' },
+    { observed: { liquidStripHtmlScriptText: 'preserve' } },
   );
-  const nativeFacts = readFileSync(new URL('./fixtures/power-pages-historical-numeric-facts.json', import.meta.url));
-  assert.equal(JSON.parse(nativeFacts).source, "{{ '2' | times: 1.0 }}");
-  assert.equal(JSON.parse(nativeFacts).output, '2');
-  assert.equal(await engine.renderString("{{ '2' | times: 1.0 }}"), '2');
+  assert.equal(await engine.renderString("{{ 'a<script>b</script>' | strip_html }}"), 'ab');
+});
+
+test('a text times a decimal prints the recorded number', async () => {
+  const facts = JSON.parse(
+    readFileSync(new URL('./fixtures/power-pages-historical-numeric-facts.json', import.meta.url)),
+  );
+  assert.equal(facts.source, "{{ '2' | times: 1.0 }}");
+  assert.equal(facts.output, '2');
+  assert.equal(await renderer().renderString(facts.source), facts.output);
 });
 
 test('observed times dispatch preserves the verified integer operand and string-array rejection envelopes', async () => {
-  const engine = renderer({ liquidTimesDispatch: 'observed' });
+  const engine = renderer();
   assert.equal(
     await engine.renderString("{{ 2 | times: '2' }}|{{ 2 | times: 'bad' }}"),
     'Liquid error: Parameter count mismatch.|Liquid error: Parameter count mismatch.',
@@ -98,17 +87,8 @@ test('observed times dispatch preserves the verified integer operand and string-
   );
 });
 
-test('times dispatch is independently opt-in and does not infer unobserved collection or numeric operand types', async () => {
-  const original = renderer();
-  assert.equal(
-    await original.renderString("{{ 2 | times: '2' }}"),
-    "Liquid error: The binary operator Multiply is not defined for the types 'System.Int32' and 'System.String'.",
-  );
-  assert.equal(
-    await original.renderString("{% assign values = 'a,b' | split: ',' %}{{ values | times: 2 }}"),
-    "Liquid error: The binary operator Multiply is not defined for the types 'System.Object[]' and 'System.Int32'.",
-  );
-  const observed = renderer({ liquidTimesDispatch: 'observed' });
+test('times converts a text for a decimal input and refuses a mixed collection as an operator without a type pair', async () => {
+  const observed = renderer();
   assert.equal(await observed.renderString("{{ 2.0 | times: '2' }}"), '4');
   assert.equal(
     await observed.renderString('{{ values | times: 2.0 }}', { values: [1, 'two'] }),
@@ -117,7 +97,7 @@ test('times dispatch is independently opt-in and does not infer unobserved colle
 });
 
 test('observed filter errors preserve the verified invocation and collection envelopes', async () => {
-  const engine = renderer({ liquidFilterErrors: 'observed' });
+  const engine = renderer();
   assert.equal(
     await engine.renderString('a{{ 1 | divided_by: 0 }}b'),
     'aLiquid error: Exception has been thrown by the target of an invocation.b',
@@ -136,17 +116,13 @@ test('observed filter errors preserve the verified invocation and collection env
   );
 });
 
-test('filter error observations keep default contracts and unobserved argument shapes', async () => {
-  const original = renderer(),
-    observed = renderer({ liquidFilterErrors: 'observed' });
-  assert.equal(await original.renderString('{{ 1 | divided_by: 0 }}'), 'Liquid error: Attempted to divide by zero.');
-  for (const source of ['{{ 1.0 | divided_by: 0 }}', "{{ values | then_by: 'size' }}"]) {
-    const observedResult = await observed.renderString(source, { values: [1, 'two'] });
-    const originalResult = await original.renderString(source, { values: [1, 'two'] });
-    assert.equal(observedResult, source === '{{ 1.0 | divided_by: 0 }}' ? '∞' : originalResult, source);
-    if (source === '{{ 1.0 | divided_by: 0 }}')
-      assert.equal(originalResult, 'Liquid error: Attempted to divide by zero.');
-  }
+test('division of a decimal by zero is a number, and then_by names the type of a mixed collection', async () => {
+  const observed = renderer();
+  assert.equal(await observed.renderString('{{ 1.0 | divided_by: 0 }}'), '∞');
+  assert.equal(
+    await observed.renderString("{{ values | then_by: 'size' }}", { values: [1, 'two'] }),
+    "Liquid error: Object of type 'System.Object[]' cannot be converted to type 'System.Linq.IOrderedEnumerable`1[System.Object]'.",
+  );
   assert.equal(
     await observed.renderString(
       "{% assign values = 'a,b' | split: ',' | order_by: 'size' %}{{ values | then_by: 'size' | join: ',' }}",
@@ -156,7 +132,7 @@ test('filter error observations keep default contracts and unobserved argument s
 });
 
 test('observed followups distinguish string math, negative batches and empty collection types', async () => {
-  const engine = renderer({ liquidFilterErrors: 'observed' });
+  const engine = renderer();
   assert.equal(
     await engine.renderString("{{ '2' | minus: 1 }}|{{ 'bad' | minus: 1.0 }}|{{ 1 | divided_by: '0' }}"),
     'Liquid error: Parameter count mismatch.|Liquid error: Input string was not in a correct format.|Liquid error: Parameter count mismatch.',
@@ -172,22 +148,18 @@ test('observed followups distinguish string math, negative batches and empty col
 });
 
 test('observed decimal-zero division remains a numeric scalar through verified downstream filters', async () => {
-  const engine = renderer({ liquidFilterErrors: 'observed' });
+  const engine = renderer();
   assert.equal(
     await engine.renderString(
       '{% assign v = 1 | divided_by: 0.0 %}{{ v }}|{{ v | size }}|{{ v | plus: 1 }}|{{ v | times: 2 }}',
     ),
     '∞|0|∞|∞',
   );
-  assert.equal(
-    await renderer().renderString('{{ 1 | divided_by: 0.0 }}'),
-    'Liquid error: Attempted to divide by zero.',
-  );
   assert.equal(await engine.renderString('{{ 10.0 | divided_by: 3 }}'), '3.3333333333333333333333333333');
 });
 
 test('observed filter registration preserves unknown-filter passthrough and required currency parameter names', async () => {
-  const engine = renderer({ liquidFilterRegistration: 'observed' });
+  const engine = renderer();
   assert.equal(
     await engine.renderString(
       "{{ '<b>x</b>' | json }}|{% assign v = 'c,a,b,a' | split: ',' %}{{ v | json | join: ',' }}|{{ v | sort_natural | join: ',' }}",
@@ -199,7 +171,7 @@ test('observed filter registration preserves unknown-filter passthrough and requ
     "Liquid syntax error: Error - Filter 'currency' does not have a default value for 'record' and no value was supplied|Liquid syntax error: Error - Filter 'currency' does not have a default value for 'attribute' and no value was supplied",
   );
   assert.equal(
-    await renderer().renderString(
+    await engine.renderString(
       "{{ '<b>x</b>' | json }}|{{ 1234.5 | currency: 'en-US' }}|{{ 'a,B' | split: ',' | sort_natural | join: ',' }}",
     ),
     "<b>x</b>|Liquid syntax error: Error - Filter 'currency' does not have a default value for 'attribute' and no value was supplied|a,B",
@@ -207,8 +179,7 @@ test('observed filter registration preserves unknown-filter passthrough and requ
 });
 
 test('observed HTML void serialization preserves sanitized attributes and independently gates input elements', async () => {
-  const engine = renderer({ liquidHtmlVoidSerialization: 'html' });
-  assert.equal(await renderer().renderString("{{ '<img src=x>' | html_safe_escape }}"), '<img src="x" />');
+  const engine = renderer();
   assert.equal(
     await engine.renderString('{{ \'<img src=x alt="value/>suffix"><br><hr>\' | html_safe_escape }}'),
     '<img src="x" alt="value/&gt;suffix"><br><hr>',
@@ -220,7 +191,7 @@ test('observed HTML void serialization preserves sanitized attributes and indepe
     '<b>label</b><img>',
   );
   assert.equal(await engine.renderString("{{ '<input type=text value=probe disabled>' | html_safe_escape }}"), '');
-  const inputs = renderer({ liquidHtmlVoidSerialization: 'html', liquidHtmlSafeInput: 'observed' });
+  const inputs = renderer({ liquidHtmlSafeInput: 'observed' });
   assert.equal(
     await inputs.renderString(
       "{{ '<input type=text value=probe disabled onclick=alert(1) formaction=javascript:alert(1)>' | html_safe_escape }}",
@@ -229,19 +200,14 @@ test('observed HTML void serialization preserves sanitized attributes and indepe
   );
 });
 
-test('observed newline serialization changes generated breaks while preserving user text', async () => {
+test('generated breaks are HTML void elements and user text stays', async () => {
   const source = '{% capture v %}first\nsecond{% endcapture %}{{ v | newline_to_br }}|{{ v | text_to_html }}';
-  assert.equal(await renderer().renderString(source), 'first<br />\nsecond|<p>first<br />second</p>');
-  assert.equal(
-    await renderer({ liquidHtmlVoidSerialization: 'html' }).renderString(source),
-    'first<br>\nsecond|<p>first<br>second</p>',
-  );
+  assert.equal(await renderer().renderString(source), 'first<br>\nsecond|<p>first<br>second</p>');
 });
 
 test('observed path_and_query includes fragments in a present query without changing other URL filters', async () => {
-  const engine = renderer({ liquidPathAndQueryFragment: 'query' });
+  const engine = renderer();
   const source = "{{ 'https://example.test:8443/path?existing=one#fragment' | path_and_query }}";
-  assert.equal(await renderer().renderString(source), '/path?existing=one');
   assert.equal(await engine.renderString(source), '/path?existing=one%23fragment');
   assert.equal(
     await engine.renderString("{{ '/path?existing=one#fragment#two' | path_and_query }}"),

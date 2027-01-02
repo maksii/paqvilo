@@ -5,11 +5,12 @@ import { applySolutionData, importSolutionData } from './solution-data.mjs';
 import { migrateScenarioState } from './state-migration.mjs';
 import { discoverPacks, presetLibrary, presetDescriptor, packModules } from './preset-registry.mjs';
 import { activatePackDeniedRoutes } from './parity-plan.mjs';
-import { importPortal } from './importer.mjs';
+import { importProfiledPortal } from './profiled-portal.mjs';
+import { configuredFacts } from './platform-facts.mjs';
 import { catalogueFolders, loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
 import { loadProjectConfig } from './project-config.mjs';
 import { fileURLToPath } from 'node:url';
-import { loadDeploymentProfiles } from './deployment-profiles.mjs';
+import { loadPortalProfile, withCorrectedSolution } from './deployment-profiles.mjs';
 import { scanSolutionSources, buildSolutionSchema } from './solution-schema.mjs';
 import { sourceDirectoryDigest } from './solution-cache.mjs';
 import { PortalSourceCache } from './portal-source-cache.mjs';
@@ -76,15 +77,11 @@ async function createBoundSimulator(context, settings) {
             profilesFingerprint: activeProfiles?.fingerprint,
             pagesFile: activeProfiles?.pagesFile,
             deploymentProfile: selected?.deploymentProfile,
-            dataModel: selected?.dataModel ?? cfg?.mirageConfig.dataModel,
+            ...configuredFacts({ portal: selected, catalogue: cfg?.mirageConfig }),
           },
         }
       : {}),
   });
-}
-function assertProfileConfiguration(selected, profileConfig) {
-  if (selected?.deploymentProfile && Object.keys(profileConfig.profiles).length)
-    throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
 }
 
 /** The packs of every site of a catalogue. A project that a site links adds its own. */
@@ -143,14 +140,24 @@ export async function createMirageContext(options = {}) {
   const allEntries = config && site === undefined ? await cataloguePacks(config, repo) : [];
   const { cfg, project, selected, sourceDir, solutionRoots, solutionOrder, origin, profileConfig } = selection;
   const lcid = project?.lcid ?? cfg?.mirageConfig.dataverse?.localeId ?? 1033;
+  const activeProfiles = sourceDir
+    ? await loadPortalProfile({
+        deploymentProfiles: profileConfig,
+        corrections: selection.corrections,
+        deploymentProfile: selected?.deploymentProfile,
+      })
+    : null;
   phase('context-solution-import');
   const solutionScan =
     !metadata && solutionRoots.length
-      ? await scanSolutionSources(solutionRoots, {
-          order: solutionOrder,
-          signal,
-          analysisLimits: project?.analysisLimits ?? cfg?.mirageConfig.analysisLimits,
-        })
+      ? await withCorrectedSolution(
+          activeProfiles,
+          await scanSolutionSources(solutionRoots, {
+            order: solutionOrder,
+            signal,
+            analysisLimits: project?.analysisLimits ?? cfg?.mirageConfig.analysisLimits,
+          }),
+        )
       : undefined;
   const solutionSchema = solutionScan ? buildSolutionSchema(solutionScan, { lcid }) : undefined;
   metadata ??= solutionScan
@@ -163,15 +170,12 @@ export async function createMirageContext(options = {}) {
     Object.freeze(solutionScan);
     immutable(solutionSchema);
   }
-  assertProfileConfiguration(selected, profileConfig);
-  const activeProfiles = sourceDir ? await loadDeploymentProfiles(profileConfig) : null;
   phase('context-portal-import');
   const portalSources = new PortalSourceCache();
   portal ??= sourceDir
-    ? await importPortal(sourceDir, {
-        deploymentProfile: activeProfiles.pagesFile ? activeProfiles.profile : selected?.deploymentProfile,
-        deploymentProfileFile: activeProfiles.pagesFile,
-        dataModel: selected?.dataModel ?? cfg?.mirageConfig.dataModel,
+    ? await importProfiledPortal(sourceDir, activeProfiles, {
+        profileName: selected?.deploymentProfile,
+        ...configuredFacts({ portal: selected, catalogue: cfg?.mirageConfig }),
         sources: portalSources,
       })
     : undefined;

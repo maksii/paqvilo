@@ -46,7 +46,9 @@ placeholder.
   original logic did not run. A mock never gives an unknown message or stage a pipeline. Choosing mock or disabled for
   an original plug-in launches no CLR host.
 - **Use source default** in Backend operations removes a local override.
-- **A declarative rule that models a step** names it in `pluginSteps` and is skipped while that step runs an
+- **The record can choose the mode.** `cases` of the step's entry run the real code for some records and a model for the
+  others ([cases](operations.md#choose-the-mode-of-a-step-by-record)).
+- **A declarative rule that models a step** names it in `pluginSteps`, by its GUID or its [name](operations.md#name-a-plug-in-step), and is skipped while that step runs an
   implementation of its own, so switching modes never runs both ([data packs](data-packs.md#plug-ins)).
 - An asynchronous step run that executes nothing (unsupported registration, placeholder without handler or mock) ends
   Canceled (`statuscode` 32) with the reason in `message`; it never reports Succeeded.
@@ -100,6 +102,11 @@ the package while a step uses one of its types answers `0x8004f01f`, otherwise i
 content drops types it no longer declares, and an update that would drop a type in use is refused (`0x8004418b`). A type
 posted directly onto a package-owned assembly is accepted whatever its name and kept until the next content update.
 
+**The plug-in type of a Solution step** is the one with its `PluginTypeId`. When no selected Solution has that id, the
+step's type name decides. The name can be assembly-qualified on either side; the assembly must be the same, and its
+version decides only between assemblies of one name. If several registered types can still be meant, Mirage selects none
+and reports `PLUGIN_STEP_TYPE_AMBIGUOUS` with the candidates.
+
 **Solution steps.** An imported step has no secure configuration: its plug-in is constructed with secure `null` and its
 unsecure configuration (a trusted descriptor may supply local secure text). At source bootstrap Mirage reads the `.dll`
 an exported assembly names (`FileName`, `PluginAssemblies/<name>-<id>/<name>.dll`, directory or ZIP), checks name and
@@ -117,7 +124,8 @@ the registration replaces the exported bytes for type checks, preflight and `clr
 mismatched or unreadable build is `PLUGIN_ASSEMBLY_BUILD_INVALID` and the exported file is used. A registered assembly
 without a file there is `PLUGIN_ASSEMBLY_BUILD_MISSING`, one warning each, and also keeps the exported file. When the
 folder itself does not exist, the bootstrap report and preflight give one `PLUGIN_ASSEMBLY_BUILDS_UNAVAILABLE` warning
-instead. Builds are read at source import: restart or reload after rebuilding.
+instead. Builds are read at source import: restart or reload after rebuilding. Put any build output there yourself, or
+let [`mirage plugins build`](#build-the-assemblies) do it.
 
 To check for outdated builds at import or reload, set `pluginAssemblySources` to a single folder or a non-empty list.
 String paths resolve from the catalogue or project that declares them. In a catalogue, use
@@ -179,13 +187,18 @@ Mirage compares timestamps for a source the PDB does not name. Without a matchin
 the whole project. State `compare: content` to be warned about that (`PLUGIN_ASSEMBLY_SOURCE_HASHES_UNAVAILABLE`).
 
 An affected DLL gets one `PLUGIN_ASSEMBLY_BUILD_STALE` warning. The bootstrap report and
-[preflight](capabilities-and-preflight.md) name the source and DLL; preflight's exit code changes only with `--strict`
-or a scenario that needs a step of that assembly. The JSON
+[preflight](capabilities-and-preflight.md) name the source and DLL; preflight's exit code changes only with `--strict`,
+`--fail-on warning` or a scenario that needs a step of that assembly. The JSON
 diagnostics include `sourceRoot`, `sourceFile`, `file` (the DLL), `reason` (`newer`, `changed` or `removed`) and `project`
-when one matched. Rebuild locally and reload Mirage to refresh the check. Mirage keeps the current DLL active and runs no
-build commands.
+when one matched. Run
+[`paqvilo mirage plugins build`](#build-the-assemblies) and reload Mirage to refresh the check. Until then Mirage keeps
+the current DLL active: a start, a reload and this check never build.
 
-Mirage skips links, hidden directories, `bin`, `obj` and `node_modules`. A read failure or more than 100,000
+This check and [`plugins check`](#build-the-assemblies) leave out the same folders, as MSBuild's default patterns do: the
+project's own `bin` and `obj` (or `BaseOutputPath` and `BaseIntermediateOutputPath`) and every folder that starts with a
+dot, unless a `Compile` item names files there. An edit in a nested `Bin` folder warns. In a
+listed folder without a project, every `bin` and `obj` is left out. This check also skips links and
+`node_modules`, because it runs at every start. A read failure or more than 100,000
 entries in a folder tree produces `PLUGIN_ASSEMBLY_SOURCES_UNAVAILABLE` for that root. The other roots are still
 checked.
 
@@ -195,10 +208,84 @@ registered by the selected Solution layers. Mirage checks the identity and looks
 or workflow activity in the DLL metadata. It cannot verify a base class defined only in another assembly. An absent,
 incompatible or out-of-worktree build stops startup. A failed reload keeps the last accepted build.
 
-The bootstrap report lists the imported files, versions and SHA-256 hashes. Rebuild separately and restart or reload
-to pick up new bytes. A branch change applies on the next launch. Paqvilo does not compile C# or replace code on a
-live server. The `observed.pluginSources` mapping only opens source files for debugging. Runtime mode still determines
+The bootstrap report lists the imported files, versions and SHA-256 hashes. [Build](#build-the-assemblies) and restart or
+reload to pick up new bytes. A branch change applies on the next launch. Paqvilo compiles C# only when you run that
+command, and never replaces code on a live server. The `observed.pluginSources` mapping only opens source files for debugging. Runtime mode still determines
 whether a step executes.
+
+### Build the assemblies
+
+`paqvilo mirage plugins build` compiles the registered assemblies from `pluginAssemblySources` into
+`pluginAssemblyBuilds`. It needs both settings and an installed .NET SDK.
+
+```sh
+npx --no-install paqvilo mirage plugins build --config ./paqvilo.config.yml --site portal
+npx --no-install paqvilo mirage plugins build --project ./mirage.project.yml --assembly Sample.Plugins --force
+npx --no-install paqvilo mirage plugins check --config ./paqvilo.config.yml --site portal --json
+```
+
+A script of your project calls [`buildPlugins`](../../docs/public-api.md#plug-in-builds) of `paqvilo/mirage` instead
+of starting the command.
+
+To build before each start, make it a [start command](../../docs/configuration.md#start-commands-and-limits):
+
+```yaml
+mirage:
+  pluginAssemblyBuilds: ./build/plugins
+  pluginAssemblySources: ./plugins/src
+  preStart:
+    - [npx, --no-install, paqvilo, mirage, plugins, build, --config, ./paqvilo.config.yml, --site, portal]
+```
+
+The command finds unchanged assemblies itself, so it needs no `inputs` and `outputs` there.
+A standalone project can use the same command without a portal export when the catalogue site lists its
+`mirage.solutionRoots`. Otherwise, discovering the Solutions requires the portal checkout.
+
+It is trusted code: MSBuild runs the targets of your projects and restores their NuGet packages from your configured
+sources. The command takes the project whose assembly name is the registered one, and reports one line per assembly:
+
+| Status       | Meaning                                                                                             |
+| ------------ | --------------------------------------------------------------------------------------------------- |
+| `built`      | Compiled now. The report has the SHA-256 of the DLL                                                 |
+| `current`    | Nothing changed since the last build, so it was not compiled                                        |
+| `stale`      | `check` only: `build` would compile it                                                              |
+| `failed`     | The report has the build output. The last good DLL stays in place                                   |
+| `no-project` | No project in the sources has this assembly name. An error only when `--assembly` asks for the name |
+
+The exit code is 1 when an assembly failed or, for `check`, is stale.
+
+- **Up to date** is decided by content, not by timestamps, which a checkout, a branch change or a copy rewrites. The hash
+  covers every file in the folders of the project and its referenced projects, imported and linked files, key files and
+  referenced DLLs, the `Directory.*`, `global.json`, `nuget.config` and `.editorconfig` files above, the
+  configuration, the DLL itself and the files copied with it. As in MSBuild's
+  [default patterns](https://learn.microsoft.com/dotnet/core/project-sdk/overview#default-includes-and-excludes), the
+  project's own `bin` and `obj` (or `BaseOutputPath` and `BaseIntermediateOutputPath`) and folders that start with a dot
+  do not count, unless a pattern of the project names their files. A nested `Bin` folder counts.
+- An edit of these files is found, and so is another version of the .NET SDK. A file that has no effect can cause an extra
+  build. When the project names an input that only a build can resolve, or a linked folder, the assembly is always built.
+- **The registration** is compared each time. When the Solutions register another version, culture or public key token,
+  the build is out of date, and a build fails until the project has that identity. A registered type that the DLL does not
+  define is the finding `PLUGIN_TYPE_NOT_IN_ASSEMBLY`: another build of the same sources would not add it.
+- **Not found**: a new version of a NuGet package that the project takes with a floating version (`1.*`), files that a
+  custom MSBuild target reads without an item, and links inside `node_modules`. Use `--force` then: it builds everything.
+- **Two commands at once** are safe: the second waits for the first, then finds the assemblies up to date.
+- Intermediate files stay out of your checkout. Records and work files are in `.paqvilo/` of the builds folder, so keep
+  that folder out of Git.
+- A DLL is only put in place when its name, version, culture and public key token match the registration. Its PDB and the DLLs of
+  referenced projects are copied with it.
+- `--configuration` selects the build configuration (default `Release`). Use `Debug` for the debug loop below.
+- **Older projects** (not SDK style, `packages.config`, .NET Framework) build without Visual Studio: the reference
+  assemblies and the packages come from NuGet. No `nuget restore` is needed first.
+  - A project can name files of its `packages` folder in an import, an analyzer, a build event or the
+    `EnsureNuGetPackageBuildImports` target. When that folder is missing, the command builds a copy of the inputs, with
+    the packages in place, in `.paqvilo/` of the builds folder. Your checkout stays as it is. Messages and the PDB name
+    your own files.
+  - `$(SolutionDir)` is the nearest folder above the project with a solution file.
+  - An import from a missing package without an `Exists` condition cannot be read before the build, so such an assembly
+    is built every time.
+  - A failed build ends with what to do when the project needs something that the .NET SDK or this computer does not
+    have: a missing key file or DLL, a package that `packages.config` does not list, a COM reference, a Visual Studio
+    import, or a build event that calls a Windows program on another system.
 
 **Message catalogue.** Standard SDK messages keep their native `sdkmessageid`, availability, private, auto-transaction
 and workflow flags and `none` filter: the request messages of the official SDK assemblies plus the data, bulk, retention
@@ -260,6 +347,19 @@ differ from native. Stage 30 is the main operation, not a general extensibility 
   filtered on one of these runs for every Create, also for each row of `CreateMultiple` and as an asynchronous step
   (recorded 2026-12-24, two runs). Not recorded: such a filter on a stage 10 step, which Mirage runs only when the request
   names the column, and filters on other columns that the platform fills.
+- **Unanswered fields of an insert form.** For a basic form and a multistep insert step on the standard data model, the
+  Create Target has every shown choice, whole number, date and lookup without an answer as `null`, also a radio list that
+  posts nothing. A shown single line of text is an empty text at stage 10 and `null` from stage 20; the row stores `null`
+  (recorded 2027-01-01, two runs each). A column on another tab of the model form is absent. Every two-option column of
+  the table is in the Target of every Create with its default, on the form or not. Not recorded: other column kinds,
+  hidden and read-only fields and the enhanced data model, where the Target has the columns that the browser posts.
+- **Changed fields of a multistep edit step.** The Update Target has only the columns whose posted value is not the one of
+  the row at that moment, whatever the page showed: no unchanged text, whole number, date, choice, two-option or lookup
+  column, and no unanswered one. Next without a change still sends the Update, without a column. An emptied column is
+  `null`, an emptied single line of text an empty text at every stage; the row stores `null` (recorded 2027-01-01 and 02
+  on both data models, two runs each). Not recorded: other column kinds, hidden and read-only fields and an insert step
+  that the visitor returns to. They stay in the Target as posted, except a set lookup or line of text that did not change,
+  which also holds for a basic form.
 - **Order of checks on Create.** The table-level grant gate precedes all handlers; then stages 10 and 20, declarative
   rules and their effects, the portal row-scope check (after stage 20, so local rules can establish a relationship
   first), then stage 40. A row scope that is not met there while a synchronous stage 40 step (pack handler or CLR) runs
@@ -589,9 +689,40 @@ dictionaries and `OrganizationRequest`/`Response` keep their SDK types; unknown 
 in that table and ignores the table name of the `EntityReference`, as Dataverse does. The value reads back with the real
 table. This covers Create, Update, CreateMultiple, UpdateMultiple, Associate and Disassociate from CLR plug-ins, JavaScript
 handlers and the SOAP endpoint. A name that is no table fails with `0x80041102`; an ID the real table does not have fails with
-`0x80040217` and names the real table. The answer to an unknown table name is recorded for lookups; for Associate and
-Disassociate it is a local model. Lookups to several tables (Customer, Owner, regarding and other polymorphic lookups)
-and one-to-many associations use the name.
+`0x80040217` and names the real table. An empty name is ignored too, in a Create or an Update by a plug-in and in every
+write over SOAP. The answer to an unknown
+table name is recorded for lookups; for Associate and Disassociate it is a local model. Lookups to several tables (Customer,
+Owner, regarding and other polymorphic lookups) and one-to-many associations use the name.
+
+A Create or an Update by a plug-in or over SOAP refuses a name that a lookup to several tables does not take, as
+recorded:
+
+| Reference                                 | Custom lookup to several tables, custom Customer lookup | Owner                                        |
+| ----------------------------------------- | ------------------------------------------------------- | -------------------------------------------- |
+| Names a target, the ID is not a row of it | `0x80040217`                                            | `0x80040217`                                 |
+| Names a table that is no target           | `0x80040205`                                            | Create: `0x8004023b`<br>Update: `0x8004049e` |
+| Names no table                            | `0x80041102`                                            | `0x80041102`                                 |
+| Has an empty name                         | `0x80040203`, whatever the ID                           | Looked up as a user, see below               |
+
+An owner with an empty name is looked up in `systemuser`: an ID that is no user fails with `0x80040217`, an Update with a
+user is accepted and a Create with a user fails with `0x80040530`. `0x80040203` names the first relationship of the
+column. Dataverse takes the one that was created first; Mirage takes the first one in the export, so the name in the text
+can differ.
+
+Over SOAP, `Upsert`, `CreateMultiple`, `UpdateMultiple` and `UpsertMultiple` answer the same for a lookup to one table and
+for a custom lookup to several tables, with these differences:
+
+- A bulk message looks up all rows of a custom table together. Missing ones fail in one fault for the whole message,
+  `0x80040217` with the text `<table> With Ids = <id>,<id> Do Not Exist`. A name that is no table is refused before that.
+- The fault does not say which element failed, and no row of the message is written.
+
+Mirage has no recorded answer for the shapes below, so codes and texts can differ from Dataverse:
+
+- A Customer or an Owner column in `Upsert` and in bulk messages, and an empty name in a lookup to several tables there.
+- An `Upsert` or a bulk message sent by a plug-in.
+- Missing rows of a standard table in a bulk message, and bulk messages through the Web API.
+- The other standard columns with several targets, such as `regardingobjectid`.
+- A reference with a null name, and names in another letter case.
 
 **Portal context.** An explicit trusted portal transport supplies `IsPortalsClientCall` and `PortalsContactId` from the
 active local Contact; nested SDK operations clear both. A portal call (basic and multistep form writes, multistep
@@ -637,6 +768,9 @@ answers its typed response class (`WhoAmIResponse`), a generic one the base `Org
   root operation two levels below the caller with its own CorrelationId). Writes stay in the caller's savepoint.
 - Update and Delete honour `ConcurrencyBehavior` (`0x80060882` stale `RowVersion`, `0x80060883` without one); Create
   carries `RelatedEntities` as a deep insert; Retrieve answers `RelatedEntitiesQuery`.
+- Create and Update of an activity take its party lists (`from`, `to`, `cc` and `bcc` of an email) as an `EntityCollection` or
+  `Entity[]` of `activityparty`. A list in an update replaces the parties of its own type. The service of a JavaScript handler
+  takes the same lists as arrays of `{ partyid: { id, logical_name }, addressused }`.
 - A value for a file column in Create, Update, Upsert or a `*Multiple` request is ignored without an error, as recorded.
 - `UnMaskedData` on Retrieve and RetrieveMultiple, under the Web API's `CanReadUnmasked` rule.
 - Web API actions and functions with a synchronous handler, `AddToQueue` among them. Any other one, such as `SendEmail`,
@@ -718,6 +852,97 @@ Dataverse API off the job row is only the queue entry and is removed when the ru
 Web hook jobs are described under [webhooks](#webhooks). Cloud scheduling, service protection and worker recovery are
 not reproduced.
 
+### Test asynchronous steps with your own clock
+
+A test that waits for an asynchronous step is slow and can fail by chance. Give the runtime a clock that only the test moves:
+then nothing starts before the test says so, and everything that is due has run when `advance` returns. This pack
+models two asynchronous steps of an export, of which the first starts the second, and a
+[delayed rule](data-packs.md#delayed-rules):
+
+```js
+// orders.mjs
+const mapping = (name) => ({ entitySet: `${name}s`, idColumn: `${name}id`, nameColumn: 'x_name' });
+export default {
+  id: 'orders',
+  name: 'Orders',
+  description: 'What the plug-ins and the warehouse do with an order',
+  matches: () => true,
+  pluginSteps: {
+    // Create of x_order: write the invoice, as SYSTEM.
+    '7a1d0000-0000-4000-8000-000000000011': ({ record, organizationService }) => {
+      organizationService(null).create('x_invoice', { x_name: record.x_name });
+    },
+    // Create of x_invoice: write the log row.
+    '7a1d0000-0000-4000-8000-000000000012': ({ record, organizationService }) => {
+      organizationService(null).create('x_log', { x_name: `Invoice for ${record.x_name}` });
+    },
+  },
+  presets: () => ({
+    orders: {
+      name: 'Orders',
+      description: 'No orders yet',
+      mappings: { x_order: mapping('x_order'), x_invoice: mapping('x_invoice'), x_log: mapping('x_log') },
+      tables: { x_order: [], x_invoice: [], x_log: [] },
+      plugins: [
+        {
+          id: 'order-shipped',
+          name: 'The warehouse reports an order after a minute',
+          entity: 'x_order',
+          enabled: true,
+          operations: ['create'],
+          after: { delayMs: 60_000 },
+          set: { x_status: 'shipped' },
+        },
+      ],
+    },
+  }),
+};
+```
+
+```js
+// orders.test.mjs
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { createSimulator } from 'paqvilo/mirage';
+import { createScheduler, fixedClock } from 'paqvilo/mirage/testing';
+
+test('an order gets its invoice, the log row and the report of the warehouse', async (t) => {
+  const clock = fixedClock(Date.parse('2026-12-31T22:00:00Z'));
+  const scheduler = createScheduler({ clock, manual: true });
+  const app = await createSimulator({ projectFile: './mirage.project.yml', port: 0, watch: false, clock, scheduler });
+  t.after(() => app.close());
+  // Moves the clock, runs what is due by then and waits until its writes are done.
+  const advance = async (ms) => {
+    await scheduler.advance(ms);
+    await app.settle();
+  };
+  const names = (table) => app.store.tableRows(table).map((row) => row.x_name);
+
+  await app.store.create('x_order', { x_name: 'Bikes' }, { admin: true });
+  assert.deepEqual(names('x_invoice'), []);
+
+  await advance(1000);
+  assert.deepEqual(names('x_invoice'), ['Bikes']);
+  assert.deepEqual(names('x_log'), [], 'the second step has a start delay of its own');
+
+  await advance(1000);
+  assert.deepEqual(names('x_log'), ['Invoice for Bikes']);
+
+  await advance(58_000);
+  const [order] = app.store.tableRows('x_order');
+  assert.equal(order.x_status, 'shipped');
+  assert.equal(new Date(order.modifiedon).toISOString(), '2026-12-31T22:01:00.000Z');
+});
+```
+
+- Pass the same `clock` to the scheduler and to `createSimulator`. Without it the start delay is measured on another clock.
+- Each asynchronous step waits [`asyncStartDelayMs`](dataverse-api.md#enable-it), 1000 ms by default, from its own queueing.
+  A step that another one starts therefore needs one more `advance`.
+- Flow recurrences, flow waits and bulk jobs are on the same scheduler.
+- [`simulator.time`](time.md#from-a-test) needs no scheduler of yours, when the start delay is not what you test. After
+  `time.set(at, { frozen: true })` an asynchronous step starts without a delay, so `settle()` waits for the whole chain,
+  and `time.advance('1m')` runs the delayed work. It is refused with `ClockOwnedByCaller` when you pass a `clock`.
+
 ## Webhooks
 
 A step whose event handler is a service endpoint with contract 8 (Webhook) posts the `RemoteExecutionContext` JSON
@@ -728,6 +953,10 @@ HttpQueryString (6) adds query parameters; `authvalue` is read as XML settings, 
 `x-ms-dynamics-msg-size-exceeded` is sent. 502, 503 and 504 get one more attempt; each attempt times out after 60
 seconds. Message inputs keep their typed shapes; unknown SDK value types fail with `LocalWebhookContextUnsupported`.
 
+- **The user of a change.** A write that no Dataverse user sends (the administration, a pack rule, a data pack) still
+  names one in `InitiatingUserId`, `UserId` and `BusinessUnitId`: the system user of the row's `modifiedby`, else
+  `SYSTEM`. The administration does not stamp `modifiedby`, so there it is the user of the last stamped write. This is a
+  local choice, not a recorded platform rule.
 - **Loopback, and the origins that you list.** Mirage contacts an endpoint only when its host is `localhost`,
   `*.localhost`, `127.0.0.0/8` or `::1`, or when [`webhookOrigins`](#webhookorigins) lists its origin. `TriggerServiceEndpointCheck`
   has the same rule; an `odata.callback` address must be loopback. A loopback name is resolved first and refused unless
@@ -786,6 +1015,10 @@ A registered, enabled step whose type belongs to an assembly with uploaded `cont
 trust step (mode `clr`; pack handlers, web hooks and a `/_sim/` choice keep precedence), as the platform runs every
 registered plug-in. A custom API main operation whose type is in such an assembly runs the same way. This is a local
 contract: the host is the local CLR host described below, not the platform sandbox.
+
+A start reports a step that should run in `clr` and has neither uploaded content nor a trusted descriptor as
+`PLUGIN_CLR_PREPARATION_FAILED`. When the `operations` setting or a startup profile asks for that mode, the start is
+refused instead.
 
 A project that models this logic itself, or runs without the SDK, sets `uploadedAssemblies: placeholder` in the
 catalogue's `mirage` section or the project file ([configuration](../../docs/configuration.md)): such steps then start
@@ -849,8 +1082,9 @@ the Windows default, use `$env:PAQVILO_CLR_RUNTIME = 'netfx'` or remove the vari
 CLR plug-ins and classic workflow activities in the process. If the selected SDK is missing, the step reports
 the failure without switching hosts.
 
-On macOS and Linux, and on Windows with `dotnet` selected, the SDK compiles the managed host locally and
-the installed `dotnet` command runs it. The original .NET Framework plug-in and `Microsoft.Xrm.Sdk.dll` load unchanged.
+On macOS and Linux, and on Windows with `dotnet` selected, the SDK compiles the managed host locally as
+`paqvilo-plugin-host.dll` and the installed `dotnet` command runs it, so no program file of the toolkit is written or
+started. The original .NET Framework plug-in and `Microsoft.Xrm.Sdk.dll` load unchanged.
 The SDK is found
 through `DOTNET_ROOT`, `PATH` or its standard install folders; the first build restores the .NET 10 reference pack, the
 WCF client (`System.ServiceModel.Primitives` and `System.ServiceModel.Http`),
@@ -1083,9 +1317,35 @@ repeating a side effect. A successful run records Succeeded (30) unless the step
 An independent write can commit during the wait. This covers single records, a `$batch` and its change sets, bulk
 messages such as `CreateMultiple`, `ExecuteTransaction` and other messages over SOAP, custom APIs, and portal
 `/_api` writes. Mirage drains those writes before publishing the waiting transaction. A callback write survives a
-plug-in exception or sandbox timeout. Changes on both sides to the same row, or to the same setting, fail the waiting
-writer with HTTP 409. An autonumber is given out once: both sides take their numbers from one sequence. This is a local
-conflict model.
+plug-in exception or sandbox timeout. An autonumber is given out once: both sides take their numbers from one sequence.
+
+An update or delete of a row that the waiting transaction updates or deletes waits until that transaction has ended, as a
+[Dataverse transaction keeps the lock of a row](https://learn.microsoft.com/power-apps/developer/data-platform/scalable-customization-design/database-transactions).
+Then it runs on the row as it is left, so two overlapping requests of a page both succeed. A version is compared only when
+the request sends `If-Match`, after the wait. After 120 seconds the waiting request fails with status 500 and the platform's
+`0x80044151` "SQL timeout expired".
+
+This holds for every message that changes a stored row, whichever way it writes: when its changes are ready to commit, a row
+that the waiting transaction has changed makes it wait, and it then starts again. Rows of elastic tables count as well. A
+message that only adds rows, changes definitions or settings, or leaves its work to a background job does not wait.
+
+A request that is made for the waiting transaction never waits for it. It is answered at once and its change stays, and the
+waiting writer then fails with HTTP 409. Mirage takes a request for one of these:
+
+- It has the correlation id of the step in `x-ms-correlation-request-id`. A web hook gets that id in the same header, a
+  plug-in in `CorrelationId` of its context.
+- It arrives while the transaction waits for a web hook, or for a service that a flow run inside the transaction calls.
+  Such a service can call back without the id, so every client counts as the service then, except a page in a browser
+  (a request with `Sec-Fetch-Site` or `Origin`, also through the development server of a code app) and a request that began
+  before the call. All parts of a `$batch` begin with the batch.
+
+A CLR step can call any service without Mirage knowing it. So a service that writes a row of the CLR step that waits for it
+must send the correlation id, or the two wait for each other until the step or its HTTP client times out.
+
+The rest is a local conflict model. The waiting writer fails with HTTP 409 when both sides change the same setting, or when
+the other request changes the row in a way that cannot wait: from inside its own plug-in step or cascade, in a change set
+whose earlier part had a waiting step, or in a message that cannot start again because a plug-in step or a handler of the
+project has run and that edits the row without the store's own write methods.
 
 The service can also write to the local [Azure Storage and Service Bus endpoints](azure-sdk-endpoints.md#state) during the
 wait. These writes are no part of the Dataverse transaction: they commit at once and stay when the step fails.
@@ -1101,6 +1361,12 @@ The default `HttpClient` and `HttpWebRequest` transports in a CLR host allow HTT
 wrap the exception. `PLUGIN_CLR_OUTBOUND_DENIED` identifies the step, scheme, host and path without credentials,
 query or fragment. This local guard applies to uploaded and descriptor-based assemblies. Registered service endpoints
 and web hooks retain their [own delivery rules](#webhooks).
+
+`paqvilo mirage inspect` shows beforehand where this can matter. An information finding `PLUGIN_ASSEMBLY_HTTP_REFERENCE`
+names each registered assembly that refers to `HttpClient`, `HttpMessageInvoker`, `WebRequest`, `HttpWebRequest` or
+`WebClient`, with its `httpTypes` and the `stepIds` of the assembly. It is a hint: Mirage reads only the list of types
+that the assembly refers to, not its code. The call can sit in a branch that never runs or in a type that no step uses, and
+a call through another library is not found.
 
 Use `pluginOutbound` in the catalogue's `mirage` mapping or at the top of the project file to send a fixed URL to
 an independent loopback stand-in. Only loopback is supported. Both `allow: loopback` (the default) and
@@ -1333,7 +1599,8 @@ start, so no deployment, profiler capture or manual copying is needed. Then for 
 
 1. Edit and save the C# source.
 2. Stop the dev task (Ctrl+C) and any remaining runtime with `paqvilo mirage stop --project ./mirage.project.yml`, then
-   `dotnet build ./plugins/Example.Plugins.csproj -c Debug`. Stop if the build fails.
+   `dotnet build ./plugins/Example.Plugins.csproj -c Debug`. Stop if the build fails. With `pluginAssemblyBuilds`, use
+   `paqvilo mirage plugins build --configuration Debug` instead, or make it a start command.
 3. Run `mirage dev` again, trigger the operation and attach to the new PID.
 4. Break in the changed code, continue and check the result in the app or API.
 
@@ -1360,7 +1627,8 @@ observed:
 ```
 
 Each `path` resolves inside the entry's trusted `root`. Without `root` it is the catalogue's `sourceRoot` (catalogue)
-or the project file's folder (project); a relative `root` resolves against the same folder, and `mirage init` writes
+or the project file's folder (project). A deployment profile that changes only the `path` keeps the `root` of the profile it
+extends, or of the site. A relative `root` resolves against the same folder, and `mirage init` writes
 the catalogue's roots relative to the generated project file. The path must be a relative regular `.cs` file of at most
 1 MiB, without `.`, `..`, `bin`, `obj`, `node_modules`, `.git` or `.paqvilo` segments; an unresolved mapping reports
 `PLUGIN_SOURCE_UNRESOLVED`.

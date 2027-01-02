@@ -25,12 +25,12 @@ const onInit = `onInit: function (sdk) {
 }`;
 
 /** One page per name, each with the markup of `pages` in its head; all share one runtime and one browser. */
-async function openPages(t, pages) {
+async function openPages(t, pages, lead = '') {
   const fixture = await profileFixture(t);
   const cases = Object.entries(pages).map(([name, html]) => `{% when '${name}' %}{% raw %}${html}{% endraw %}`);
   await fs.writeFile(
     path.join(fixture.sourceDir, 'web-templates/Main.webtemplate.source.html'),
-    `<html><head>{% case request.params['page'] %}${cases.join('')}{% endcase %}</head><body><h1>Contoso</h1></body></html>`,
+    `${lead}<html><head>{% case request.params['page'] %}${cases.join('')}{% endcase %}</head><body><h1>Contoso</h1></body></html>`,
   );
   const app = await createSimulator({
     sourceDir: fixture.sourceDir,
@@ -87,6 +87,12 @@ test('every published Application Insights loader finds its SDK and reports noth
       assert.deepEqual(problems, []);
     });
   }
+});
+
+test('a telemetry loader stays local when the page writes markup before the doctype', async (t) => {
+  const { search } = await openPages(t, { search: loader('5') }, '<div id="results"></div><!DOCTYPE html>');
+  assert.deepEqual(search.problems, []);
+  assert.equal(await search.page.evaluate(() => globalThis.appInsights.core.isInitialized()), true);
 });
 
 test('the loader options keep their effect: instance name, onInit, load delay, integrity check and script policy', async (t) => {

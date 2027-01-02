@@ -6,6 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { authorizeStorage } from './azure-storage-auth.mjs';
 import { AzureStorageError, storageFailureOf } from './azure-storage-errors.mjs';
 import { requestChunks } from './http-body.mjs';
+import { keepIdleConnections } from './idle-connections.mjs';
 import { foreignCaller } from './loopback-url.mjs';
 import { releaseBody } from './storage-provider.mjs';
 import { clockFunction, tokenNow } from './runtime-clock.mjs';
@@ -194,7 +195,7 @@ export async function listenStorage({
     // An unread body would keep the connection from serving its next request.
     if (!req.complete) req.resume();
   }
-  const server = http.createServer((req, res) => void answer(req, res).catch(() => res.destroy()));
+  const server = keepIdleConnections(http.createServer((req, res) => void answer(req, res).catch(() => res.destroy())));
   server.requestTimeout = 0; // a large upload has no fixed duration
   await new Promise((resolve, reject) => {
     server.once('error', reject);

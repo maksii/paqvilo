@@ -1,3 +1,4 @@
+import { failureUrl } from './acceptance-evidence.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { simulatorBackgroundRequest } from './simulator-background-requests.mjs';
 /** A portal page redirects its slash-less path to the trailing-slash page, so the
@@ -14,22 +15,69 @@ function comparableUrl(value) {
   }
 }
 
-/** Retain raw failures; recognize only observed authored cancellations with a successful replacement read. */
+/**
+ * The failures of `report` which a quick view proof of `observation`, the result of observeContext, explains, as the
+ * lists of that result. A proof names one given-up request, by its whole address, and explains one failure. Both
+ * addresses are compared in the form that evidence may show.
+ */
+function provenQuickViews(report, observation) {
+  const lists = { quickViewReplacements: [], quickViewRemovals: [] };
+  const proofs = observation.pages.flatMap((page) =>
+    Object.keys(lists).flatMap((list) =>
+      (page[list] ?? []).map((proof) => {
+        const proven = page.failedRequests.find((request) => request.requestKey === proof.requestKey);
+        return { list, proof, url: proven && failureUrl(proven.url) };
+      }),
+    ),
+  );
+  for (const [failureIndex, failure] of report.failedRequests.entries()) {
+    if (failure.method !== 'GET' || failure.error !== 'net::ERR_ABORTED') continue;
+    const url = failureUrl(failure.url);
+    const index = proofs.findIndex((row) => row.url === url);
+    if (index < 0) continue;
+    const [{ list, proof }] = proofs.splice(index, 1);
+    lists[list].push({ ...proof, failureIndex });
+  }
+  return lists;
+}
+
+// A recorder sees 200 as soon as the headers arrive, even for the request whose body the script aborts.
+// observeContext proves that a distinct replacement finished. Keep the whole address of each original read.
+function replacedReads(observation) {
+  return observation?.pages.flatMap((page) =>
+    (page.sourceCancelledReads ?? [])
+      .filter(
+        (proof) =>
+          proof.method === 'GET' &&
+          proof.replacementStatus === 200 &&
+          proof.requestId &&
+          proof.replacementRequestId &&
+          proof.requestId !== proof.replacementRequestId,
+      )
+      .map((proof) => failureUrl(proof.url)),
+  );
+}
+
+/** Whether a script or the browser gave up a read, of the portal's origin when the report names one. */
+function isAbortedRead(failure, origin) {
+  if (failure.method !== 'GET' || failure.error !== 'net::ERR_ABORTED' || !URL.canParse(failure.url)) return false;
+  return !origin || new URL(failure.url).origin === new URL(origin).origin;
+}
+
+/**
+ * Retain raw failures. With a context observation, require its proof for each authored reload or quick view.
+ * A recorder alone keeps the original DataTables check.
+ */
 export function classifyNavigationObservations(
   report = requiredArgument('classifyNavigationObservations(report)', 'a navigation report'),
   pages = [],
+  observation = undefined,
 ) {
   const used = new Set();
+  const replaced = replacedReads(observation);
   const sourceSupersededReads = [];
   for (const [failureIndex, failure] of report.failedRequests.entries()) {
-    if (failure.method !== 'GET' || failure.error !== 'net::ERR_ABORTED') continue;
-    let target;
-    try {
-      target = new URL(failure.url);
-    } catch {
-      continue;
-    }
-    if (report.origin && target.origin !== new URL(report.origin).origin) continue;
+    if (!isAbortedRead(failure, report.origin)) continue;
     // Authored DataTables reload and polling (ajax.reload) abort the read in
     // flight from the DataTables script and issue it again.
     const index = (report.sourceAborts ?? []).findIndex(
@@ -53,6 +101,11 @@ export function classifyNavigationObservations(
         call.at <= abort.at + 10000,
     );
     if (!replacement) continue;
+    if (replaced) {
+      const proof = replaced.indexOf(failureUrl(failure.url));
+      if (proof < 0) continue;
+      replaced.splice(proof, 1);
+    }
     used.add(index);
     sourceSupersededReads.push({
       failureIndex,
@@ -105,7 +158,10 @@ export function classifyNavigationObservations(
       /server responded with a status of 403/.test(item.message) &&
       expectedAccessDenials.some((denial) => denial.url === item.location),
   );
+  const quickViews = observation ? provenQuickViews(report, observation) : {};
+  const provenIndexes = new Set(Object.values(quickViews).flatMap((rows) => rows.map((row) => row.failureIndex)));
   return {
+    ...quickViews,
     sourceSupersededReads,
     expectedAccessDenials,
     expectedDenialConsole,
@@ -115,7 +171,8 @@ export function classifyNavigationObservations(
         !request.simulatorEventStream &&
         !simulatorBackgroundRequest(request.url, report.origin) &&
         !sourceSupersededReads.some((item) => item.failureIndex === index) &&
-        !hostedRequests.some((item) => item.failureIndex === index),
+        !hostedRequests.some((item) => item.failureIndex === index) &&
+        !provenIndexes.has(index),
     ),
     unexpectedBlockedRequests: (report.blockedRequests ?? []).filter(
       (blocked) => !(blocked.method === 'GET' && external(blocked.url)),

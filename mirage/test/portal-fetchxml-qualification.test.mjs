@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executeBatch } from '../lib/dataverse-tds-sql-eval.mjs';
-import { observedConfig } from '../lib/project-config.mjs';
 import { simulatorFixture, sourceFixture } from './fixtures/source-site.mjs';
 import { monitorPortal, monitorState } from './support/monitor-runtime.mjs';
 
@@ -13,10 +12,6 @@ const noRoleContact = id(3);
 const nativeClassic = {
   tablePermissionQueryPipeline: 'native-classic',
   evidence: 'Invented classic permission fixture',
-};
-const nullableText = {
-  portalFetchTextInequality: 'include-explicit-null',
-  evidence: 'Invented explicit-null text inequality fixture',
 };
 
 function readPage(queries, idColumn, labelColumn) {
@@ -446,7 +441,7 @@ test('numeric FetchXML inequalities include permitted nulls while OData filters 
 });
 
 test('a computed text null does not count as an explicit stored value for portal FetchXML', async (t) => {
-  const site = await draftSite(t, nullableText);
+  const site = await draftSite(t, {});
   site.sim.store.setComputedColumns('calculated-name', {
     columnsOf: (logical) => (logical === 'x_item' ? ['x_name'] : []),
     compute: () => null,
@@ -457,9 +452,8 @@ test('a computed text null does not count as an explicit stored value for portal
   await expectDraftIds(site, 'text', []);
 });
 
-test('the observed text inequality value selects the same comparison', async (t) => {
-  assert.doesNotThrow(() => observedConfig({ portalFetchTextInequality: 'include-explicit-null' }));
-  const site = await draftSite(t, { ...nativeClassic, ...nullableText });
+test('the classic permission pipeline selects the same comparison', async (t) => {
+  const site = await draftSite(t, nativeClassic);
   await verifyBoundaries(site, [nullTextId, distinctId, missingId]);
 });
 
@@ -493,7 +487,7 @@ for (const [pipeline, observed] of Object.entries({
 
 // @test-kind security: a null introduced by Dataverse field security cannot qualify the observed text inequality
 test('unreadable text columns do not match as explicit nulls in Liquid or the portal Web API', async (t) => {
-  const site = await draftSite(t, nullableText, true);
+  const site = await draftSite(t, {}, true);
   const unfiltered = await page(site, 'all');
   assert.deepEqual(
     unfiltered.map((row) => row.id),
@@ -507,7 +501,7 @@ test('unreadable text columns do not match as explicit nulls in Liquid or the po
 
 // @test-kind security: a null introduced by Dataverse field security cannot qualify a portal Web API $filter text inequality
 test('unreadable text columns do not match as nulls in a portal Web API $filter inequality', async (t) => {
-  const site = await draftSite(t, nullableText, true);
+  const site = await draftSite(t, {}, true);
   const params = new URLSearchParams({ $select: 'x_itemid', $filter: `x_name ne '${marker}'` });
   const response = await site.request(`/_api/x_items?${params}`);
   assert.equal(response.status, 200);

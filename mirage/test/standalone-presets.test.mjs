@@ -316,7 +316,7 @@ test('direct updates of DATA rows advance the shared counter across rows, rollba
   assert.equal(restarted.store.state.rowVersion, expected[1]);
 });
 
-test('a legacy checkpoint keeps content ETags until each row is updated', async (t) => {
+test('the rows of a checkpoint without a version get one at the start, which a write and a restart go on from', async (t) => {
   const { start, file } = await fixture(t);
   const options = { preset: 'first', presetMode: 'bootstrap' };
   const first = await start(options);
@@ -324,24 +324,21 @@ test('a legacy checkpoint keeps content ETags until each row is updated', async 
   const saved = await readStateFile(file);
   const other = { ...row, x_itemid: '77777777-7777-4777-8777-000000000033', versionnumber: null };
   saved.tables.x_item = [row, other];
-  saved.rowVersion = 100;
+  const highest = (saved.rowVersion += 100);
   await fs.writeFile(file, JSON.stringify(saved));
   const { store, close } = await start(options);
-  const items = () => store.tableRows('x_item');
-  assert.equal(items()[0].versionnumber, undefined);
-  assert.equal(items()[1].versionnumber, null);
-  const before = store.etag(items()[0]);
-  const sibling = store.etag(items()[1]);
+  const etags = () => store.tableRows('x_item').map((item) => store.etag(item));
+  const [before, sibling] = etags();
+  assert.deepEqual([before, sibling], [`W/"${highest + 1}"`, `W/"${highest + 2}"`]);
   await store.update('x_item', row.x_itemid, { x_name: 'Edited' }, { admin: true }, { ifMatch: before });
-  assert.equal(store.etag(items()[0]), 'W/"101"');
-  assert.equal(store.etag(items()[1]), sibling);
+  assert.deepEqual(etags(), [`W/"${highest + 3}"`, sibling]);
   await store.upsert('x_item', other.x_itemid, { x_name: 'Replaced' }, { admin: true }, { ifMatch: sibling });
-  assert.equal(store.etag(items()[1]), 'W/"102"');
+  assert.deepEqual(etags(), [`W/"${highest + 3}"`, `W/"${highest + 4}"`]);
   await close();
   const restarted = await start(options);
   assert.deepEqual(
     restarted.store.tableRows('x_item').map((item) => item.versionnumber),
-    [101, 102],
+    [highest + 3, highest + 4],
   );
 });
 

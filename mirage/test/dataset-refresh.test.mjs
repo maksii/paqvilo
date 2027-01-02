@@ -291,13 +291,15 @@ for (const storage of ['array', 'paged']) {
         contact(5, 'Added'),
       ]),
     );
-    const [, ordinary, retained, cleared, added] = state.tables.contact;
+    const [dropped, ordinary, retained, cleared, added] = state.tables.contact;
     assert.equal(retained.versionnumber, 30);
     assert.deepEqual(
       new Set([ordinary.versionnumber, cleared.versionnumber, added.versionnumber]),
       new Set([51, 52, 53]),
     );
-    assert.equal(state.rowVersion, 53);
+    // The new version of the slice has no row 1, so its name is the one of before the patch.
+    assert.deepEqual([dropped.fullname, dropped.versionnumber], ['Before', 54]);
+    assert.equal(state.rowVersion, 54);
   });
 
   test(`refreshing a runtime slice advances only changed stored versions above imported versions (${storage})`, async (t) => {
@@ -385,19 +387,6 @@ test('rows that were in the state before the slice are not taken back', async ()
   await applyStartupDatasets(state, [item], sources(old));
   await refreshDataset(state, item, sources({ tables: { contact: [] } }));
   assert.deepEqual(state.tables.contact, [contact(3, 'Mine')]);
-});
-
-test('a receipt of an earlier toolkit refreshes the rows the new version names and says so', async () => {
-  const state = emptyState();
-  state.tables.contact.push(contact(3, 'Item v1'), contact(5, 'Dropped'));
-  state.provenance = {
-    datasetSlices: ['items'],
-    datasetSliceDetails: { items: { packId: 'contoso', provenance: {} } },
-  };
-  const report = await refreshDataset(state, item, sources({ tables: { contact: [contact(3, 'Item v2')] } }));
-  assert.equal(report.incomplete, true);
-  assert.deepEqual(state.tables.contact.map(({ fullname }) => fullname).sort(), ['Dropped', 'Item v2']);
-  assert.ok(state.provenance.datasetSliceDetails.items.added);
 });
 
 test('preflight compares the saved state without starting or writing it', async (t) => {

@@ -159,6 +159,12 @@ caches ([copy a state](state-storage.md#copy-a-state)). It has its own cookie, s
 disabled on launch. Parent state/source files stay intact. If the preset removes the selected contact, launch fails and
 the new copy is disposed.
 
+A copy keeps the [simulation level](simulation-levels.md) of its parent, with the same refusals. It opens with the parent's
+current records and never reads or writes a pack DATA file: in `simulation` and `deep` its edits go to its own state
+file, in `dry-run` they stay in memory and no file is made for it. Therefore the preset of a context also replaces the
+rows of tables that a DATA file owns, in the copy only. File bytes and keys that a parent without a state file holds in
+memory are not copied.
+
 The same context definition and `instanceKey` reuse a runtime and its edits, even when the persona or scenario start
 page differs. Scenarios without a context keep their own copies. Different keys/setups use separate copies. Definition
 edits produce a new copy on next launch. Use unique keys for independent tests; share a setup among cookie-isolated
@@ -181,7 +187,8 @@ stay under the project's ignored `.paqvilo/persona-runtimes/` folder. Children f
 source refreshes preserve each copy's local data and configuration overrides.
 
 Copies share the Node process: configuration/data are isolated, CPU/heap are shared. Startup scales with dataset size
-and each copy retains its own decoded data. For millions of rows, share setups, keep the instance limit low, and run
+and each copy has rows, settings and sources of its own. Only text is shared, which no write can change: what a copy
+adds to the heap is a fraction of its state ([sizes](runtime-performance.md#table-sizes-and-heap)). For millions of rows, share setups, keep the instance limit low, and run
 separate Mirage processes/state files for independent CPU workers. Ordinary visitor sessions do not copy data. Snapshot
 writing streams without one whole-state JSON string.
 
@@ -245,9 +252,16 @@ search input. Search is case/accent insensitive, folds ø/æ/œ/ß/đ/ł, and AN
 one facet. Supported parameters: `q`, `group`, `subgroup`, `role`, `tag`, `account`, `hasRoles`; repeated values select
 multiple options.
 
-Responses show 50 matching personas per page; Show more/Previous preserve filters and the authorization request. Filter
-menus start collapsed, and GET responses with active facets expand them. Without an active search or facet, groups above 25 matches start collapsed. One
-POST form owns existing-persona buttons; a separate form owns registration so Enter creates the entered identity.
+Responses show 50 matching personas per page; Show more/Previous preserve filters and the authorization request. A group
+that the page cuts says how many of its personas it lists (`16 of 26`) and links to all of them, as does a group whose
+personas are all on another page. With JavaScript, opening such a group loads its first 50 personas in place. A group
+counts and lists its personas without the ones shown above as Default, Pinned or Recent, and is left out when none
+remain.
+
+Filter menus start collapsed, and GET responses with active facets expand them. Without an active search or facet,
+groups above 25 matches start collapsed.
+
+One POST form owns existing-persona buttons; a separate form owns registration so Enter creates the entered identity.
 Protocol fields are never repeated per persona. Each identity card explains the session effect. Contexts remain explicit
 isolated setups in the full picker; selecting an identity at the provider does not silently apply its configuration.
 

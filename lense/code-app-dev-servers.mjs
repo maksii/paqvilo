@@ -153,16 +153,19 @@ function shimInvocation(file, args, env) {
 export function launchOf(
   command,
   cwd,
-  { platform = process.platform, env = process.env, isFile: exists, windowsCommand } = {},
+  { platform = process.platform, env = process.env, isFile: exists, resolveCommand } = {},
 ) {
-  if (platform !== 'win32') return { file: command[0], args: command.slice(1), wrapped: false, message: null };
+  if (platform !== 'win32') {
+    const [file, ...args] = resolveCommand?.(command, cwd, env)?.command ?? command;
+    return { file, args, wrapped: false, message: null };
+  }
   const wrapper = {
     file: process.execPath,
     args: [fileURLToPath(new URL('./code-app-dev-wrapper.mjs', import.meta.url))],
     wrapped: true,
   };
   // Resolve against the child environment now: earlier services may have installed or removed commands.
-  const selected = windowsCommand?.(command, cwd, env);
+  const selected = resolveCommand?.(command, cwd, env);
   const file = selected ? selected.file : windowsCommandFile(command[0], cwd, env, exists);
   const program = selected?.command ?? command;
   if (file && /\.(?:cmd|bat)$/i.test(file)) {
@@ -277,11 +280,12 @@ function startConfiguredChild(
     inheritedEnv,
     groups,
     report,
-    windowsCommand,
+    resolveCommand,
+    addedEnv,
   },
 ) {
   const group = groups?.launch();
-  const env = mergeEnvironments(
+  const declared = mergeEnvironments(
     [
       NO_BUILD_SERVERS,
       inheritedEnv,
@@ -291,7 +295,8 @@ function startConfiguredChild(
     ],
     platform,
   );
-  const launch = launchOf(command, cwd, { platform, env, windowsCommand });
+  const env = { ...declared, ...addedEnv?.(declared, cwd) };
+  const launch = launchOf(command, cwd, { platform, env, resolveCommand });
   // A child that asks for it reads end of file when this process ends, however it ends. Nothing is written to it.
   const stdin = app.stdin === 'pipe' ? 'pipe' : 'ignore';
   const child = spawnChild(launch.file, [...launch.args, ...(group?.args ?? [])], {
@@ -383,7 +388,8 @@ async function startOwnedApp(app, url, state, watch) {
   const command = commandOf(app);
   const { getFailure, child } = startConfiguredChild(app, command, cwd, {
     platform: state.platform,
-    windowsCommand: state.windowsCommand,
+    resolveCommand: state.resolveCommand,
+    addedEnv: state.addedEnv,
     mirageUrl: state.mirageUrl,
     output: state.output,
     captureOutput: state.captureOutput,
@@ -447,7 +453,10 @@ export async function startCodeAppDevServers(
     mirageUrl,
     reuse = true,
     inheritedEnv = process.env,
-    windowsCommand,
+    // (command, cwd, env) => { command, file } or null: the program of a command that needs its own lookup.
+    resolveCommand,
+    // (env, cwd) => the variables a child gets besides those of `env`.
+    addedEnv,
     captureStderr,
     captureOutput,
     groups,
@@ -489,7 +498,8 @@ export async function startCodeAppDevServers(
     groups,
     captures: new Map(),
     inheritedEnv,
-    windowsCommand,
+    resolveCommand,
+    addedEnv,
     releaseReservation,
     signal,
     platform,

@@ -1586,7 +1586,7 @@ function panelBrowserImpl(data) {
       'service-page': 'A system page (access denied, page not found): always readable',
       'external-url': 'Links to an external address',
       PAGE_ACCESS_DENIED: 'A Restrict Read rule applies and none of its web roles is this persona’s',
-      PAGE_RULE_UNRESOLVED: 'A page access rule has roles or pages that are not in your sources',
+      PAGE_RULE_UNRESOLVED: 'A page access rule names no web role, or one that is not in your sources',
       PAGE_UNPUBLISHED: 'The page is in a publishing state that is not visible',
       LANGUAGE_UNPUBLISHED: 'The page’s language is not published',
       WEB_FILE_NOT_RELEASED: 'The web file is outside its release and expiration dates',

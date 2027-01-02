@@ -2,11 +2,19 @@
 // runAcceptance observes the page of a flow, and the script decides what the pages do.
 import { failureUrl, LOOPBACK_HOSTS, safeMessage, safeUrl } from './acceptance-evidence.mjs';
 import { auditText } from './audit-log.mjs';
-import { expectationReport, validateExpectedConsole, validateExpectedPageErrors } from './expected-diagnostics.mjs';
-import { assertKnownOptions } from './known-options.mjs';
+import { correctionsStamp } from './corrections-report.mjs';
+import {
+  applyCorrectedBy,
+  expectationReport,
+  validateExpectedConsole,
+  validateExpectedPageErrors,
+} from './expected-diagnostics.mjs';
+import { assertKnownOptions, REMOVED_ACCEPTANCE_OPTIONS } from './known-options.mjs';
+import { requestReport } from './open-requests.mjs';
 import { createPageObserver, observedLists } from './page-observer.mjs';
-import { answerBy, pageAddress, UNANSWERED, watchPages } from './page-watch.mjs';
+import { answerBy, CLEANUP_MS, pageAddress, UNANSWERED, watchPages } from './page-watch.mjs';
 import { requiredArgument } from './required-argument.mjs';
+import { applySourceGuards, checkSourceRoots } from './source-guard.mjs';
 
 const CALL = 'observeContext(context, options)';
 const OPTIONS = [
@@ -15,10 +23,12 @@ const OPTIONS = [
   'expectedPageErrors',
   'busySelectors',
   'allowedHttpStatuses',
-  'allowQuickViewReloads',
+  'sourceRoots',
+  'strict',
 ];
+// Of settle(), and of a whole result() or close().
 const DEFAULT_TIMEOUT_MS = 15_000;
-// The least time one check of a busy selector gets.
+// The time a check of the busy selectors gets when nothing else limits it, and the most a wait keeps for its last one.
 const BUSY_CHECK_MS = 1000;
 const POLL_MS = 50;
 
@@ -54,19 +64,19 @@ function expectations({ expectedConsole = [], expectedPageErrors = [] }) {
 }
 
 function validateOptions(options) {
-  assertKnownOptions(CALL, options, OPTIONS);
+  assertKnownOptions(CALL, options, OPTIONS, REMOVED_ACCEPTANCE_OPTIONS);
   const url = portalOrigin(options.origin);
   const nonEmpty = (value) => typeof value === 'string' && value.trim() !== '';
-  const { allowQuickViewReloads = false } = options;
-  if (typeof allowQuickViewReloads !== 'boolean')
-    throw new TypeError(`${CALL}: allowQuickViewReloads must be true or false.`);
+  const { strict = false } = options;
+  if (typeof strict !== 'boolean') throw new TypeError(`${CALL}: strict must be true or false.`);
   // The caller's entries are copied: changing them later does not change the observation.
   const expected = structuredClone({
-    expectedConsole: options.expectedConsole,
-    expectedPageErrors: options.expectedPageErrors,
+    expectedConsole: options.expectedConsole ?? [],
+    expectedPageErrors: options.expectedPageErrors ?? [],
   });
   expectations(expected);
   return {
+    guarded: checkSourceRoots(expected, options.sourceRoots),
     origin: url.origin,
     isLive: !LOOPBACK_HOSTS.includes(url.hostname),
     expected,
@@ -77,18 +87,22 @@ function validateOptions(options) {
       Number.isInteger,
       'HTTP statuses',
     ),
-    allowQuickViewReloads,
+    sourceRoots: options.sourceRoots,
+    strict,
   };
 }
 
 /** Reads of the local runtime that explain an abandoned request. Nothing they return is kept, and a failure explains nothing. */
 function runtimeEvidence(context, origin) {
-  const read = async (path, headers) => {
+  // Nothing is asked or awaited after `deadline`, where the wait that needs the answer ends.
+  const read = async (path, { headers, deadline = Infinity } = {}) => {
+    const left = Math.min(DEFAULT_TIMEOUT_MS, deadline - Date.now());
+    if (left <= 0) return null;
     try {
       const response = await fetch(new URL(path, origin), {
         headers,
         redirect: 'error',
-        signal: AbortSignal.timeout(DEFAULT_TIMEOUT_MS),
+        signal: AbortSignal.timeout(Math.ceil(left)),
       });
       return response.ok ? await response.json() : null;
     } catch {
@@ -96,13 +110,21 @@ function runtimeEvidence(context, origin) {
     }
   };
   return {
-    readAudit: () => read('/__sim/api/audit/export'),
+    readAudit: (deadline) => read('/__sim/api/audit/export', { deadline }),
+    /** The open and the last finished portal requests of the runtime; null when it does not say. */
+    requests: async (deadline) => requestReport(await read('/__sim/api/requests', { deadline })),
+    /** The switch and the applied ids of the runtime's local corrections; null when it does not say. */
+    async corrections(deadline) {
+      const state = await read('/__sim/api/state?summary=1', { deadline });
+      return state?.status?.corrections ? correctionsStamp(state.status.corrections) : null;
+    },
     /** The visitor this context is signed in as. The context's own cookies are sent, and none is changed. */
-    async currentIdentity() {
-      const cookies = await context.cookies(origin).catch(() => []);
-      const session = await read('/__sim/api/session', {
-        cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; '),
-      });
+    async currentIdentity(deadline = Infinity) {
+      const asked = context.cookies(origin).catch(() => []);
+      const { value: cookies } = await answerBy(asked, Math.min(deadline, Date.now() + DEFAULT_TIMEOUT_MS));
+      if (!cookies) return undefined;
+      const headers = { cookie: cookies.map(({ name, value }) => `${name}=${value}`).join('; ') };
+      const session = await read('/__sim/api/session', { headers, deadline });
       return session ? { contactId: session.contactId, roles: session.roles } : undefined;
     },
   };
@@ -123,8 +145,7 @@ async function busyIn(page, frame, selector, deadline) {
   }
 }
 
-async function visibleBusy(entries, selectors, deadline) {
-  const until = Math.max(deadline, Date.now() + BUSY_CHECK_MS);
+async function visibleBusy(entries, selectors, until) {
   const checks = entries
     // A new window that only saved a file has no document, and so no address and no element.
     .filter(({ page }) => !page.isClosed() && page.url() !== '')
@@ -149,6 +170,7 @@ const OPTIONAL_LISTS = [
   'navigationCancelledRequests',
   'noContentNavigations',
   'quickViewReplacements',
+  'quickViewRemovals',
 ];
 // The named lists only: an observation also holds the raw records its proofs need.
 function pageReport({ page, observer }, target, { failures, requests, responses }, settings) {
@@ -182,6 +204,7 @@ const FAILING_LISTS = [
   ['unmatchedExpectedPageErrors', 'unmatchedExpectedPageErrors'],
   ['observationErrors', 'observationErrors'],
 ];
+const STRICT_LISTS = [['allowancesNoLongerNeeded', 'allowancesNoLongerNeeded']];
 
 /**
  * Observes every page of a project-owned Chromium `context`, now open or opened later, under the pass rules of
@@ -197,12 +220,16 @@ export async function observeContext(
   if (typeof context?.pages !== 'function' || typeof context.newCDPSession !== 'function')
     requiredArgument(CALL, 'a Playwright browser context');
   const settings = validateOptions(options);
+  let unneeded = [];
+  // Without a guard nothing is awaited here: a page that opens right after the call is observed too.
+  if (settings.guarded)
+    ({ active: settings.expected, unneeded } = await applySourceGuards(settings.expected, settings.sourceRoots));
   const browserName = context.browser?.()?.browserType?.().name();
   if (browserName && browserName !== 'chromium')
     throw new Error(`${CALL} needs a Chromium browser; this context belongs to ${browserName}.`);
 
-  const { origin, isLive, busySelectors, allowedHttpStatuses, allowQuickViewReloads: pageReloads } = settings;
-  const evidence = runtimeEvidence(context, origin);
+  const { origin, isLive, busySelectors, allowedHttpStatuses } = settings;
+  const { corrections: readCorrections, requests: readRequests, ...evidence } = runtimeEvidence(context, origin);
   const downloads = new Set();
   let closing, final;
   const watched = watchPages(context, {
@@ -225,26 +252,46 @@ export async function observeContext(
   async function waitUntilSettled(timeout) {
     const started = Date.now();
     const deadline = started + timeout;
+    // No time to wait asks for one reading, which still needs an answer.
+    const until = timeout > 0 ? deadline : started + BUSY_CHECK_MS;
+    const look = () => visibleBusy(watched.open(), busySelectors, until);
+    const stillOpen = () => watched.all().flatMap(({ observer }) => observer.activePending());
+    const runtimeRequests = async () => (!isLive && stillOpen().length ? readRequests(until) : null);
+    /** The reading that is reported when the time runs out: it starts while there is time left for its answer. */
+    const lastLook = () => {
+      let timer;
+      const startsAt = deadline - Math.min(BUSY_CHECK_MS, timeout / 2);
+      const answer = new Promise((resolve) => {
+        timer = setTimeout(() => resolve(Promise.all([look(), runtimeRequests()])), Math.max(0, startsAt - Date.now()));
+      });
+      return { answer, cancel: () => clearTimeout(timer) };
+    };
     for (;;) {
       const before = watched.activity();
       await answerBy(watched.attached(), deadline);
+      const last = lastLook();
       const quiet = await Promise.all(watched.open().map(({ observer }) => observer.quiet(deadline)));
-      const busy = await visibleBusy(watched.open(), busySelectors, deadline);
-      const pending = watched.all().flatMap(({ observer }) => observer.activePending());
+      const inTime = Date.now() < deadline && !quiet.includes(false);
+      if (inTime) last.cancel();
+      const [busy, requests] = inTime ? [await look()] : await last.answer;
+      const pending = stillOpen();
       // Work that started while another page or a busy element was awaited is waited for too.
       const settled =
+        // At the limit the last reading of the busy selectors is older than the end of the requests.
+        (inTime || !timeout) &&
         quiet.every(Boolean) &&
         ![busy, pending].some((list) => list.length) &&
         !watched.arriving() &&
         watched.activity() === before;
       // A page that is not quiet used up the time, also where the clock of the process is still behind its timers. Another
       // round would find the deadline passed and ask the page no more.
-      if (settled || closing || quiet.includes(false) || Date.now() >= deadline)
+      if (settled || closing || quiet.includes(false) || Date.now() + POLL_MS >= deadline)
         return {
           settled,
           waitedMs: Date.now() - started,
           pendingRequests: pending.map(({ method, url, type, elapsedMs }) => ({ method, url, type, elapsedMs })),
           busy,
+          ...(pending.length && requests ? { runtimeRequests: requests } : {}),
         };
       await sleep(POLL_MS);
     }
@@ -254,48 +301,90 @@ export async function observeContext(
     const { observer } = entry;
     await observer.responsesRead(deadline);
     const target = { ...observer.observation };
-    const rules = { ...expected, allowedHttpStatuses, pageReloads };
+    const rules = { ...expected, allowedHttpStatuses, deadline };
     return pageReport(entry, target, await observer.classify(target, rules), settings);
   }
 
-  async function report() {
-    const deadline = Date.now() + DEFAULT_TIMEOUT_MS;
+  /**
+   * The report as of now. Everything it asks the pages and the runtime ends at `limit`. `judged` receives the observed
+   * pages in the order of its `pages`.
+   */
+  async function report({ limit, judged = [] }) {
+    // The busy elements are read last, also after something else did not answer.
+    const deadline = limit - BUSY_CHECK_MS;
     const unattached = (await answerBy(watched.attached(), deadline)).late;
-    const expected = expectations(settings.expected);
     // The pages with open requests are asked at the same time: those that do not answer are waited for once, together.
     const asked = isLive ? [] : watched.all().filter(({ observer }) => observer.active().length);
-    await Promise.all(asked.map(({ observer }) => observer.reconcilePending(deadline)));
+    const [corrections] = await Promise.all([
+      // The hosted site has no local corrections.
+      isLive ? null : readCorrections(deadline),
+      ...asked.map(({ observer }) => observer.reconcilePending(deadline)),
+    ]);
+    const { active, corrected } = applyCorrectedBy(settings.expected, corrections?.applied);
+    const expected = expectations(active);
     const pages = [];
     // One page after the other: the expected entries count their matches across the pages.
-    for (const entry of watched.all()) pages.push(await reportPage(entry, expected, deadline));
+    for (const entry of watched.all()) {
+      judged.push(entry);
+      pages.push(await reportPage(entry, expected, deadline));
+    }
     const summary = {
-      busy: await visibleBusy(watched.open(), busySelectors, 0),
+      busy: await visibleBusy(watched.open(), busySelectors, Math.min(Date.now() + BUSY_CHECK_MS, limit)),
       ...expectationReport(expected.expectedConsole, expected.expectedPageErrors),
+      ...(unneeded.length ? { allowancesNoLongerNeeded: unneeded } : {}),
+      ...(corrected.length ? { allowancesCorrected: corrected } : {}),
+      ...(corrections ? { corrections } : {}),
       observationErrors: [...watched.errors(), ...watched.unreported(), ...(unattached ? [UNANSWERED] : [])],
     };
     const failures = [
-      // A report about no page must not pass as a clean one.
-      ...(pages.length ? [] : ['pages']),
+      // A report about no page must not pass as a clean one. A page that stayed empty shows nothing of the portal.
+      ...(judged.some(({ observer }) => observer.showedDocument()) ? [] : ['pages']),
       ...new Set(pages.flatMap((page) => page.failures)),
-      ...FAILING_LISTS.filter(([list]) => summary[list]?.length).map(([, name]) => name),
+      ...[...FAILING_LISTS, ...(settings.strict ? STRICT_LISTS : [])]
+        .filter(([list]) => summary[list]?.length)
+        .map(([, name]) => name),
     ];
     // A copy: the lists of the open pages keep growing, and records carry unlisted proof data.
     return structuredClone({ passed: !failures.length, origin, failures, pages, ...summary });
   }
 
   async function stop() {
-    let ended, left;
-    try {
-      ended = await report();
-    } finally {
-      left = await watched.stop();
+    const judged = [];
+    const limit = Date.now() + DEFAULT_TIMEOUT_MS;
+    const [ended] = await Promise.allSettled([report({ limit: limit - CLEANUP_MS, judged })]);
+    // A page loses its own listeners before its scripts and browser session are removed. A crash on any
+    // judged page still counts until all the pages have finished that cleanup.
+    const crashed = new Set();
+    const onCrash = (page) => crashed.add(page);
+    for (const { page } of judged) page.on('crash', onCrash);
+    const left = await watched.stop(limit).finally(() => {
+      for (const { page } of judged) page.off('crash', onCrash);
+    });
+    if (ended.status === 'rejected') {
+      if (!left.length) throw ended.reason;
+      // Without a report the rejection is all the caller gets, so it names the pages too.
+      throw new Error(
+        `${CALL}: the final report failed (${redacted(String(ended.reason?.message))}). ${left.join(' ')}`,
+        {
+          cause: ended.reason,
+        },
+      );
     }
+    const { value } = ended;
+    const fail = (target, name) => (target.failures = [...new Set([...target.failures, name])]);
+    // A page can crash after its part of the report was made.
+    for (const [index, { page, observer }] of judged.entries())
+      if ((observer.crashed() || crashed.has(page)) && !value.pages[index].crashed) {
+        value.pages[index].crashed = true;
+        fail(value.pages[index], 'crashed');
+        fail(value, 'crashed');
+      }
     if (left.length) {
-      ended.passed = false;
-      ended.observationErrors = [...new Set([...ended.observationErrors, ...left])];
-      ended.failures = [...new Set([...ended.failures, 'observationErrors'])];
+      value.observationErrors = [...new Set([...value.observationErrors, ...left])];
+      fail(value, 'observationErrors');
     }
-    final = ended;
+    value.passed = !value.failures.length;
+    final = value;
   }
 
   /** The error of a page that is not fully observed after the time an attachment may take. */
@@ -323,14 +412,20 @@ export async function observeContext(
       if (closing) throw new Error('The context observation is closed.');
       return waitUntilSettled(timeout);
     },
-    /** The report as of now; after close(), the report as of closing. It does not wait for open requests. */
+    /**
+     * The report as of now; after close(), the final one. Only the final one holds what went wrong while the observation
+     * ended, so a verdict is read after close(). It does not wait for open requests. What does not answer, pages and
+     * runtime together, is waited for no longer than DEFAULT_TIMEOUT_MS.
+     */
     async result() {
       if (closing) await closing;
-      return final ?? report();
+      return final ?? report({ limit: Date.now() + DEFAULT_TIMEOUT_MS });
     },
     /**
-     * Stops the observation. It can be called again, and after the context was closed. It ends in bounded time: a page
-     * that does not answer keeps its page scripts and is one of the observationErrors.
+     * Stops the observation. It can be called again, and after the context was closed. The final report and the
+     * cleanup end within DEFAULT_TIMEOUT_MS together: a page that does not answer keeps its page scripts and is one of
+     * the observationErrors, and so is one that refuses. It rejects, as result() does then, only when the final report
+     * cannot be made.
      */
     close: () => (closing ??= stop()),
   };

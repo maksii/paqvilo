@@ -1,3 +1,5 @@
+import { sameName } from '../../mirage/lib/flow-property-names.mjs';
+
 // Bounded lexical checks only. This is not a complete WDL parser or evaluator.
 const opening = new Map([
   ['(', ')'],
@@ -23,6 +25,11 @@ function quotedEnd(text, start) {
   return -1;
 }
 
+// outputs(), body() and actions() find their action in any letter case (recorded 2026-12-31); items() is not recorded.
+function namesAction(reads, value, names) {
+  return names.has(value) || (reads !== 'items' && [...names].some((name) => sameName(name, value)));
+}
+
 function referenceAt(text, index, name, names) {
   if (!['body', 'outputs', 'actions', 'items'].includes(name.toLowerCase())) return false;
   let at = index;
@@ -33,7 +40,7 @@ function referenceAt(text, index, name, names) {
   const end = quotedEnd(text, at);
   if (end < 0) return false;
   const value = text.slice(at + 1, end - 1).replaceAll("''", "'");
-  return !names.has(value);
+  return !namesAction(name.toLowerCase(), value, names);
 }
 
 function* expressionTokens(text) {

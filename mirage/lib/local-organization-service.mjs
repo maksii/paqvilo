@@ -1,16 +1,20 @@
+import { inspect } from 'node:util';
 import { cloneStateData } from './state-clone.mjs';
 import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { DataError } from './data-error.mjs';
 import { executeBulkRecords, executeBulkRecordsAsync } from './plugin-bulk.mjs';
 import { associationBinding, executeAssociation, executeAssociationAsync } from './plugin-association.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
+import { fieldKind } from './dataverse-values.mjs';
 import { isElastic, recordKey } from './dataverse-elastic.mjs';
 import { odataToSdkQuery, sdkQueryParameters } from './plugin-query.mjs';
-import { sdkValueToRecord } from './plugin-sdk-values.mjs';
+import { rolePrivileges } from './dataverse-link-privileges.mjs';
+import { isOwnParties, listedParties } from './dataverse-activity-parties.mjs';
+import { canonicalSdkId, sdkValueToRecord } from './plugin-sdk-values.mjs';
 export { sdkValueToRecord };
 import { pluginStoreScope } from './plugin-execution-lifetime.mjs';
 import { withoutPrivileges } from './dataverse-security.mjs';
-import { assertParentCustomer, lookupReferenceTable, missingLookup } from './reference-target.mjs';
+import { assertParentCustomer, missingLookup, missingReference, writtenReferenceTable } from './reference-target.mjs';
 
 const fail = (message, code = 'LocalOrganizationServiceUnsupported', status = 501) => {
   throw new DataError(message, status, code);
@@ -60,11 +64,23 @@ const notFound = (store, entity, id) => {
 };
 const uuid = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const own = (o, k) => o != null && Object.hasOwn(o, k);
+const CHOICE_KINDS = new Set(['choice', 'multichoice']);
 const RESERVED_NAMES = new Set(['constructor', 'prototype', '__proto__']);
 
-function validateGraphReference(key, value, entity, values, { store, localIdentity, authorize }) {
+// The first sentence is the released text of this refusal, which a project may match.
+/** Refuses an object or a list that is no value, no reference and no related row. */
+export const unsupportedGraph = () =>
+  fail(
+    'Backend deep writes require an explicit security adapter. ' +
+      'The object value is no reference and no related row of the table.',
+  );
+
+function validateGraphReference(key, value, entity, values, { store, localIdentity, authorize, operation }) {
   const mapping = store.resolveMapping(entity);
-  value.logical_name = lookupReferenceTable(store, mapping, key, value.logical_name);
+  const write = { operation, columns: Object.keys(values) };
+  const table = writtenReferenceTable(store, mapping, key, { name: value.logical_name, id: value.id }, write);
+  if (!table) unsupportedGraph();
+  value.logical_name = table;
   const target = store.resolveMapping(value.logical_name);
   assertParentCustomer(mapping, key, target.logicalName);
   const partition = value.partitionid ?? values[`${key}pid`];
@@ -85,7 +101,19 @@ function validateGraphReference(key, value, entity, values, { store, localIdenti
     values[`${key}pid`] = null;
     return;
   }
-  throw missingLookup(mapping, key, target, value.id ?? reference);
+  throw missingLookup(mapping, key, target, value.id ?? reference, operation);
+}
+
+// A bound row that is missing is named by the schema name of its table, as in the records pipeline (recorded 2027-01-01, two runs,
+// for the contact of a party).
+const missingBound = (store, entity, id) => {
+  throw missingReference(store.resolveMapping(entity), id);
+};
+/** The entity set and the key that a lookup binding names, as [set, key]. */
+export function boundRow(binding) {
+  const match = /^\/?([a-z]\w*)\((.+)\)$/i.exec(binding ?? '');
+  if (!match) fail('Unsupported backend lookup binding.');
+  return [match[1], match[2]];
 }
 
 /* NOSONAR: single-pass routine, splitting it would change shared state */ function validateGraphValue(
@@ -93,19 +121,19 @@ function validateGraphReference(key, value, entity, values, { store, localIdenti
   value,
   entity,
   values,
-  { store, localIdentity, rawGet, isChoiceList, invalidChoice, authorize },
+  { store, localIdentity, rawGet, isChoiceList, invalidChoice, authorize, operation, rolesDecide },
 ) {
   if (key.endsWith('@odata.bind')) {
     for (const binding of [value].flat()) {
       if (binding === null) continue;
-      const match = /^\/?([a-z]\w*)\((.+)\)$/i.exec(binding ?? '');
-      if (!match) fail('Unsupported backend lookup binding.');
-      rawGet(match[1], match[2]);
+      rawGet(...boundRow(binding), missingBound);
     }
     return;
   }
-  if (value && typeof value === 'object' && value.logical_name && (value.id || value.keyAttributes)) {
-    validateGraphReference(key, value, entity, values, { store, localIdentity, authorize });
+  // An empty name is recorded for a Create and an Update.
+  const named = value?.logical_name || (value?.logical_name === '' && operation);
+  if (typeof value === 'object' && named && (value.id || value.keyAttributes)) {
+    validateGraphReference(key, value, entity, values, { store, localIdentity, authorize, operation });
     return;
   }
   if (Array.isArray(value) && isChoiceList(entity, key)) {
@@ -114,8 +142,35 @@ function validateGraphReference(key, value, entity, values, { store, localIdenti
       fail('Backend choices require source-valid Int32 option values.');
     return;
   }
-  if (value && typeof value === 'object' && !isExactNumeric(value))
-    fail('Backend deep writes require an explicit security adapter.');
+  if (!value || typeof value !== 'object' || isExactNumeric(value)) return;
+  const relationship = operation && relatedNavigation(store, entity, key);
+  if (!relationship) unsupportedGraph();
+  // The records pipeline refuses the related rows of an update, except the parties of an activity, and checks the roles of a
+  // Dataverse user on each row. Explicit grants are checked here: Create on the table of a related row, and its own values.
+  // The parties of an activity need no grant of their own: the one on the activity (create or update) was checked.
+  if (rolesDecide) return;
+  const partOfRow = isOwnParties(relationship);
+  for (const row of [value].flat()) {
+    if (!row || typeof row !== 'object') unsupportedGraph();
+    if (!partOfRow) authorize(relationship.entity, 'create', row);
+    for (const [name, item] of Object.entries(row))
+      validateGraphValue(name, item, relationship.entity, row, {
+        store,
+        localIdentity,
+        rawGet,
+        isChoiceList,
+        invalidChoice,
+        authorize,
+        operation: 'create',
+      });
+  }
+}
+// The relationship a body key names, when its value is a related row or a list of them. A choice column holds option values
+// only: an object in it is never a related row, also when a relationship has the name of the column.
+function relatedNavigation(store, entity, key) {
+  if (key.includes('@') || CHOICE_KINDS.has(fieldKind(store.fieldDefinition(entity, key)))) return null;
+  const relationships = store.relationshipsFor(store.resolveMapping(entity), { dataverse: true });
+  return own(relationships, key) ? relationships[key] : null;
 }
 
 // Whether plain query options reach past the root table's own fields: an aggregate, or a navigation path.
@@ -264,8 +319,6 @@ function storeKeyOf(store, entity, target, partitionId) {
 
 // assign and share are the SDK Assign and sharing privileges (prvAssign, prvShare); principals.authorize maps them by name.
 const OPERATIONS = new Set(['read', 'create', 'update', 'delete', 'associate', 'disassociate', 'assign', 'share']);
-// The privilege an association checks on the row, as the Web API's $ref routes do.
-const ROLE_OPERATION = { associate: 'appendto', disassociate: 'appendto' };
 const BULK_MESSAGES = new Set(['CreateMultiple', 'UpdateMultiple']);
 const tableName = (value) => /^[a-z][a-z0-9_]*$/i.test(value ?? '');
 const evidenced = (value) => typeof value === 'string' && Boolean(value.trim());
@@ -273,18 +326,21 @@ const evidenced = (value) => typeof value === 'string' && Boolean(value.trim());
 // Microsoft.Dynamics.CRM.<name>.
 export const messageName = (name) => String(name).replace(/^Microsoft\.Dynamics\.CRM\./i, '');
 const messageKey = (name) => messageName(name).toLowerCase();
-/** The check before a profile executes a message. The security roles of a Dataverse user (and SYSTEM) decide inside the
+/** Whether a profile may execute a message at all. The security roles of a Dataverse user (and SYSTEM) decide inside the
  * message, as on the Web API: its execute privilege and the rows it reads and writes. Any other profile needs a grant that
  * names the message. */
-export function authorizeMessage(profile, name) {
-  if (profile.dataverseSecurity) return;
-  const granted = profile.grants.some(
+export const holdsMessageGrant = (profile, name) =>
+  Boolean(profile.dataverseSecurity) ||
+  profile.grants.some(
     (grant) =>
       typeof grant.message === 'string' &&
       messageKey(grant.message) === messageKey(name) &&
       grant.operations.includes('execute'),
   );
-  if (!granted) fail(`Local backend profile denied execute on ${name}.`, 'LocalBackendPermissionDenied', 403);
+/** The check before a profile executes a message. */
+export function authorizeMessage(profile, name) {
+  if (!holdsMessageGrant(profile, name))
+    fail(`Local backend profile denied execute on ${name}.`, 'LocalBackendPermissionDenied', 403);
 }
 // A message grant ({ message, operations: ['execute'] }) authorizes executeMessageInternal (dataverse-customapi.mjs).
 const messageGrant = (grant) =>
@@ -295,13 +351,27 @@ const messageGrant = (grant) =>
   grant.operations.length > 0 &&
   grant.operations.every((op) => op === 'execute') &&
   grant.predicate === undefined;
-const invalidGrant = (grant) =>
-  !messageGrant(grant) &&
-  (!grant ||
-    !tableName(grant.entity) ||
-    !Array.isArray(grant.operations) ||
-    grant.operations.some((op) => !OPERATIONS.has(op)) ||
-    (grant.predicate !== undefined && typeof grant.predicate !== 'function'));
+// Append and Append To are privileges of a role. An explicit grant has no such operation: a bind needs Read on the bound row.
+const BIND_PRIVILEGE = /^append(?:to)?$/i;
+/** What is wrong with a grant of a backend profile, with the value and the allowed ones; null for a valid grant. */
+function grantProblem(grant) {
+  if (messageGrant(grant)) return null;
+  if (!grant || typeof grant !== 'object')
+    return `${inspect(grant)} is not { entity, operations } or { message, operations: ['execute'] }.`;
+  const { entity, message, operations, predicate } = grant;
+  if (message !== undefined && entity === undefined)
+    return `a grant on message ${inspect(message)} needs the message name and operations: ['execute'], without a predicate.`;
+  if (!tableName(entity)) return `entity ${inspect(entity)} is not the logical name of a table.`;
+  if (!Array.isArray(operations)) return `operations of ${entity} is ${inspect(operations)}, not a list.`;
+  const unknown = operations.find((op) => !OPERATIONS.has(op));
+  if (operations.some((op) => !OPERATIONS.has(op))) {
+    const hint = BIND_PRIVILEGE.test(unknown) ? ' To bind a row, grant read on the table of that row.' : '';
+    return `operation ${inspect(unknown)} on ${entity} is unknown. Allowed: ${[...OPERATIONS].join(', ')}.${hint}`;
+  }
+  if (predicate !== undefined && typeof predicate !== 'function')
+    return `predicate of ${entity} is ${inspect(predicate)}, not a function.`;
+  return null;
+}
 const invalidBulkTable = (table) =>
   !table ||
   !tableName(table.entity) ||
@@ -362,7 +432,8 @@ export function validateServiceProfile(profile) {
       409,
     );
   for (const grant of profile.grants) {
-    if (invalidGrant(grant)) fail('Invalid local backend grant.', 'LocalBackendIdentityRequired', 409);
+    const problem = grantProblem(grant);
+    if (problem) fail(`Invalid local backend grant: ${problem}`, 'LocalBackendIdentityRequired', 409);
   }
   if (
     profile.privileges !== undefined &&
@@ -402,17 +473,17 @@ function assertPairMessage(logical, operation) {
   );
 }
 // The security roles of a Dataverse user decide.
-function authorizeRoles(store, user, entity, operation, { row, pair }) {
+function authorizeRoles(store, user, entity, operation, { row, pair, privilegeOnly = operation === 'create' }) {
   const principals = store.recordPipeline?.organizationApi?.principals;
   if (!principals)
     fail('A Dataverse run-as user needs the organization security model.', 'LocalBackendIdentityRequired', 409);
   // The owner of a new row is tested by the record pipeline (authorizeOwner), after the PreValidation steps.
-  for (const asked of pair ? ['append', 'appendto'] : [ROLE_OPERATION[operation] ?? operation])
+  for (const asked of rolePrivileges(operation, { pair }))
     principals.authorize({
       user,
       entity,
       operation: asked,
-      ...(operation === 'create' ? { privilegeOnly: true } : { row }),
+      ...(privilegeOnly ? { privilegeOnly } : { row }),
     });
 }
 /** One explicit local backend grant check (the SDK service and the organization entries a flow connector calls with the
@@ -439,6 +510,39 @@ export function authorizeGrant(store, profile, entity, operation, row, { link = 
   if (!grants.some((g) => !g.predicate || g.predicate(cloneStateData(row), operation) === true))
     fail(`Local backend profile denied ${operation} on ${logical}.`, 'LocalBackendPermissionDenied', 403);
   return logical;
+}
+
+/** Whether a profile may do the operation on the table at all, whatever the row (authorizeGrant decides for one row). */
+export function holdsGrant(store, profile, entity, operation) {
+  const mapping = store.resolveMapping(entity);
+  const security = profile.dataverseSecurity;
+  if (!security)
+    return profile.grants.some((g) => g.entity === mapping.logicalName && g.operations.includes(operation));
+  if (security === 'system' || withoutPrivileges(mapping)) return true;
+  try {
+    authorizeRoles(store, security, mapping.logicalName, operation, { privilegeOnly: true });
+    return true;
+  } catch (error) {
+    if (!error.code) throw error;
+    return false;
+  }
+}
+
+/**
+ * How far a grant that holdsGrant confirms reaches: null for every row of the table, else { depth, ownRow } as privilegeReach of
+ * the security model answers it, with the depth 'Predicate' for explicit grants that each have a predicate.
+ */
+export function grantReach(store, profile, entity, operation) {
+  const mapping = store.resolveMapping(entity);
+  const security = profile.dataverseSecurity;
+  if (!security) {
+    const grants = profile.grants.filter((g) => g.entity === mapping.logicalName && g.operations.includes(operation));
+    return grants.length && grants.every((g) => g.predicate) ? { depth: 'Predicate', ownRow: false } : null;
+  }
+  if (security === 'system' || withoutPrivileges(mapping)) return null;
+  const { principals } = store.recordPipeline.organizationApi;
+  const [asked] = rolePrivileges(operation);
+  return principals.privilegeReach({ user: security, entity: mapping.logicalName, operation: asked });
 }
 
 /** Reports each effect of a synchronous record write that fails after the write returned (dataverse-records.mjs drive). */
@@ -557,9 +661,9 @@ export function localOrganizationService(store, profile, records, { diagnostic =
   // A virtual table's synchronous provider read ({ rows }), or null when the table is read locally.
   const virtualRead = (entity, options) =>
     records?.virtualProviders?.readSync(context(), store.resolveMapping(entity).logicalName, options) ?? null;
-  const rawGet = (entity, id) => {
+  const rawGet = (entity, id, missing = notFound) => {
     const row = store.get(entity, id, localIdentity, { skipPluginRead: true });
-    if (!row) notFound(store, entity, id);
+    if (!row) missing(store, entity, id);
     authorize(entity, 'read', row);
     return row;
   };
@@ -599,7 +703,9 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     option < -2147483648 ||
     option > 2147483647 ||
     (options?.length && !options.some((allowed) => Number(allowed.value) === option));
-  const writeGraph = (values, entity) => {
+  // `operation` is 'create' or 'update'; an elastic Upsert and a bulk message pass none, because the refusals of their
+  // references are not recorded.
+  const writeGraph = (values, entity, operation) => {
     for (const [key, value] of Object.entries(values ?? {}))
       validateGraphValue(key, value, entity, values, {
         store,
@@ -608,15 +714,27 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         isChoiceList,
         invalidChoice,
         authorize,
+        operation,
+        rolesDecide: Boolean(records && profile.dataverseSecurity),
       });
   };
+  // The party lists of an activity (an email's to) as its collection of parties, which the records pipeline writes.
+  const withParties = (entity, columns, id = null) =>
+    records
+      ? listedParties(
+          store,
+          store.resolveMapping(entity).logicalName,
+          columns ?? {},
+          id && canonicalSdkId(id?.id ?? id?.value ?? id),
+        )
+      : columns;
   // The explicit-grant checks of a write, shared by the synchronous and asynchronous drives; answer the store key.
-  const prepareCreate = (entity, values, sdkCreateId) => {
+  const prepareCreate = (entity, values, sdkCreateId, operation = 'create') => {
     const seeded = sdkCreateId && sdkCreateId !== '00000000-0000-0000-0000-000000000000';
     authorize(entity, 'create', seeded ? { ...values, [store.resolveMapping(entity).idColumn]: sdkCreateId } : values);
-    writeGraph(values, entity);
+    writeGraph(values, entity, operation);
   };
-  const prepareUpdate = (entity, id, values) => {
+  const prepareUpdate = (entity, id, values, operation = 'update') => {
     const key = storeKeyOf(store, entity, id, values.partitionid);
     const previous = store.get(entity, key, localIdentity, { skipPluginRead: true });
     if (!previous) notFound(store, entity, id);
@@ -624,7 +742,7 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       authorize(entity, 'update', previous);
       authorize(entity, 'update', ownedAsBefore({ ...previous, ...values }, previous));
     });
-    writeGraph(values, entity);
+    writeGraph(values, entity, operation);
     return key;
   };
   const prepareRemove = (entity, id, partitionId) => {
@@ -782,6 +900,13 @@ export function localOrganizationService(store, profile, records, { diagnostic =
       admit(tables);
       const backendRowsFilter = (logical, row) =>
         (grants.get(logical) ?? []).some((g) => !g.predicate || g.predicate(cloneStateData(row), 'read') === true);
+      // A List rows filter beside FetchXML is still a query operand under the caller's column permissions.
+      if (options.rootODataFilter)
+        records?.secureInternal?.(context(), tables[0], {
+          params: { $filter: options.rootODataFilter },
+          unmask,
+          sdk: true,
+        });
       const secured = records?.secureInternal?.(context(), tables[0], { fetchXml: xml, unmask, sdk: true }) ?? {};
       return store.fetchXml(
         xml,
@@ -807,7 +932,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         },
       );
     },
-    create(entity, values, { responseToken, sdkCreateId } = {}) {
+    create(entity, columns, { responseToken, sdkCreateId } = {}) {
+      const values = withParties(entity, columns);
       prepareCreate(entity, values, sdkCreateId);
       return effectiveWrite(entity, 'create', (authorizeEffectiveWrite) =>
         store.sdkMutation(() =>
@@ -815,7 +941,9 @@ export function localOrganizationService(store, profile, records, { diagnostic =
             ? internal('create', entity, (options) =>
                 records.createInternal(context(), entity, values, {
                   ...options,
+                  relatedRows: true,
                   writeOptions: {
+                    platformParties: true,
                     sdkResponseToken: responseToken,
                     sdkCreateId,
                     authorizeEffectiveWrite,
@@ -833,7 +961,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         ),
       );
     },
-    update(entity, id, values, { responseToken, ifMatch, concurrencyBehavior } = {}) {
+    update(entity, id, columns, { responseToken, ifMatch, concurrencyBehavior } = {}) {
+      const values = withParties(entity, columns, id);
       const key = prepareUpdate(entity, id, values);
       return effectiveWrite(entity, 'update', (authorizeEffectiveWrite) =>
         store.sdkMutation(() =>
@@ -841,7 +970,9 @@ export function localOrganizationService(store, profile, records, { diagnostic =
             ? internal('update', entity, (options) =>
                 records.updateInternal(context(), entity, key, values, {
                   ...options,
+                  relatedRows: true,
                   writeOptions: {
+                    platformParties: true,
                     sdkResponseToken: responseToken,
                     authorizeEffectiveWrite,
                     sdkFromSandbox: requestOptions.sdkFromSandbox === true,
@@ -864,8 +995,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     // Update. Answers { created, row }, a promise of it with awaitIo.
     elasticUpsert(entity, target, values, { responseToken, awaitIo = false } = {}) {
       const key = sdkRecordKey(store, entity, target, values.partitionid);
-      if (store.get(entity, key, localIdentity, { skipPluginRead: true })) prepareUpdate(entity, target, values);
-      else prepareCreate(entity, values, target.id);
+      if (store.get(entity, key, localIdentity, { skipPluginRead: true })) prepareUpdate(entity, target, values, null);
+      else prepareCreate(entity, values, target.id, null);
       const writeOptions = {
         sdkResponseToken: responseToken,
         sdkFromSandbox: requestOptions.sdkFromSandbox === true,
@@ -943,7 +1074,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
     // The same writes on the asynchronous pipeline (a flow Dataverse action or an awaited CLR SDK call): the internal entries without sync, inside one awaited SDK savepoint (store.sdkMutationAsync), so a
     // synchronous service endpoint step's post is awaited in process (never on the synchronous I/O bridge) and the
     // afterWrite hooks finish before the call returns. Each answers a promise of the stored row.
-    createAsync(entity, values, { responseToken, sdkCreateId } = {}) {
+    createAsync(entity, columns, { responseToken, sdkCreateId, upsert = false } = {}) {
+      const values = withParties(entity, columns);
       prepareCreate(entity, values, sdkCreateId);
       return effectiveWrite(entity, 'create', (authorizeEffectiveWrite) =>
         store.sdkMutationAsync(() =>
@@ -951,7 +1083,10 @@ export function localOrganizationService(store, profile, records, { diagnostic =
             ? records.createInternal(context(), entity, values, {
                 authorized: true,
                 authorizeOwner,
+                relatedRows: true,
+                upsert,
                 writeOptions: {
+                  platformParties: true,
                   sdkResponseToken: responseToken,
                   sdkCreateId,
                   authorizeEffectiveWrite,
@@ -968,7 +1103,8 @@ export function localOrganizationService(store, profile, records, { diagnostic =
         ),
       );
     },
-    updateAsync(entity, id, values, { responseToken, ifMatch, concurrencyBehavior } = {}) {
+    updateAsync(entity, id, columns, { responseToken, ifMatch, concurrencyBehavior } = {}) {
+      const values = withParties(entity, columns, id);
       const key = prepareUpdate(entity, id, values);
       return effectiveWrite(entity, 'update', (authorizeEffectiveWrite) =>
         store.sdkMutationAsync(() =>
@@ -976,7 +1112,9 @@ export function localOrganizationService(store, profile, records, { diagnostic =
             ? records.updateInternal(context(), entity, key, values, {
                 authorized: true,
                 authorizeOwner,
+                relatedRows: true,
                 writeOptions: {
+                  platformParties: true,
                   sdkResponseToken: responseToken,
                   sdkFromSandbox: requestOptions.sdkFromSandbox === true,
                   authorizeEffectiveWrite,

@@ -646,6 +646,8 @@ export async function startAgentServer({
     },
     // The Mirage that served this target when the session started (mirage-identity.mjs), or null.
     mirage: cfg.mirageIdentity ? identitySummary(cfg.mirageIdentity) : null,
+    // How many local corrections the hosted site has, none of which Lense applies (hosted-corrections.mjs).
+    ...(cfg.localCorrections ? { corrections: cfg.localCorrections } : {}),
     baseline: {
       spec: session.baseline.spec,
       requested: cfg.site.markup?.requestedBaseline ?? session.baseline.spec,
@@ -1086,6 +1088,8 @@ export async function startAgentServer({
   });
   server.requestTimeout = 10_000;
   server.headersTimeout = 5000;
+  // Not keepIdleConnections: idle connections would hold the capped slots for good. Node announces the timeout, and
+  // Node's fetch, which `lense agent` uses, does not reuse a connection this short-lived, so no request races the close.
   server.keepAliveTimeout = 1000;
   server.maxRequestsPerSocket = 100;
   server.maxConnections = 32;

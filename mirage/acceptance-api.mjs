@@ -1,4 +1,4 @@
-export { runAcceptance } from './acceptance.mjs';
+export { runAcceptance, waitForRecords } from './acceptance.mjs';
 export { sweepForProgram as renderSweep } from './render-sweep.mjs';
 export { observeContext } from './lib/context-observer.mjs';
 export { assertLocalRuntime } from './lib/local-runtime.mjs';

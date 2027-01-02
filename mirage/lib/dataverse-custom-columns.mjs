@@ -69,8 +69,6 @@ function addNumber(facts, mapping, name, dataverseType) {
   const number = stated[name]?.ColumnNumber ?? columnNumberAfter(last, dataverseType);
   facts.columnNumbers = { ...facts.columnNumbers, [name]: number };
   facts.lastColumnNumber = Math.max(last, number);
-  // A column that the metadata API made before columns had numbers.
-  if (facts.attributes?.[name]) facts.attributes[name].ColumnNumber = number;
 }
 
 /** Numbers the columns that the Solutions (`schema`) and the metadata API added to standard tables. */
@@ -113,12 +111,6 @@ export function keepKeyFacts(state, logical, { name, attributes, deactivated, as
     ...facts.keys,
     [name]: { attributes: [...attributes], ...(deactivated && { deactivated }), ...(asyncJob && { asyncJob }) },
   };
-}
-
-/** The same for every deactivated key of a state whose earlier version kept this on the mapping only. */
-export function keepDeactivatedKeys(state) {
-  for (const [logical, mapping] of untrackedEntries(state.mappings ?? {}))
-    for (const key of mapping?.alternateKeys ?? []) if (key.deactivated) keepKeyFacts(state, logical, key);
 }
 
 // A key the source no longer has, or has with other columns, is another key: what was kept for it goes.

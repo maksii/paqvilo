@@ -1499,6 +1499,18 @@ test('HTTP: shell capture persists a complete profile and preserves it on captur
     },
   });
   assert.deepEqual(app.store.snapshot().simulator.shellProfile, report.shellProfile);
+  // Without the shell only the editor is read: no page is requested, and the captured shell stays.
+  requests.length = 0;
+  response = await call('/__sim/api/assets/capture-shell', 'POST', { path: '/workspace/', shell: false });
+  assert.equal(response.status, 200);
+  assert.deepEqual(requests, []);
+  assert.deepEqual(app.store.snapshot().simulator.shellProfile, report.shellProfile);
+  response = await call('/__sim/api/assets/capture-shell', 'POST', {
+    path: '/workspace/',
+    shell: false,
+    richText: false,
+  });
+  assert.equal(response.status, 400);
   broken = 'wrong-role';
   response = await call('/__sim/api/assets/capture-shell', 'POST', { path: '/workspace/' });
   assert.equal(response.status, 409);

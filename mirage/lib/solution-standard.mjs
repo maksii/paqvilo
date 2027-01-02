@@ -399,6 +399,78 @@ const MANY_TO_MANY = [
   ],
 ];
 
+// The tables whose connection relationships the connection references list (Many-to-One relationships of record1id and
+// record2id). A custom table says itself that it has them (IsConnectionsEnabled).
+const CONNECTED_TABLES = new Map([
+  ...[
+    'account',
+    'activitypointer',
+    'adx_invitation',
+    'adx_inviteredemption',
+    'appointment',
+    'contact',
+    'email',
+    'fax',
+    'goal',
+    'knowledgearticle',
+    'knowledgebaserecord',
+    'letter',
+    'mspp_publishingstatetransitionrule',
+    'mspp_shortcut',
+    'mspp_website',
+    'phonecall',
+    'position',
+    'processsession',
+    'recurringappointmentmaster',
+    'socialactivity',
+    'socialprofile',
+    'systemuser',
+    'task',
+    'team',
+    'territory',
+  ].map((table) => [table, PA]),
+  ...[
+    'campaign',
+    'campaignactivity',
+    'competitor',
+    'contract',
+    'entitlement',
+    'equipment',
+    'incident',
+    'invoice',
+    'lead',
+    'list',
+    'opportunity',
+    'pricelevel',
+    'product',
+    'quote',
+    'resourcegroup',
+    'salesorder',
+    'serviceappointment',
+  ].map((table) => [table, D365]),
+]);
+// The two documented names that are not <table>_connections.
+const CONNECTION_NAMES = { knowledgebaserecord: 'KnowledgeBaseRecord_connections', position: 'position_connection' };
+const MERGED_CONNECTIONS = new Set(['account', 'contact', 'lead', 'socialprofile']);
+
+/** The reference page that lists the connection relationships of a standard table; undefined for any other table. */
+export const connectionReference = (logicalName) =>
+  CONNECTED_TABLES.has(logicalName) ? `${CONNECTED_TABLES.get(logicalName)}connection` : undefined;
+/** The schema name of a table's connection relationship, without the 1 (record1id) or 2 (record2id) at its end. */
+export const connectionRelationshipName = (logicalName) =>
+  CONNECTION_NAMES[logicalName] ?? `${logicalName}_connections`;
+/** The documented cascade of a table's connection relationships. */
+export const connectionCascade = (logicalName) => ({
+  assign: 'NoCascade',
+  delete: logicalName === 'systemuser' ? 'NoCascade' : 'Cascade',
+  archive: 'NoCascade',
+  merge: MERGED_CONNECTIONS.has(logicalName) ? 'Cascade' : 'NoCascade',
+  reparent: 'NoCascade',
+  share: 'NoCascade',
+  unshare: 'NoCascade',
+  rollupView: 'NoCascade',
+});
+
 /** Self-referencing relationships that are hierarchy-enabled by default (IsHierarchical). */
 export const HIERARCHICAL_STANDARD = new Set(['account_parent_account', 'user_parent_user']);
 /** The Learn page of a standard table. */

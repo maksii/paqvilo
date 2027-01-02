@@ -1,13 +1,19 @@
 #!/usr/bin/env node
 import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
-import { parseToolArgs } from './tool-options.mjs';
-import { assertToolOptions, toolArguments } from './tool-registry.mjs';
+import { assertToolPaths, inventoryInputs, parseToolArgs } from './tool-options.mjs';
+import { mirageToolUsage, toolArguments } from './tool-registry.mjs';
 import { createHash } from 'node:crypto';
 import { realpath } from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { importPortal } from './lib/importer.mjs';
+import {
+  correctedField,
+  correctedNote,
+  importForInventory,
+  inventoryStateLines,
+  inventoryStateNote,
+} from './lib/inventory-source.mjs';
 import { printable } from '../lense/printable.mjs';
 
 function literalLinkMetrics(body) {
@@ -61,9 +67,10 @@ function inventoryBlock(source) {
   return { queryBlocks, roots, unresolvedBlocks, maxLinks, maxLinkDepth };
 }
 
-export async function inventoryPortalQueries(portalRoot) {
+export async function inventoryPortalQueries(portalRoot, { source: given, ...state } = {}) {
   const root = await realpath(path.resolve(portalRoot));
-  const portal = await importPortal(root);
+  const imported = given ?? (await importForInventory(root, state));
+  const { portal, deploymentProfile, corrections } = imported;
   const templates = [
     ...new Map(
       Object.values(portal.templates).map((template) => [
@@ -92,6 +99,7 @@ export async function inventoryPortalQueries(portalRoot) {
       sourceHash: createHash('sha256')
         .update(String(template.source ?? ''))
         .digest('hex'),
+      ...correctedField(template.metadata, 'source'),
     });
     const result = inventoryBlock(source);
     queryBlocks += result.queryBlocks;
@@ -103,6 +111,8 @@ export async function inventoryPortalQueries(portalRoot) {
   return {
     portalRoot: root,
     format: portal.format,
+    deploymentProfile,
+    corrections,
     sourceFiles: templates.length,
     sourceFingerprint: createHash('sha256').update(JSON.stringify(sources)).digest('hex'),
     sources,
@@ -112,26 +122,31 @@ export async function inventoryPortalQueries(portalRoot) {
     maxLiteralNestedLinkDepth: maxLinkDepth,
     unresolvedOrDynamicBlocks: unresolvedBlocks,
     staticInventoryComplete: unresolvedBlocks === 0,
-    note: 'Static web-template FetchXML only. Liquid-generated XML, included templates, forms, lists, and runtime calls are outside this inventory. Source records and file paths come from the standard/enhanced portal importer.',
+    note: `Static web-template FetchXML only. Liquid-generated XML, included templates, forms, lists, and runtime calls are outside this inventory. Source records and file paths come from the standard/enhanced portal importer. ${inventoryStateNote(imported)}`,
   };
 }
 
 async function main(args) {
   const values = parseToolArgs('query-inventory', args);
-  assertToolOptions('query-inventory', values);
-  const { portal, json } = values;
-  const result = await inventoryPortalQueries(portal);
+  const { json } = values;
+  if (!(values.portal || values.config || values.site)) throw new Error(mirageToolUsage('query-inventory'));
+  assertToolPaths('query-inventory', values);
+  const { sourceDir, state } = await inventoryInputs(values);
+  const result = await inventoryPortalQueries(sourceDir, state);
   if (json) console.log(JSON.stringify(reportResult(result), null, 2));
   else {
     console.log(printable(`Portal source: ${result.portalRoot}`));
+    for (const line of inventoryStateLines(result)) console.log(printable(line));
     console.log(`Imported web templates (${result.format}): ${result.sourceFiles}`);
+    for (const source of result.sources.filter(({ correctedBy }) => correctedBy !== undefined))
+      console.log(printable(`  ${source.name}${correctedNote(source)}`));
     console.log(`Source fingerprint: ${result.sourceFingerprint}`);
     console.log(`Literal FetchXML blocks: ${result.literalFetchXmlBlocks}`);
     console.log(`Distinct literal root entities: ${result.literalRootEntities}`);
     console.log(`Maximum literal links per block: ${result.maxLiteralLinkEntitiesPerBlock}`);
     console.log(`Maximum nested literal link depth: ${result.maxLiteralNestedLinkDepth}`);
     console.log(`Unresolved or dynamic blocks: ${result.unresolvedOrDynamicBlocks}`);
-    console.log(result.note);
+    console.log(printable(result.note));
   }
 }
 

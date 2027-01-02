@@ -85,12 +85,13 @@ test(
     const manifest = { name: 'invented-sdk', version: '1.0.0' };
     await fs.writeFile(path.join(pkg, 'package.json'), JSON.stringify(manifest));
     await fs.writeFile(path.join(pkg, 'index.js'), 'export default 1;');
-    // A contributor's personal .npmrc (registry, cache, offline, package-lock) must not change what npm does here.
+    // A contributor's personal .npmrc (registry, cache, offline, package-lock) must not change what npm does here,
+    // and neither must the log level of the caller: `npm run --silent` would hide the error that is asserted below.
     const userconfig = path.join(root, 'absent.npmrc');
     const run = (args, cwd) =>
       exec(process.execPath, [npm, ...args], {
         cwd,
-        env: { ...process.env, npm_config_userconfig: userconfig },
+        env: { ...process.env, npm_config_userconfig: userconfig, npm_config_loglevel: 'error' },
         windowsHide: true,
       });
     const packed = packedPackage(

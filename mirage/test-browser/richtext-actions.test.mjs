@@ -72,6 +72,9 @@ test('every mode reaches an editor that stands in the page', async (t) => {
     assert.equal(await page.inputValue('#summary'), JSON.stringify(text));
     await assertRichText(page, 'summary', text, { mode });
   }
+  await assert.rejects(assertRichText(page, 'summary', ''), /Visible rich text value did not match/);
+  await editRichText(page, 'summary', '');
+  await assertRichText(page, 'summary', '');
   await assert.rejects(editRichText(page, 'summary', 'x', { mode: 'other' }), /Unsupported rich text control mode/);
 });
 

@@ -1,5 +1,6 @@
 import { bindSiteSettings, effectiveEnvironmentVariables } from './secret-resolver.mjs';
 import { validatePortalOverrides } from './portal-override-validation.mjs';
+import { boundPlatformFacts } from './portal-facts.mjs';
 export { validatePortalOverrides };
 
 const truth = (value) => value === true || value === 1 || (typeof value === 'string' && value.toLowerCase() === 'true');
@@ -24,7 +25,9 @@ export async function bindPortalEnvironment(
     effectiveEnvironmentVariables(state),
     { resolver, principalId, diagnostic },
   );
-  return { ...source, settings, secretSettingNames: [...secretNames] };
+  const portal = { ...source, settings, secretSettingNames: [...secretNames] };
+  if (source.platformFacts) portal.platformFacts = boundPlatformFacts(source.platformFacts, settings, secretNames);
+  return portal;
 }
 
 // ---- names of site settings and content snippets

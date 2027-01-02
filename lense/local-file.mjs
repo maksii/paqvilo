@@ -86,6 +86,16 @@ function fileNumber(file) {
   return stat?.ino ? identity(stat) : null;
 }
 
+/** The bytes of a file, or null when there is none: one read, so that the file cannot go between a check and the read. */
+export function readIfPresent(file) {
+  try {
+    return fs.readFileSync(file);
+  } catch (error) {
+    if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+    throw error;
+  }
+}
+
 /** Whether a file, or a link to one, is at the path; false for what cannot be read. */
 export function isFile(file) {
   try {

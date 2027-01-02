@@ -103,13 +103,16 @@ Each site commits its dataset batch together. A failed generator leaves that sit
 preserves earlier sites' successful batches. Fix the generator and restart to resume. Shared slices run once per ID in `provenance.datasetSlices`. Give website-specific
 permissions and memberships distinct IDs. In `mirage status --json`, each listener's `runtime.startupPreset.datasets`
 lists the requested slices present at startup. Its `appliedDatasets` lists those this listener added on this launch.
+[Temporary datasets](data-packs.md#temporary-datasets) that no site of the organization names are taken back.
 
 All companions start after the last listener is ready. Services receive their owning portal and administration
 origins, and share the organization's Dataverse and authority origins. Companion names are local to each site.
 Use distinct URL prefixes when routing to different services. A conflicting rewrite rejects startup before
 launching children. A failed service stops the whole service group. Check `startupPreset.companionServices`
 on each service owner and `startupPreset.organizationCompanions` on any member. Starting again through another
-member reuses its running listener when the profile, sources and organization settings match.
+member reuses its running listener when the profile, sources and organization settings match. A start compares the platform
+facts and settings, `observed` included, of every portal of the group, also without a startup profile. When those of one
+portal changed, stop the group and start it again.
 
 The optional `stateFile` resolves relative to the catalogue. By default the checkpoint is under
 `.paqvilo/simulator/organizations/<id>/`. Leave unrelated sites ungrouped for independent copies of the data.
@@ -245,8 +248,7 @@ more sites map the file, select it with `--project`; only the default site it wa
 that site is one of them, since the runtime took its settings. A project that no site maps keeps its record: a runtime
 recorded for the default site is still selected there. The printed stop command of such a runtime names no `--site`. The
 setup page shows it as the preview of the site that owns it. A runtime started with `--site` belongs to the site named.
-A runtime started by an earlier version has no note of `--site`; one recorded for the default site counts as started
-without it.
+A record without a note of `--site` stays with the site it names; select its runtime with `--project`.
 
 `status`, `stop` and the list of runtimes outside a selection name such a runtime by the site that maps its project, not
 by the default site its record holds (`site` in `--json`, `[site]` in text). When several sites map the file, the project
@@ -268,6 +270,13 @@ is still selected by its old name.
 `--portal`, `--repo` (or `PAQVILO_REPO`), `--env`, `--source-profile`, `--source`, `--runtime`, `--state`,
 `--solution-root` and `--port`. For a member of a shared organization, `--port` is that member's own port. A runtime
 started by an earlier version has no environment in its record, so stop it without `--env`.
+
+With `--port`, `stop` exits 0 only when no Mirage is left on that port of `127.0.0.1`. When one still answers there
+because the other selectors do not confirm it (another `--source`, `--config` or repository than its start had), `stop`
+leaves it running, exits with status 2 and names it: `MIRAGE_STOP_PORT_IN_USE` under `errors` in `--json`, with its
+address, its source folder and the command that stops it. A runtime recorded in a folder that this `stop` does not read,
+and a foreground `mirage serve`, are named by their address and the name of their source folder. A server that is not
+Mirage is ignored.
 
 `stop` acts only on selected background runtimes whose ownership it can verify on this host. When a selected one cannot be
 verified, or still runs after `--timeout`, `stop` leaves it running, reports it and exits with status 2. Both commands report

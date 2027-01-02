@@ -68,9 +68,9 @@ The preview can execute their code.
 To save record changes to project files, check that a data module provides a writable file for each table you
 intend to change. A table without a file target can reject a write. See [simulation levels](../mirage/docs/simulation-levels.md).
 Preview controls use the saved settings. **Restart** preserves an owned preview's startup profile and explicit
-Dataverse listener flags. A preview launched by 1.0.0 did not record explicit listener flags. For that first
-restart, use the CLI if you need to repeat a port override. Removing the active startup profile blocks the restart
-before the preview stops. Use **Stop** and **Start** separately to switch back to the site's defaults.
+Dataverse listener flags. A preview that recorded no flags (1.0.0 and earlier) is not restarted: use **Stop** and
+**Start** once, or start it again from the CLI to repeat a port override. Removing the active startup profile blocks the
+restart before the preview stops. Use **Stop** and **Start** separately to switch back to the site's defaults.
 
 Setup starts and stops only local Mirage previews the toolkit owns, through `paqvilo mirage start|stop` in a detached
 runner (`.paqvilo/setup/preview-operation.json` records the last operation). A preview started from a terminal is shown
@@ -84,7 +84,10 @@ that is starting and waits for it; only the page of its own project and settings
 
 On Windows, you can paste a folder from **Copy as path** into the folder fields; its quotes are removed.
 
-When a setting that the preview loaded is changed later, in any layer, the page asks for a restart.
+When a setting that the preview loaded is changed later, in any layer, the page asks for a restart. The origin of its
+environment counts too, and so does another default environment when the preview was started without one. A change that
+leaves every setting acting as before, such as another name for a parent profile, does not. Nor does a change of `browser`
+or of a startup profile that the preview was not started with: Mirage reads neither.
 
 ## Journey
 
@@ -134,8 +137,17 @@ or connections, in **Settings file**.
   these folders. Setting [model-driven client sources](../mirage/docs/model-driven-customizations.md) replaces
   automatic client discovery across your Solutions. Include all the client assets you need. Code apps require
   a standalone project file.
+- **Data model.** The forms that add a website, and **Exported files**, ask for its
+  [data model](configuration.md#which-data-model-does-your-site-use) and write `dataModel`. An export that records it
+  shows the value instead, and so does a linked project file that declares it. Without a choice nothing is written, and the
+  general defaults apply. Where `defaults`, an organization or the shared file below the personal one declares it,
+  **Inherited** takes that value and **Not declared** writes `null`, which hides it. Next to it stand the authorization model and the Bootstrap version in force, each with its source,
+  and a warning for a declaration that the export contradicts: it has no effect. The rows `dataModel` and
+  `observed` under **More settings** show the defaults in force for this site.
 - **Deployment profiles.** In **Exported files**, choose **Add them** for discovered profiles or **Add profile**
-  to enter a name and choose files. Choose a default or **No default profile**. Edit profiles that use a list of
+  to enter a name and choose files. A profile whose environment differs only in `observed.profiles` needs no file; the row
+  `observed` opens the values per profile when one of them changes how the site answers. Choose a default or **No default
+  profile**. Edit profiles that use a list of
   files in **Settings file**.
 - **Live environments.** Enter an HTTP(S) origin without credentials, a path or a query string.
   Renaming an environment keeps its deployment profile. Rename an inherited environment in its source file.
@@ -145,6 +157,9 @@ or connections, in **Settings file**.
   When another process edited the file, reload before saving; unsaved form edits stay visible. If a save elsewhere in
   Setup changes a form you're editing, copy your edits, choose **Load saved values** and reapply them. This reloads
   only that form and keeps other drafts open.
+- **Warnings.** A finding marked **warning** is shown and counted on its own, and the configuration stays ready. Setup warns
+  about an environment that names an undeclared deployment profile, in the words of `lense doctor`. In the status API such a
+  finding has `severity: warning`.
 - **YAML anchors.** A setting that comes from a merge key (`<<: *portal`) or an alias becomes the site's own when you edit
   it; the anchored part stays as it is. Editing the anchored part changes every site that uses it, and the save notice
   names those settings. An edit that cannot keep the other settings is refused: change it in **Settings file**.

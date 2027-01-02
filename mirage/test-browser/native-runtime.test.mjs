@@ -199,7 +199,7 @@ test('native client runtime: WebForms validators, jQuery grid events, paging and
   );
   assert.equal(await modal.locator('.modal-footer button.primary').isDisabled(), true);
   await modal.locator('tr[data-name="Beta"]').click();
-  assert.equal(await modal.locator('tr[data-name="Beta"]').getAttribute('aria-checked'), 'true');
+  assert.equal(await modal.locator('tr[data-name="Beta"] [role=checkbox]').getAttribute('aria-checked'), 'true');
   await modal.locator('.modal-footer button.primary').click();
   await modal.waitFor({ state: 'hidden' });
   assert.deepEqual(

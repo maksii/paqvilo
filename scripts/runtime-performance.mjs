@@ -23,6 +23,12 @@ export const PERFORMANCE_USAGE = `Usage: node scripts/runtime-performance.mjs [-
   [--tables N[,N...]] [--forms-per-table N] [--records N]
   [--startup-budget MS] [--restart-budget MS] [--journal-budget MS] [--catalogue-budget MS] [--heartbeat-budget MS]
   [--data-budget MS]
+  or: node scripts/runtime-performance.mjs --responsiveness [--tables N[,N...]] [--heartbeat-budget MS] [--catalogue-budget MS]
+
+--responsiveness compares status latency during and after a cold catalogue read from a separate model-driven
+server (512 MiB old space, 16 fields, four forms and four views per table). Defaults to 16, 32 and 64 tables.
+The status and catalogue timeouts default to 1000 and 60000 ms. A concurrent status timeout is recorded in the
+report. An idle status or catalogue timeout stops the measurement.
 
 Measures Mirage startup, restart and read latency against a generated synthetic source (mirage/docs/runtime-performance.md).
 --quick runs one 16-table, 1,000-record case; --large runs 256 tables x 40 forms with 20,000 records and reports every
@@ -43,6 +49,7 @@ export function performanceOptionsFromArgs(args) {
 }
 
 const PERFORMANCE_OPTION_TABLE = {
+  responsiveness: { type: 'boolean' },
   quick: { type: 'boolean' },
   large: { type: 'boolean' },
   standalone: { type: 'boolean' },
@@ -58,18 +65,44 @@ const PERFORMANCE_OPTION_TABLE = {
   help: { type: 'boolean', short: 'h' },
 };
 
-function optionsFromValues(values) {
+function positive(value, name) {
+  if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))
+    throw new Error(`--${name} must be a positive safe integer.`);
+  return Number(value);
+}
+
+function checkCombination(values) {
   if (values.quick && values.large) throw new Error('Choose --quick or --large, not both.');
-  const positive = (value, name) => {
-    if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value)))
-      throw new Error(`--${name} must be a positive safe integer.`);
-    return Number(value);
-  };
-  const options = {
+  if (!values.responsiveness) return;
+  const extra = Object.keys(values).find(
+    (key) => !['responsiveness', 'tables', 'heartbeat-budget', 'catalogue-budget'].includes(key),
+  );
+  if (extra) throw new Error(`--responsiveness cannot be combined with --${extra}.`);
+}
+
+function startupBudgets(values, budgets) {
+  const result = { ...budgets };
+  for (const [flag, phase] of Object.entries({
+    'startup-budget': 'fresh',
+    'restart-budget': 'unchanged',
+    'journal-budget': 'journal-grown',
+  }))
+    if (values[flag] !== undefined) result[phase] = positive(values[flag], flag);
+  return result;
+}
+
+function presetOptions(values) {
+  if (values.responsiveness) return { responsiveness: true, scales: [...DEFAULT_SCALES] };
+  return {
     portal: !values.standalone,
     ...(values.quick ? { scales: [16], records: 1000 } : {}),
     ...(values.large ? LARGE_PERFORMANCE_OPTIONS : {}),
   };
+}
+
+function optionsFromValues(values) {
+  checkCombination(values);
+  const options = presetOptions(values);
   if (values.tables !== undefined) options.scales = values.tables.split(',').map((value) => positive(value, 'tables'));
   for (const [flag, property] of Object.entries({
     records: 'records',
@@ -85,13 +118,11 @@ function optionsFromValues(values) {
       throw new Error(`--${flag} must be at most 2147483647 ms.`);
     options[property] = value;
   }
-  options.startupBudgets = { ...options.startupBudgets };
-  for (const [flag, phase] of Object.entries({
-    'startup-budget': 'fresh',
-    'restart-budget': 'unchanged',
-    'journal-budget': 'journal-grown',
-  }))
-    if (values[flag] !== undefined) options.startupBudgets[phase] = positive(values[flag], flag);
+  if (options.responsiveness) {
+    if (options.scales.some((count) => count > 64)) throw new Error('--responsiveness supports up to 64 tables.');
+    return options;
+  }
+  options.startupBudgets = startupBudgets(values, options.startupBudgets);
   // The fixture needs one record per table; the fallbacks are runtimePerformance's defaults.
   const largest = Math.max(...(options.scales ?? DEFAULT_SCALES));
   if ((options.records ?? DEFAULT_RECORDS) < largest)
@@ -474,6 +505,15 @@ export async function runPerformanceCli(
   args,
   { run = runtimePerformance, out = console.log, err = console.error } = {},
 ) {
+  if (args[0] === '--worker') {
+    if (!process.send || args.length !== 2 || !/^[1-9]\d?$/.test(args[1]) || Number(args[1]) > 64) {
+      err('--worker requires an IPC child and a table count from 1 to 64.');
+      return 2;
+    }
+    const { serveFixture } = await import('./runtime-responsiveness.mjs');
+    await serveFixture(Number(args[1]));
+    return 0;
+  }
   let options;
   try {
     options = performanceOptionsFromArgs(args);
@@ -484,6 +524,11 @@ export async function runPerformanceCli(
   }
   if (options.help) {
     out(PERFORMANCE_USAGE);
+    return 0;
+  }
+  if (options.responsiveness) {
+    const { measureResponsiveness } = await import('./runtime-responsiveness.mjs');
+    out(JSON.stringify(await measureResponsiveness(options), null, 2));
     return 0;
   }
   try {

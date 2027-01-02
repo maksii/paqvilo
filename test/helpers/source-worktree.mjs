@@ -16,7 +16,7 @@ export function workspace(t) {
   return configDir;
 }
 
-const gitIn = (cwd, ...args) =>
+export const gitIn = (cwd, ...args) =>
   execFileSync(
     'git',
     [

@@ -6,7 +6,6 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { zipOf } from '../lib/zip-writer.mjs';
 import { SOLUTION_FILES, admin, organization, solutionProject } from './support/solution-project.mjs';
-import { readStateFile } from '../lib/state-storage.mjs';
 
 const PORTAL = {
   'portal/website.yml': 'adx_name: Contoso\nadx_websiteid: 11111111-1111-4111-8111-111111111111\n',
@@ -411,22 +410,6 @@ for (const prefix of Object.keys(MODELS)) {
     assert.ok(columns().x_other);
   });
 
-  test(`a state that lost the labels of its site tables gets them back at a start (${prefix}_)`, async (t) => {
-    const site = await siteTableProject(t, prefix);
-    let sim = await site.start();
-    const started = mappingsOf(sim);
-    await sim.close();
-    // An earlier version read the columns back: without a mark, and with their names as labels.
-    const state = await readStateFile(site.stateFile);
-    for (const [name, field] of Object.entries(state.mappings[role].fields)) {
-      delete field.projected;
-      if (!field.columnMetadata) Object.assign(field, { label: name, sourceOriginVerified: false });
-    }
-    await fs.writeFile(site.stateFile, JSON.stringify(state));
-    sim = await site.start();
-    assert.deepEqual(mappingsOf(sim), started);
-  });
-
   test(`a column that a pack or the metadata API adds to a site table stays (${prefix}_)`, async (t) => {
     const site = await siteTableProject(t, prefix);
     const mappings = { [role]: { fields: { x_packed: { dataverseType: 'int', type: 'number', label: 'Packed' } } } };
@@ -516,16 +499,21 @@ test('a preset mapping of a table that the Solutions only name keeps what it dec
   await sim.applyPreset('demo');
   assertExt('named again', 'x_first');
 
-  // A Solution that defines the table states it; the preset's other columns stay.
-  await site.write({
+  // A Solution that defines the table states it: another entity set is refused, and the site keeps what it has.
+  const defines = (entitySet) => ({
     'solution/Entities/x_ext/Entity.xml': table(
       'x_ext',
       attribute('x_extid', 'primarykey') + attribute('x_title', 'nvarchar'),
-      '<EntitySetName>x_exts</EntitySetName>',
+      `<EntitySetName>${entitySet}</EntitySetName>`,
     ),
   });
+  await site.write(defines('x_exts'));
+  await assert.rejects(sim.reload(), { code: 'DATASET_ENTITY_SET_CONFLICT' });
+  assertExt('refused', 'x_first');
+  // With the same one, the preset's other columns stay.
+  await site.write(defines(EXT.entitySet));
   await sim.reload();
-  assert.equal(read().entitySet, 'x_exts');
+  assert.equal(read().entitySet, EXT.entitySet);
   assert.equal(read().metadataSources.length, 1);
   assert.deepEqual(Object.keys(read().fields), ['x_note']);
 });
@@ -533,7 +521,7 @@ test('a preset mapping of a table that the Solutions only name keeps what it dec
 for (const standalone of [false, true])
   test(`${standalone ? 'standalone' : 'portal'}: a table that the Solutions no longer name keeps its declared columns`, async (t) => {
     const site = await project(t, namesExt('x_first'));
-    // What an earlier version kept of a declared mapping: the guesses of the Solution over it.
+    // What a preset saved from a state has: the guesses of the Solution over the declared mapping.
     const guessed = {
       ...EXT,
       entitySet: 'x_exts',

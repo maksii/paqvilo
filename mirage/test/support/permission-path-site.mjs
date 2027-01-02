@@ -37,12 +37,12 @@ const page = (name) => ({
 
 /**
  * Starts the site. `columns` lists the Web API columns of each table, `liquid` the source of each page, and `listed` the
- * table of the entity list on /list/. The visitor signs in with `roles`.
+ * table of the entity list on /list/, `files` more source files. The visitor signs in with `roles`.
  */
 export async function openPathSite(
   t,
   { mappings, tables, permissions },
-  { columns, liquid = {}, listed, observed, roles = ['Member'] },
+  { columns, liquid = {}, listed, observed, roles = ['Member'], files: more = {} },
 ) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-permission-paths-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
@@ -58,6 +58,7 @@ export async function openPathSite(
   }
   for (const [name, source] of Object.entries(pages))
     Object.assign(files, page(name), { [`${name}.webtemplate.source.html`]: source });
+  Object.assign(files, more);
   for (const [file, text] of Object.entries(files)) await fs.writeFile(path.join(directory, file), text);
   const app = await createSimulator({
     sourceDir: directory,
@@ -68,12 +69,12 @@ export async function openPathSite(
   });
   ownedFixture(t).add(() => app.close());
   const { cookieHeader: cookie } = app.signIn(contact.id, { roles });
-  const api = async (route) => {
-    const response = await fetch(`${app.url}/_api/${route}`, { headers: { cookie } });
+  const api = async (route, { signedIn = true } = {}) => {
+    const response = await fetch(`${app.url}/_api/${route}`, { headers: signedIn ? { cookie } : {} });
     return { status: response.status, body: await response.json() };
   };
-  const text = async (route) => {
-    const response = await fetch(app.url + route, { headers: { cookie } });
+  const text = async (route, { signedIn = true } = {}) => {
+    const response = await fetch(app.url + route, { headers: signedIn ? { cookie } : {} });
     assert.equal(response.status, 200);
     // Without the line end that the site adds to a page of a bare web template.
     return (await response.text()).replace(/\r\n$/, '');

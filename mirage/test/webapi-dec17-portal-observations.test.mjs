@@ -10,10 +10,6 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 
 const G = (n) => `0dec1700-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const OBSERVED = {
-  webApiReadResponse: 'jsonnet-indented',
-  webApiFileDownload: 'portal-range',
-  portalFetchXmlAuthoring: 'portal-classic',
-  webApiMutationPermissionText: 'table',
   evidence: 'Invented fixture for the dec17-portal spare observations',
 };
 const SETTINGS = {

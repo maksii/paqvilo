@@ -45,6 +45,9 @@ const temporaryName = new RegExp(
 );
 const integrity = (message) => Object.assign(new Error(message), { code: 'StateIntegrity' });
 const OWNER = '.record-owner.json';
+/** Whether a file of this name in a record directory is one that a runtime makes there. */
+export const isRecordDirectoryFile = (name) =>
+  name === OWNER || [recordFileName, leaseName, temporaryName].some((form) => form.test(name));
 /** A temporary file name in a record directory, attributed to this process. */
 export const temporaryRecordName = (kind) => process.pid + '-' + randomUUID() + '.' + kind;
 
@@ -209,7 +212,7 @@ function parseRecordOwner(text) {
  * caller's stored descriptors name; `adopt` accepts the marker for descriptors
  * written before keys existed (their files verify against this directory);
  * otherwise the state's `location` (stateRecordOwner) or `earlierLocation`
- * (earlierStateOwner) must match the marker. A directory with files but no
+ * (earlierStateOwner) must match the marker. A directory with record files but no
  * marker is used unowned: nothing in it is collected. */
 export function claimRecordDirectory(directory, { ownerKey, location, earlierLocation, adopt = false, io = fs } = {}) {
   if (ownerKey !== undefined && !/^[a-f0-9]{64}$/.test(ownerKey)) throw TypeError('Invalid record directory owner');
@@ -229,8 +232,9 @@ function ensureRecordOwner(directory, ownerKey, location, io) {
   let owner = readOwner(directory);
   if (owner) return owner;
   removeStaleTemporaries(directory);
-  // Only temporaries (a concurrent creator's included) may precede a marker.
-  if (fs.readdirSync(directory).every((name) => temporaryName.test(name)))
+  // No record file or lease may precede a marker: it would be that of an unknown state. A file of somebody else, which a
+  // reset leaves there, is never collected and says nothing about the owner.
+  if (!fs.readdirSync(directory).some((name) => recordFileName.test(name) || leaseName.test(name)))
     publishRecordOwner(
       directory,
       { format: 2, key: ownerKey ?? randomBytes(32).toString('hex'), ...(location ? { state: location } : {}) },

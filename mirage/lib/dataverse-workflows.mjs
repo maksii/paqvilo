@@ -1,7 +1,8 @@
 import { organizationRecord } from './organization-context.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { createRequestContext, currentRequest, runWithRequest } from './request-context.mjs';
-import { cloneStateData } from './state-clone.mjs';
+import { cloneStateData, writableOverlays } from './state-clone.mjs';
+import { untrackedMember } from './state-tracking.mjs';
 // Workflows in the Dataverse API: workflow rows from the Solution's Workflows folder with their activation rows, the
 // activation rules on PATCH, ExecuteWorkflow, the run of a classic workflow and the classic triggers on writes (background
 // jobs from committed writes, real-time runs inside the write).
@@ -17,7 +18,6 @@ import { cloneStateData } from './state-clone.mjs';
 //    row's statecode, which workflowsWithActivation copies onto the exported flow map (the portal trigger path reads that map).
 import { clockFunction, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import path from 'node:path';
-import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
 import { withUnchangedMetadata } from './dataverse-addon-common.mjs';
 import { createPayloadReader } from './dataverse-payload-reader.mjs';
@@ -48,6 +48,7 @@ import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 import { portalCallerUserId } from './plugin-portal-caller.mjs';
 import { organizationPrincipalContext } from './dataverse-principal-context.mjs';
 import { processFiles } from './solution-process-files.mjs';
+import { isSeededRow, withRowVersion } from './dataverse-changes.mjs';
 import { processActionMessage } from './custom-process-actions.mjs';
 import { seedLaterMessages, syncProcessActionMessages } from './dataverse-plugin-registration.mjs';
 import { contextUrl, dataverseError } from './dataverse-odata.mjs';
@@ -55,7 +56,13 @@ import { ownerColumns, uuidV5 } from './dataverse-security.mjs';
 import { committedJobs, encodeEvent, liveJob, stageCommittedJobs, traceJob } from './committed-work.mjs';
 import v8 from 'node:v8';
 import { createHash } from 'node:crypto';
-import { answersWithResponse, runTrackedFlow, inspectFlowTrigger } from './flow-runtime.mjs';
+import {
+  childFlowFault,
+  runTrackedFlow,
+  inspectFlowTrigger,
+  turnOnRefusals,
+  unboundReferences,
+} from './flow-runtime.mjs';
 import { pluginStepBypassed, pluginBypassOwnership, projectOwnership } from './plugin-bypass.mjs';
 import { invitationProcessHandlers, withInvitationProcesses } from './power-pages-invitation-processes.mjs';
 
@@ -361,7 +368,7 @@ class PendingRows {
     this.byId = Map.groupBy(rows, (row) => bare(row.workflowid));
   }
   keeps(id, stored) {
-    const same = this.byId.get(id)?.find((row) => this.rows.has(row) && isDeepStrictEqual(row, stored));
+    const same = this.byId.get(id)?.find((row) => this.rows.has(row) && isSeededRow(stored, row));
     return same !== undefined && this.rows.delete(same);
   }
 }
@@ -434,7 +441,10 @@ function seedWorkflows(store, facts, restore) {
   countMissingWorkflows(gone, present, counts, isDeleted);
   for (const row of pending.rows) {
     replaced.add(lookupId(row.parentworkflowid) || bare(row.workflowid));
-    store.insertRow('workflow', table, structuredClone(row));
+    // A row that replaces another one takes a version of its own.
+    const columns = structuredClone(row);
+    delete columns.versionnumber;
+    store.insertRow('workflow', table, withRowVersion(store, columns));
   }
   for (const id of ids) {
     if (!present.has(id)) counts.added += 1;
@@ -442,8 +452,9 @@ function seedWorkflows(store, facts, restore) {
   }
   seeded.workflow = [...ids];
   // A process that is back, by an import, a request or a reset, is not deleted any more.
-  const changes = dataverse.sourceSolutionComponents?.overlays ?? {};
-  for (const id of ids) if (Object.hasOwn(changes, processKey(id))) delete changes[processKey(id)];
+  const components = dataverse.sourceSolutionComponents;
+  for (const key of [...ids].map((id) => processKey(id)))
+    if (Object.hasOwn(components?.overlays ?? {}, key)) delete writableOverlays(components)[key];
   dataverse.processActionMessages = Object.fromEntries(
     facts.filter((fact) => fact.messageName).map((fact) => [fact.id, fact.messageName]),
   );
@@ -537,27 +548,60 @@ const childFlowIds = (actions) =>
       ...[action?.actions, ...branches.map((branch) => branch?.actions)].flatMap(childFlowIds),
     ];
   });
-// A cloud flow is not turned on while a child flow that it calls has no Response action, also not in a branch (recorded
-// 2026-12-24, two runs; the text of the service before its error object is not recorded). A child that the sources do not hold is
-// not checked.
+const clientError = (error) =>
+  `Flow client error returned with status code "BadRequest" and details "${JSON.stringify({ error })}".`;
+// A cloud flow is not turned on while it calls a child flow that is no child for the service (childFlowFault). The text of the
+// service before its error object is not recorded for a child without a Response action, nor for several children.
 function assertChildFlowsAnswer(cloudFlow, row) {
   if (Number(row.category) !== CATEGORY_MODERN_FLOW || typeof cloudFlow !== 'function') return;
   const errors = [];
   for (const id of new Set(childFlowIds(cloudFlow(bare(row.workflowid))?.definition?.actions).map(bare))) {
-    const child = cloudFlow(id);
-    if (!child?.definition || answersWithResponse(child.definition.actions)) continue;
-    errors.push({
-      code: 'ChildFlowMissingResponseOperation',
-      message: `The workflow with id '${id}', name ${child.name ?? id} cannot be used as a child workflow because it is missing a response action.`,
-    });
+    const fault = childFlowFault(id, cloudFlow(id));
+    if (fault) errors.push(fault);
   }
   if (!errors.length) return;
+  if (errors.length === 1 && errors[0].code === 'ChildFlowUnsupportedForInvokerConnections')
+    throw native('0x80060467', clientError(errors[0]));
   const several = {
     code: 'MultipleErrorsOccurred',
     message: `Multiple errors occurred: '${errors.map(() => 'BadRequest').join(',')}'. Please see details.`,
     details: errors,
   };
   throw native('0x80060467', JSON.stringify({ error: errors.length > 1 ? several : errors[0] }));
+}
+
+// A cloud flow whose definition the service refuses is not turned on (recorded 2027-01-01, two runs each). Of several faults the
+// first one is told; which one the service tells then is not recorded.
+function assertFlowDefinition(cloudFlow, row) {
+  if (Number(row.category) !== CATEGORY_MODERN_FLOW || typeof cloudFlow !== 'function') return;
+  const flow = cloudFlow(bare(row.workflowid));
+  const [error] = turnOnRefusals(flow?.definition, flow?.connectors);
+  if (error) throw native('0x80060467', clientError(error));
+}
+
+// A cloud flow is not turned on while an action names a connection reference of another connector than Dataverse that has no
+// connection; one of Dataverse turns on (recorded 2027-01-01, two runs each). A connection of this project serves as one. A flow
+// that a mock or a handler replaces needs none.
+function assertConnections(store, cloudFlow, row) {
+  if (Number(row.category) !== CATEGORY_MODERN_FLOW || typeof cloudFlow !== 'function') return;
+  const flow = cloudFlow(bare(row.workflowid));
+  if (!flow?.definition || ['mock', 'disabled', 'handler'].includes(flow.mode)) return;
+  const unbound = new Set(unboundReferences(flow).map((name) => name.toLowerCase()));
+  const waits = rowsOf(store, 'connectionreference').some(
+    (reference) =>
+      !reference.connectionid && unbound.has(String(reference.connectionreferencelogicalname).toLowerCase()),
+  );
+  if (waits)
+    throw native(
+      '0x80060467',
+      'A connector was imported, however the related connection references need connections created and then any dependent flows can be started.',
+    );
+}
+
+// The connection of a reference is replaced through the API and never taken away: null or an empty text answers as a write and
+// leaves it (recorded 2027-01-01, two runs). The other columns of the request count.
+function keepConnection({ operation, data }) {
+  if (operation === 'update' && Object.hasOwn(data, 'connectionid') && !data.connectionid) delete data.connectionid;
 }
 
 function workflowWriteRule(c, mapping, { operation, data, existing }, store, cloudFlow) {
@@ -577,7 +621,9 @@ function workflowWriteRule(c, mapping, { operation, data, existing }, store, clo
     if (Number(data.statecode) === STATE_ACTIVATED) {
       assertTriggerableTable(store, data);
       assertLookupLiterals(store, data);
+      assertFlowDefinition(cloudFlow, data);
       assertChildFlowsAnswer(cloudFlow, data);
+      assertConnections(store, cloudFlow, data);
     }
     return;
   }
@@ -587,7 +633,9 @@ function workflowWriteRule(c, mapping, { operation, data, existing }, store, clo
     if (Number(data.statecode) === STATE_ACTIVATED && Number(existing.statecode) !== STATE_ACTIVATED) {
       assertTriggerableTable(store, { ...existing, ...data });
       assertLookupLiterals(store, { ...existing, ...data });
+      assertFlowDefinition(cloudFlow, { ...existing, ...data });
       assertChildFlowsAnswer(cloudFlow, { ...existing, ...data });
+      assertConnections(store, cloudFlow, { ...existing, ...data });
     }
   }
 }
@@ -621,10 +669,11 @@ function syncActivation(api, operation, id) {
 const overlays = new WeakMap();
 export function workflowsWithActivation(workflows, store) {
   if (!store?.state) return workflows;
-  const revision = store.dataRevision?.();
+  // A transaction that is taken back leaves the revision as it was.
+  const revision = store.dataRevision && `${store.dataRevision()}|${store.rollbacks}`;
   const cached = overlays.get(workflows);
   if (cached && revision !== undefined && cached.revision === revision && cached.store === store) return cached.value;
-  const rows = store.state.tables?.workflow ?? [],
+  const rows = untrackedMember(store.state.tables, 'workflow') ?? [],
     present = [...workflows].filter(([id]) => !isDeletedProcess(store.state, id));
   if (!rows.length && present.length === workflows.size) return workflows;
   const active = new Map();
@@ -1192,8 +1241,8 @@ function releaseDefinitions(store) {
   for (const key of Object.keys(kept)) if (!unfinished.some((row) => row.data.includes(key))) delete kept[key];
 }
 // The definition row a background job runs: the current one, with the steps and options of its start for a job that was
-// suspended. A job suspended by an earlier version names no steps: it continues in the current ones, and has none (null)
-// once its definition is deleted.
+// suspended. A job that did not run yet names no steps: it takes the current ones, and has none (null) once its definition
+// is deleted.
 function jobDefinition(store, payload, jobName) {
   const definition = workflowRow(store, payload.definitionId);
   if (!payload.definition) return definition;
@@ -1663,6 +1712,7 @@ function validateModernWorkflow(config, row, name, inputs) {
 
 /** ExecuteWorkflow: validates in the documented order, then starts the run. Returns the Web API body for the asyncoperation id. */
 async function executeWorkflow(api, config, c, workflowId, body = {}) {
+  api.store.noteOutsideEffect?.({ projectCode: true });
   const { row, category, realtime, name } = executionWorkflow(api, c, workflowId);
   const entityId = body?.EntityId;
   const { target, regarding } = executionTarget(api, c, row, entityId);
@@ -1866,16 +1916,16 @@ const definitionOwnerId = (store, definition) =>
 // The activated classic definitions of a table, whatever their trigger (category 0, type 1, statecode 1). A virtual table's
 // definitions never run (virtualTableTarget): each is reported once through `report` and none is returned.
 function classicDefinitions(store, entity, report = null) {
-  const definitions = store
-    .tableRows('workflow')
-    .filter(
-      (row) =>
-        Number(row.type) === TYPE.definition &&
-        Number(row.category) === CATEGORY_WORKFLOW &&
-        Number(row.statecode) === STATE_ACTIVATED &&
-        String(row.primaryentity ?? '').toLowerCase() === String(entity).toLowerCase(),
-    );
-  if (!definitions.length || !virtualTableTarget(store, entity)) return definitions;
+  const table = String(entity).toLowerCase();
+  const isDefinition = (row) =>
+    Number(row.type) === TYPE.definition &&
+    Number(row.category) === CATEGORY_WORKFLOW &&
+    Number(row.statecode) === STATE_ACTIVATED &&
+    String(row.primaryentity ?? '').toLowerCase() === table;
+  // Every write asks. Its transaction takes, and copies, the table only when there is a definition to run.
+  if (!store.tableRows('workflow', { readOnly: true }).some(isDefinition)) return [];
+  const definitions = store.tableRows('workflow').filter(isDefinition);
+  if (!virtualTableTarget(store, entity)) return definitions;
   for (const definition of definitions) reportVirtualTarget(store, report, definition);
   return [];
 }
@@ -2122,8 +2172,7 @@ async function runBackgroundJob(api, config, { id, payload, event }, span) {
       regarding: { logicalName: logical, id: rowId },
       realtime: false,
       chain: payload.chain ?? null,
-      // A job saved by an earlier version names no depth.
-      depth: payload.depth ?? triggerDepth(event),
+      depth: payload.depth,
       correlationId: claimed.correlationId,
       messageName: TRIGGER_MESSAGES[event.operation] ?? EXECUTE_MESSAGE,
       jobId: id,
@@ -2413,6 +2462,7 @@ export function workflowExtension(config = {}) {
       api.recordHooks.add('beforeWrite', (c, mapping, info) => {
         if (mapping.logicalName === 'workflow')
           return workflowWriteRule(c, mapping, info, api.store, settings.cloudFlow);
+        if (mapping.logicalName === 'connectionreference') keepConnection(info);
         noteWrite(c, mapping, info);
       });
       api.recordHooks.add('afterWrite', (c, mapping, info) => {

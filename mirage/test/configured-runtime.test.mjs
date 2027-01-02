@@ -13,6 +13,7 @@ import { resolveSolutionRoots } from '../lib/solution-roots.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { withoutToolkitEnvironment } from '../../test/fixture.mjs';
 import { ITEM_ENTITY } from './support/simulation-pack-fixture.mjs';
+import { freePorts } from './support/free-ports.mjs';
 import { repositoryFiles } from './support/repository-files.mjs';
 import { sourceFixture } from './fixtures/source-site.mjs';
 
@@ -212,10 +213,109 @@ test('options beside a profile win, and dataverse and environment variables chan
   assert.equal(options.dataverse.localeId, 1031);
   assert.equal(options.dataverse.applications[0].appId, APPLICATION, 'the applications of the site stay');
   assert.deepEqual(options.environmentVariables, { x_Region: 'north', x_Extra: 'yes' });
-  // Without a profile a context keeps its rule: the preset is the caller's choice and an option replaces the setting.
+  // Without a profile the preset is the caller's choice. Settings of the API switch it on, though the site leaves it off.
   const plain = configuredRuntimeOptions(selection, { dataverse: { localeId: 1031 } });
   assert.equal(plain.preset, undefined);
-  assert.deepEqual(plain.dataverse, { localeId: 1031 });
+  const configured = configuredRuntimeOptions(selection).dataverse;
+  assert.equal(configured.enabled, false);
+  assert.deepEqual(plain.dataverse, { ...configured, enabled: true, localeId: 1031 });
+});
+
+test('a call that pins a port keeps the other configured settings', async (t) => {
+  const { root: _root, ...site } = await profileSite(t);
+  const edited = structuredClone(catalogue);
+  const { mirage } = edited.sites.contoso;
+  Object.assign(mirage.dataverse, { enabled: true, localeId: 1031, tds: { enabled: false, port: 9100 } });
+  mirage.providers = {
+    storage: { files: { kind: 'local-disk' } },
+    azureEndpoints: { key: 'development', storage: { provider: 'files', blobPort: 9101 }, serviceBus: false },
+  };
+  await fs.writeFile(site.config, JSON.stringify(edited));
+  const selection = await resolveRuntimeSelection(site);
+  for (const profile of [undefined, 'plain']) {
+    const options = (settings) => configuredRuntimeOptions(selection, { profile, ...settings });
+    const { dataverse, providers } = options({});
+    assert.equal(dataverse.applications[0].appId, APPLICATION);
+    assert.deepEqual(options({ dataverse: { port: 9200, applications: undefined } }).dataverse, {
+      ...dataverse,
+      port: 9200,
+    });
+    assert.deepEqual(options({ dataverse: { tds: { port: 9201 } } }).dataverse, {
+      ...dataverse,
+      tds: { enabled: false, port: 9201 },
+    });
+    assert.deepEqual(options({ dataverse: { applications: [] } }).dataverse, { ...dataverse, applications: [] });
+    assert.equal(options({ dataverse: { enabled: false } }).dataverse.enabled, false);
+    assert.equal(options({ dataverse: null }).dataverse, null);
+    const { azureEndpoints } = providers;
+    assert.deepEqual(options({ providers: { azureEndpoints: { storage: { blobPort: 9202 } } } }).providers, {
+      ...providers,
+      azureEndpoints: { ...azureEndpoints, storage: { ...azureEndpoints.storage, blobPort: 9202 } },
+    });
+    // An option without a value leaves the setting beside it and below it in place.
+    for (const given of [
+      { azureEndpoints: { storage: { blobPort: 9202 } }, storage: undefined },
+      { azureEndpoints: { key: undefined, storage: { provider: undefined, blobPort: 9202 }, serviceBus: undefined } },
+    ])
+      assert.deepEqual(options({ providers: given }).providers, {
+        ...providers,
+        azureEndpoints: { ...azureEndpoints, storage: { ...azureEndpoints.storage, blobPort: 9202 } },
+      });
+    assert.deepEqual(options({ providers: { azureEndpoints: undefined, storage: undefined } }).providers, providers);
+    assert.deepEqual(options({ dataverse: { tds: { port: 9201, enabled: undefined } } }).dataverse.tds, {
+      enabled: false,
+      port: 9201,
+    });
+    const replaced = { storage: { other: { kind: 'local-disk' } } };
+    assert.deepEqual(options({ providers: replaced }).providers, replaced, 'other providers replace the setting');
+  }
+});
+
+test('an application of the project file signs in on the port that the call pins', async (t) => {
+  const { root } = await sourceFixture(t, {
+    prefix: 'paqvilo-pinned-',
+    files: {
+      'project.yml': JSON.stringify({
+        version: 2,
+        runtime: { kind: 'dataverse-api' },
+        dataverse: {
+          enabled: true,
+          tenantId: OTHER_CONTACT,
+          applications: catalogue.sites.contoso.mirage.dataverse.applications,
+        },
+      }),
+    },
+  });
+  const secret = 'invented-local-secret';
+  const before = process.env.INVENTED_CLIENT_SECRET;
+  process.env.INVENTED_CLIENT_SECRET = secret;
+  t.after(() => {
+    if (before === undefined) delete process.env.INVENTED_CLIENT_SECRET;
+    else process.env.INVENTED_CLIENT_SECRET = before;
+  });
+  const [port] = await freePorts(1);
+  const app = await owned(
+    t,
+    createSimulator({
+      projectFile: path.join(root, 'project.yml'),
+      port: 0,
+      dataverse: { port, tds: { enabled: false } },
+      watch: false,
+      log: () => {},
+    }),
+  );
+  const { origin } = app.dataverse;
+  assert.equal(Number(new URL(origin).port), port);
+  const response = await fetch(`${origin}/${OTHER_CONTACT}/oauth2/v2.0/token`, {
+    method: 'POST',
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: APPLICATION,
+      client_secret: secret,
+      scope: `${origin}/.default`,
+    }),
+  });
+  assert.equal(response.status, 200);
 });
 
 test('selectors that do not belong together are refused by name', async (t) => {

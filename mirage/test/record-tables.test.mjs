@@ -14,7 +14,7 @@ import {
 } from '../lib/record-tables.mjs';
 import { exactNumeric, stringifyExactJson } from '../lib/exact-numeric.mjs';
 import { compactRecordGraph } from '../lib/record-compaction.mjs';
-import { maxRowVersion, nextRowVersion } from '../lib/dataverse-changes.mjs';
+import { nextRowVersion, versionSeededRows } from '../lib/dataverse-changes.mjs';
 
 function session(t, options) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'invented-paged-records-'));
@@ -650,13 +650,13 @@ test('a table changed after its compacted copy was made keeps its live versions 
   assert.equal(rows[5].value, 'written during the save');
 });
 
-test('large imported Int64 versions keep their digits and a new version cannot round to a duplicate', (t) => {
+test('large imported Int64 versions keep their digits and a new version cannot round to a duplicate', async (t) => {
   const store = session(t);
   for (const versionnumber of ['9007199254740993', exactNumeric('9007199254740993', 'Int64')]) {
     const source = [{ id: 'one', versionnumber }];
     for (const rows of [source, store.from(source, { primaryKey: 'id' })]) {
       const state = { tables: { item: rows } };
-      state.rowVersion = maxRowVersion(state);
+      await versionSeededRows({ state });
       assert.throws(() => nextRowVersion({ state }), { code: 'NumericVersionOverflow' });
       assert.equal(state.rowVersion, Number.MAX_SAFE_INTEGER);
       assert.deepEqual(plain(rows), [{ id: 'one', versionnumber }]);

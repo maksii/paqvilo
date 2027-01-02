@@ -248,7 +248,7 @@ function flowRoot(traces, req, url, { origin, route }) {
 const DENIED = 'LocalBackendPermissionDenied';
 const startError = (error, route) =>
   route !== 'flow-callback' && error.failedAction?.code === DENIED
-    ? Object.assign(failure(403, DENIED, error.message), { runId: error.runId })
+    ? Object.assign(failure(403, DENIED, error.message), { runId: error.runId, failedAction: error.failedAction })
     : error;
 
 /** createFlowRoutes({ api, csrf, resumeRun, origin }) -> (req, res, url) => Promise<boolean>. api.flowRuns is the run store
@@ -549,6 +549,10 @@ const startError = (error, route) =>
               message: error.status ? error.message : 'The flow run request failed.',
             },
             ...(error.runId ? { runId: error.runId } : {}),
+            // The caller of the callback URL learns nothing about the actions of the flow.
+            ...(error.failedAction && route !== 'flow-callback'
+              ? { failedAction: redactSecrets(error.failedAction) }
+              : {}),
           },
           error.responseHeaders,
         );

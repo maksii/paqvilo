@@ -1127,7 +1127,7 @@ test('a changed source refreshes the listed solution at the next start, and keep
   );
 });
 
-test('the first start on the state of an earlier version keeps what the user changed on a source solution', async (t) => {
+test('a source solution whose rows were there before keeps what differs in them', async (t) => {
   const fixture = await sources(t, { solution: ORDERS });
   let org = await start(t, fixture, { persist: true });
   const read = async () => {
@@ -1166,7 +1166,7 @@ test('the first start on the state of an earlier version keeps what the user cha
     ['Mine', '9.0.0.0', 'My publisher', 1],
   );
   await org.sim.close();
-  // What an earlier version wrote: the rows, without a record of what the source listed.
+  // The rows of a data pack: there is no record of what the source listed.
   const file = path.join(fixture.root, 'state.json');
   const state = await readStateFile(file);
   assert.ok(state.dataverse.sourceSolutions);
@@ -1728,6 +1728,32 @@ test('table definitions name the tables with notes and with optimistic concurren
     assert.equal(concurrency[name], true, name);
   for (const name of ['asyncoperation', 'audit', 'duplicaterule', 'importjob', 'post', 'serviceendpoint'])
     assert.equal(concurrency[name], false, name);
+});
+
+// @test-kind compatibility: Microsoft Learn, EntityMetadata.IsConnectionsEnabled (whether connections are enabled for the table) and the connection table reference, which lists the standard tables with connection relationships
+test('table definitions say whether connections are enabled, as the import reads it', async (t) => {
+  const answers = async (extra) => {
+    const solution = { 'Other/Solution.xml': MANIFEST, 'Entities/x_item/Entity.xml': itemWith(extra) };
+    const { sim } = await start(t, await sources(t, { solution }));
+    const { call, get } = await clientOf(sim, ['System Administrator']);
+    const { value: tables } = await get('EntityDefinitions?$select=LogicalName,IsConnectionsEnabled');
+    const read = (name) => tables.find((table) => table.LogicalName === name).IsConnectionsEnabled;
+    const message = await call(
+      'GET',
+      "RetrieveEntity(EntityFilters=@f,MetadataId=00000000-0000-0000-0000-000000000000,RetrieveAsIfPublished=true,LogicalName='x_item')?@f=Microsoft.Dynamics.CRM.EntityFilters'Entity'",
+    );
+    assert.equal(message.status, 200, message.text);
+    assert.deepEqual(message.json.EntityMetadata.IsConnectionsEnabled, read('x_item'));
+    assert.equal(read('account').Value, true);
+    return read('x_item');
+  };
+  assert.deepEqual(await answers('<IsConnectionsEnabled>1</IsConnectionsEnabled>'), {
+    Value: true,
+    CanBeChanged: true,
+    ManagedPropertyLogicalName: 'canmodifyconnectionsettings',
+  });
+  assert.equal((await answers('<IsConnectionsEnabled>0</IsConnectionsEnabled>')).Value, false);
+  assert.equal((await answers('')).Value, false);
 });
 
 // @test-kind observation: live list-bg-enhanced c-look and c-roles, 2026-12-25, two runs: the built-in roles name their template by the same id in every organization.

@@ -12,7 +12,7 @@ import { refreshEditor } from '../lense/project-editor.mjs';
 import { loadCatalogue } from '../lense/config.mjs';
 import { parseOptions, LENSE_OPTIONS } from '../lense/cli-options.mjs';
 import { createMirageContext } from '../mirage/api.mjs';
-import { DEV_READY, DEV_BACKGROUND } from '../lense/dev-messages.mjs';
+import { DEV_BACKGROUND, readyLine } from '../lense/dev-messages.mjs';
 import { withProcessSlot } from '../mirage/test/process-slots.mjs';
 import { boundedCommand, COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 import { operationBudget, countOperations } from './helpers/operation-budget.mjs';
@@ -147,7 +147,7 @@ test('multiple sites/packs, chrome, custom paths and dependency specification ar
   for (const type of ['clr', 'coreclr'])
     assert.equal(launches.configurations.filter((launch) => launch.type === type).length, 1);
   assert.equal(launches.configurations.length, browserLaunches.length + 2);
-  assert.ok(new RegExp(DEV_BACKGROUND.endsPattern).test(DEV_READY));
+  assert.ok(new RegExp(DEV_BACKGROUND.endsPattern).test(readyLine('mirage', 'http://127.0.0.1:8080/')));
   const context = await createMirageContext({ config: pathToFileURL(path.join(first, 'paqvilo.config.yml')) });
   assert.deepEqual(
     context.packs.map((pack) => pack.id),

@@ -34,7 +34,8 @@ function mirageIdentity(value) {
 /**
  * Asks the address which Mirage it is. Resolves to { state, origin, identity?, detail? } and never rejects:
  * - `mirage`: a Mirage answered; `identity` is its document;
- * - `not-mirage`: something answered that is not Mirage (`detail` says what);
+ * - `not-mirage`: something answered that is not Mirage (`detail` says what; `perhapsMirage` marks the two refusals
+ *   that a Mirage also gives);
  * - `no-answer`: nothing answered in time;
  * - `not-loopback`: the address is not on loopback, so it was not asked.
  */
@@ -58,12 +59,12 @@ export async function identifyMirage(
     signal?.throwIfAborted?.();
     return { state: 'no-answer', origin, detail: error?.cause?.code ?? error?.name ?? 'no answer' };
   }
-  const notMirage = (detail) => {
+  const notMirage = (detail, perhapsMirage = false) => {
     response.body?.cancel().catch(() => {});
-    return { state: 'not-mirage', origin, detail };
+    return { state: 'not-mirage', origin, detail, ...(perhapsMirage ? { perhapsMirage } : {}) };
   };
-  if (response.status === 403) return notMirage('HTTP 403: a Mirage refuses an address other than its own');
-  if (response.status === 503) return notMirage('HTTP 503: a Mirage answers this while it shuts down');
+  if (response.status === 403) return notMirage('HTTP 403: a Mirage refuses an address other than its own', true);
+  if (response.status === 503) return notMirage('HTTP 503: a Mirage answers this while it shuts down', true);
   if (response.status !== 200) return notMirage(`HTTP ${response.status}`);
   if (!/^application\/json\b/i.test(response.headers.get('content-type') ?? '')) return notMirage('not JSON');
   let body;

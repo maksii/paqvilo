@@ -426,6 +426,39 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
   });
 }
 
+/** Active permissions of another web role, a switched-off one without a role, and children without a role below others. */
+const OF_OTHERS = [
+  grant('x_case', { id: 'case' }),
+  grant('x_case', { ...roleless, id: 'case-off' }),
+  grant('x_type', { id: 'type' }),
+  ...[
+    ['x_task', 'x_case', 'case'],
+    ['x_step', 'x_task', 'x_task-child'],
+  ].map(([entity, target, parentPermissionId]) => ({
+    id: `${entity}-child`,
+    entity,
+    roles: [],
+    operations: ['read'],
+    scope: 'parent',
+    parentPermissionId,
+    relationship: { entity: target, from: target, to: `${target}id`, many: false },
+  })),
+];
+// @test-kind observation: read 2026-12-31 on a hosted Power Pages site with the standard data model, one run, not signed in: the joined tables have active permissions of other web roles and Parent ones without a role, no permission of the visitor
+test('permissions of others leave the joins open: a lookup, its child rows, their child rows and a lookup of these', async (t) => {
+  for (const observed of Object.values(PIPELINES))
+    for (const [joins, expected] of [
+      [cases('outer'), CONTROL],
+      [cases('inner', tasks('outer')), [...TASKS, 'row3 c3 -']],
+      [cases('inner', tasks('inner', steps('inner'))), STEPS],
+      [cases('inner', tasks('inner', taskKinds('outer'))), ['row1 c1 n1 k1', 'row1 c1 n2 -', 'row2 c2 n3 -']],
+    ]) {
+      const page = await site(t, joins, { permissions: OF_OTHERS, observed });
+      assert.deepEqual(await page.rows(), expected.toSorted());
+      assert.deepEqual(await page.told('PERMISSION_JOIN_NOT_RECORDED'), []);
+    }
+});
+
 /** An exported permission; the scope is Global unless a Parent permission is named. */
 const record = (tail, entity, roles, extra = {}) => ({
   adx_entitypermissionid: id(tail),

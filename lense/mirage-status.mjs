@@ -111,7 +111,7 @@ async function readRuntime(url, fallbackSite = null, options = {}) {
 
 /** The fields of an answered status document that a probe keeps; `data` is the parsed body of the status read. */
 function answeredRuntime(data, fallbackSite) {
-  const status = data?.status ?? data ?? {};
+  const status = data ?? {};
   return {
     site: status.site ?? fallbackSite,
     pageCount: status.pageCount ?? 0,
@@ -126,10 +126,10 @@ function answeredRuntime(data, fallbackSite) {
     capabilities: status.capabilities ?? null,
     links: status.links ?? null,
     simulation: status.simulation ?? null,
-    // The runtime's instance (mirage/lib/runtime-identity.mjs): its id, name and container; null from older runtimes.
-    instance: data?.instance ?? status.instance ?? null,
-    // What it runs (mirage/lib/running-summary.mjs): profile, persona, plug-in mode, companions; null from older runtimes.
-    running: data?.running ?? null,
+    // The runtime's instance (mirage/lib/runtime-identity.mjs): its id, name and container; null when the status has none.
+    instance: status.instance ?? null,
+    // What it runs (mirage/lib/running-summary.mjs): profile, persona, plug-in mode, companions; null when the status has none.
+    running: status.running ?? null,
   };
 }
 
@@ -178,26 +178,21 @@ async function probeRuntime(url, fallbackSite = null, { signal, timeout = 2500 }
   const outcome = (probe, runtime = null) => ({ probe, runtime });
   if (!url || !loopbackUrl(url)) return outcome(PROBE_NOT_PROBED);
   const readSignal = probeSignal(signal, timeout);
-  // The light status endpoint first; older runtimes answer 404 there and expose the state summary.
-  for (const pathname of ['/_sim/api/status', '/_sim/api/state?summary=1', '/__sim/api/state?summary=1']) {
-    let response;
-    try {
-      response = await fetch(new URL(pathname, url), { signal: readSignal });
-    } catch {
-      signal?.throwIfAborted();
-      return outcome(PROBE_NO_ANSWER);
-    }
-    if (response.status === 404) continue;
-    if (!response.ok) return { ...outcome(PROBE_REFUSED), stopping: await saysClosing(response) };
-    try {
-      return outcome(PROBE_ANSWERED, answeredRuntime(await response.json(), fallbackSite));
-    } catch (error) {
-      signal?.throwIfAborted();
-      // A body that did not arrive in time is no answer; one that is not a status document is a refusal.
-      return outcome(error?.name === 'SyntaxError' ? PROBE_REFUSED : PROBE_NO_ANSWER);
-    }
+  let response;
+  try {
+    response = await fetch(new URL('/_sim/api/status', url), { signal: readSignal });
+  } catch {
+    signal?.throwIfAborted();
+    return outcome(PROBE_NO_ANSWER);
   }
-  return outcome(PROBE_REFUSED);
+  if (!response.ok) return { ...outcome(PROBE_REFUSED), stopping: await saysClosing(response) };
+  try {
+    return outcome(PROBE_ANSWERED, answeredRuntime(await response.json(), fallbackSite));
+  } catch (error) {
+    signal?.throwIfAborted();
+    // A body that did not arrive in time is no answer; one that is not a status document is a refusal.
+    return outcome(error?.name === 'SyntaxError' ? PROBE_REFUSED : PROBE_NO_ANSWER);
+  }
 }
 
 const platformOf = (host) => String(host).split('/', 1)[0];
@@ -376,20 +371,14 @@ function sitesMappingProject(catalogue, projectFile) {
     .map(([name]) => name);
 }
 
-/** The site a catalogue selects without --site. */
-const defaultSiteName = ({ settings, root, sites }) =>
-  settings.values.PAQVILO_SITE ?? root.defaultSite ?? Object.keys(sites)[0];
-
 /**
  * Whether the start of a project runtime named no site: without --site it is recorded for the catalogue's default site,
- * or for none. A record of an earlier version does not say whether --site was given; one that names the default counts
- * as not given.
+ * or for none.
  */
 function startedWithoutSite({ identity }, catalogue) {
   if (identity.scope === null) return true;
   if (identity.scope?.version !== 1 || !samePath(identity.scope.configFile, catalogue.configFile)) return false;
-  const named = identity.selected?.site;
-  return named === undefined ? identity.scope.catalogueSite === defaultSiteName(catalogue) : named === null;
+  return identity.selected?.site === null;
 }
 
 /**

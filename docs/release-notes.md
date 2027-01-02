@@ -5,78 +5,942 @@
 This release adds [Scenes](../mirage/docs/scenes.md) and fixes issues in 1.0.0. If you are moving from 0.9.x,
 read [Upgrading](#upgrading) first.
 
+### Before the first start with 1.0.1
+
+- **A running Mirage that an earlier version or build started:** stop it with `paqvilo mirage stop` before you start the
+  new one. A start does not reuse a runtime whose record has no settings.
+- **A local state of an earlier version** is refused with `StateVersion`. There is no conversion. Run the
+  `paqvilo mirage reset` command that the message names, or pass `--state` with another file. The reset clears the whole
+  state, with its captured shell, saved scenarios, Dataverse registrations and users. Make a state for `seedState` or `copyState` and a
+  state export again with this release.
+- **38 `observed` settings are removed**, and a configuration that still states one is refused. The message names each
+  line: delete it. The list is under [Settings that were removed](configuration.md#settings-that-were-removed).
+  `webApiWriteResponse: local` and `contactScopeUnboundCreate: contact-required` are refused too. Correct scripts,
+  templates and server logic that relied on a former answer.
+- **The key `catalogue` of a Mirage project file** is refused. Rename it to `extends` and keep its value.
+- **Datasets** are checked in full when they are applied. `DATASET_SCHEMA_VIOLATION` stops the start and names the rows:
+  correct them.
+- **A saved schema field index** of an earlier version makes `schemaViolations()` throw. Build it again with
+  `schemaFieldIndex()` or `fieldIndexFromMappings()`.
+- **Table permissions on a site with enhanced authorization** that give a generated role one privilege at two depths stop
+  the start with `SecuritySeedIdentityConflict`. Correct the table permission or the schema name of the table.
+- **A column security profile** with two permission IDs and different rights for one column is refused with
+  `SecuritySeedIdentityConflict`. The message names the profile, the column and both IDs: correct the profile file.
+- **A page script that reads the form's ID from `data-form-layout`** on a Bootstrap 3 page gets the empty GUID. Read the ID
+  from the `id` of the form's wrapper.
+- **Bootstrap 3 markup on a Bootstrap 5 site:** Mirage ignores `data-toggle`, `data-dismiss` and `data-target`, and
+  `$(element).modal()` without a command does not show the modal, as online. Use the `data-bs-*` attributes and
+  `modal('show')`.
+- **The option `allowQuickViewReloads`** of acceptance flows and `observeContext` is refused. Delete it.
+- **Captures** that a prerelease build of 1.0.1 took with `capture-configuration` or `capture-data` are refused. Take
+  them again.
+
 ### Dataverse and data packs
 
+- **A local state of an earlier version is refused; start a new one.** There is no conversion. The message names the exact `paqvilo mirage reset` command that clears the state, with its catalogue, site or project. For a state that you copy or start from (`seedState`), it says to make it again with this release. The reset clears such a state whole, with its captured shell, saved scenarios, Dataverse registrations and users. Exports and reset notes of earlier versions are refused too.
+- After the update, stop a Mirage that an earlier version started before you start the new one. Its saved state is refused, so start a new state.
+- **Changed:** a dataset is checked in full when it is applied, as `schemaViolations()` checks fixtures: also value types, decimals, ranges, lookup shape and status reasons. A pack with such rows no longer starts; `DATASET_SCHEMA_VIOLATION` names the rows. What to do: correct them.
+- **Changed:** a saved schema field index has a `version`, and `schemaViolations()` refuses one of another version. What to do: build it again with `schemaFieldIndex()` or `fieldIndexFromMappings()`.
+- A dataset row whose lookup names a wrong table in `logicalName` is refused with `DATASET_SCHEMA_VIOLATION`, as
+  with `logical_name`. Name one of the column's tables in the row.
+- A data pack whose `sdkmessage` or `sdkmessageprocessingstep` row names a message id of an earlier Mirage version is refused with `SdkMessageIdReplaced`. The error names the id to use.
+- New error `DATASET_KEY_CONFLICT`: two sources state different primary keys for a table, or stored rows lack the stated key. The message names both. State the key where the rows come from and start with a new state, or refresh the dataset.
+- Changed: two sources (Solution, dataset, captured file, preset) that state different entity sets for a table are refused with the new code `DATASET_ENTITY_SET_CONFLICT`, which names both. Before, the first one stayed. Correct `mappings.<table>.entitySet` in the wrong one.
+- Changed: a Solution that states another primary key or entity set than a preset or the project gave the kept state is refused with `DATASET_KEY_CONFLICT` or `DATASET_ENTITY_SET_CONFLICT`. Before, one of the two was used silently. Correct the wrong one; when it is the mapping in the state, start with a new state.
+- Changed: `mirage data scaffold` refuses a state whose primary key for a table differs from that of the rows it would add (`DATASET_KEY_CONFLICT`). Before, it stored rows without the key. Make a state again if you scaffolded it after a start with such a dataset.
+- A dataset value that is a JavaScript `Date` object is refused with a message that says so.
+- **Changed:** a state that was made without the rules of its startup preset gets the warning `PACK_RULES_NOT_INSTALLED`; `--refresh-rules` installs them. Rules are no longer adopted because they look equal.
+- **Removed:** `incomplete: true` in the answer of a dataset refresh. Slices that `mergeDataset()` merged with a `sliceId` have a complete record now and are refreshed like those of a start.
+- **Changed:** `provenance.dataPacks[packId]` no longer has a copy of the first dataset of a pack. Read `provenance.datasetSliceDetails[sliceId]`.
+- `state.dataverse.sourceSolutionComponents.baseline` is frozen: code that writes to it gets a TypeError.
+- **Changed:** a kept state has the rows of a new state with the same startup profile. When you add, move, refresh or take back a dataset, the order of the datasets in the profile decides which one wins, no longer the order in which they were applied. What you changed yourself in other columns stays.
+- **Changed:** the same order decides when several datasets have a rule, table permission, persona or other catalogue entry with the same ID. When the first of them drops it, the next one supplies it.
+- **Changed:** a dataset refresh gives a new row version only to rows whose content changed, and taking back a temporary dataset now gives one too.
+- **Changed:** applying a preset that has no rows, only permissions or rules, leaves the datasets and their additive permissions.
+- Applying a preset gives each new row a stored `versionnumber` that matches its ETag. Back up your local changes before
+  reapplying a preset. Overlapping plug-in and request writes now get distinct versions when their changes commit.
 - Run scripts from trusted data packs while you use the local site. Start and stop scenes in **Lense → Tweaks**,
   **Data → Scenes** in `/_sim/`, the CLI (`paqvilo mirage scene`) or the API. In the demo, try **One editor**
   with the default data or apply **Team account workspace** for **Busy office** with ten concurrent editors.
+- New: `temporary: true` on a dataset of a startup profile. The next start without it takes its data back and names what it kept. A start also lists the datasets of other profiles that the state holds.
+- Rows of a dataset file belong to the file: a start and a refresh write its columns, and keep columns that the project added. `DATASET_ROW_COLLISION` names a preset that supplies the same columns.
+- A dataset of a startup profile fills the row of an earlier dataset file: it writes the columns that the file does not have, also without `patchRows: true`. The columns of the file win over a later dataset without `patchRows: true`, and a `null` in the file stays empty. When the file drops a column or a row, the value of the later dataset returns.
+- `DATASET_COLUMNS_LOST` (warning) tells when that is not possible and a column has no value: for a file with `patchRows: false`, and when the file or the later dataset is `temporary`. `compare-data`, its `--draft`, `inspect`, `preflight` and the start report it, and `compare-data --fail-on-rule DATASET_COLUMNS_LOST` fails on it.
+- `--refresh-dataset` of one dataset leaves the columns that a later dataset or dataset file wrote into the same rows. When a dataset with `patchRows: true` no longer has a column, the value from before returns.
+- When a dataset file writes one date of a row whose dates `asOf` keeps fresh, the other dates of the row keep moving.
+- Refreshing a dataset file gives a column that the file no longer has the value back that it had covered, such as that of a preset, or removes it. The row gets a new version, so an older `ETag` no longer matches. This also works for a file that lists no columns and for a preset's row that the file no longer names.
+- **Fixed:** a refresh that changes the primary key of a dataset file keeps the columns that only the project added.
+- **Fixed:** refreshing a dataset to another primary key is refused with `DATASET_KEY_CONFLICT` when any other dataset states a different key, whatever their order, and to another entity set with `DATASET_ENTITY_SET_CONFLICT`. The state stays as it was. To change the key in several datasets, refresh them in one start.
+- **Fixed:** after a refresh, a table has the mapping that a new state would have. A key, column or name that the dataset no longer states does not stay behind and block a later dataset.
+- **Fixed:** a kept state accepts new datasets before an existing one when a new state does, also when one of them supplies the target of a link or replaces a row that repeats an alternate key.
+- Fixed: a start is no longer refused, naming a dataset, when a Solution changes a primary key that the dataset never stated.
+- Fixed: a preset saved in the state that states another primary key or entity set than a Solution is refused when it is applied. Before, the Solution replaced its mapping silently.
+- Fixed: an entity set that a dataset or preset states takes the place of one that Mirage took from the `LogicalCollectionName` of a Solution table.
+- A primary key or entity set that a dataset, a file of captured rows, a data pack or a Solution states now takes the place of one that Mirage guessed from the table name, whichever comes first. Before, a start could fail with `DATASET_KEY_MISSING` when a template named a captured link table.
+- A temporary dataset that is taken back now takes its table definitions along, so another dataset can state another primary key for the table. If rows that were not there before the datasets are still stored by the key, such as one that you added, it stays, and the new warning `DATASET_KEY_KEPT` names it.
+- When the last dataset that describes a table stops or drops it, rows that were there before the datasets no longer keep its key mapping, as in a new state. A state that already had the dataset keeps the mapping until you delete these rows or start with a new state.
+- Fixed: `mirage data scaffold` before the first start no longer makes the start fail with `DATASET_KEY_CONFLICT` when a dataset states the key of a many-to-many link table. The scaffold writes no rows into link tables whose primary key no Solution states and lists them in `linkTablesWithoutKey`.
+- Fixed: `mirage data scaffold` links the generated rows of both tables in a many-to-many link table whose key a Solution states. Before, the rows named no record.
+- Added: the portal matrix shows the link tables that the scaffold leaves empty because no Solution states their key.
+- **Fixed:** a refresh no longer duplicates rows of the base preset of a dataset, fails on a dropped row that other data needs (it stays, and `keptRows` names it), or leaves columns behind after `patchRows: false` or `temporary` was removed.
+- **Fixed:** taking back a temporary dataset no longer deletes a row that another dataset has too.
+- **Fixed:** dates that a dataset fills into a row of a dataset file move with `mirage.time.asOf`.
+- **Fixed:** a row of a temporary dataset that you edited stays when the dataset goes, also when the dataset gave only its ID or another dataset wrote over its columns. The start names it with `DATASET_ROWS_KEPT`.
+- **Fixed:** when another order, a refresh or the end of a temporary dataset brings a hidden row to light, a kept state refuses an unresolved lookup, a repeated alternate key or a value that does not match the columns, as a new state does, and stays as it was. A start that was accepted before can now be refused: correct the dataset, or name the datasets as before.
+- `mergeDataset()` with a `sliceId` records what it wrote, so its slices can be refreshed like those of a start.
+- `mergeDataset()` with a `sliceId` and `simulator.applyDataset()` with an `id` store the same rows as a start: they also write the columns that a dataset file with the same row does not have, and `mergeDataset()` with a `portal` grants the `personaRoles` of the fragment. What its option `basePreset` brings is ordinary data, which a refresh leaves alone.
+- `PACK_RULES_NOT_INSTALLED` is not reported after you applied a preset of your own that has rules.
+- `preflight --preset-mode always` tells when the preset has no data and a further dataset would be refused.
+- `DATASET_PERMISSIONS_INACTIVE` names a dataset whose table permissions do not count because the grant source
+  is `exported`.
+- Repeated startup slices of a dataset avoid rescanning unrelated tables for the highest row version.
+- A row that Mirage creates itself has its `versionnumber` at once, not only after the next start.
+- A reset numbers row versions as a new start does, and no longer reports unchanged rows as edited.
+- Rows of virtual tables have no version of Mirage's own; the provider's is used.
+- Rows that the sources, a data pack or Mirage itself seed have a `versionnumber` from the first start on. `$filter` and `$orderby` on `versionnumber` find them, and their ETag stays the same across restarts until the row changes.
+- Fixture checks report lookups to the wrong table, text that exceeds the column length, duplicate alternate
+  keys, values the column type cannot hold, too many decimals, numbers outside the column's range, a status
+  reason of another state and lookups stored as bare text. Build any saved field index again with
+  `schemaFieldIndex` or `fieldIndexFromMappings`: one of an earlier version is refused. A partial export checks the
+  constraints it declares. A project test that expects no findings can fail on rows that passed before.
+- `schemaViolations` takes `lookupId` (`'guid'` or a function). It also reports a lookup ID that is empty or
+  not a text, a table name that is not a text, and a wrong target written as `logicalName`.
+- The state file is rewritten only after `compactionIdleMs` without a write; a pause between the writes of a running flow no longer starts a rewrite.
+- A row write, also one of a cloud flow, no longer copies the parts of the local state that it does not touch:
+  imported security findings, table permissions, plug-in rules, managed layers and the history of other flow
+  runs. In a large organization, a flow that writes many rows settled in about a third of the time or less.
+  Writes still take longer in a table with many rows, and the first write after a definition changed rebuilds
+  what depends on it ([runtime performance](../mirage/docs/runtime-performance.md)).
+- Mirage reports `STATE_SETTING_UNKNOWN` for a key of the state settings that nothing reads, with the nearest key
+  or its right place.
+- Persona copies take far less memory: a copy no longer clones its state a second time and holds the text it
+  has in common with its parent once. With a 140 MB state of sparse rows a copy adds about 45 MB instead of up
+  to 490 MB. Fixed: a change to the column definitions of the SDK message tables in one runtime reached the
+  other runtimes of the same process.
+- A persona can be launched as its own copy at the levels `simulation`, `deep` and `dry-run`. The launch was refused with 409 `StateConflict` or 404 `PersonaContactUnavailable`. The copy starts from the current state of its parent and never reads or writes the DATA files of a pack.
+- `paqvilo mirage reset` of a state of an earlier version also clears its captured page shell and the note of a reset before it. Take the shell again with `paqvilo mirage capture-shell`. When a write to pack data files was interrupted in such a state, the reset names the ways out.
+- `paqvilo mirage reset` clears the local data of one site and keeps captures and evidence; `--dry-run` lists
+  what would go. `runtime.reset({ keepCaptures })` and `resetState()` do it from code.
+- `mirage reset` deletes only what a start creates: it follows no links, keeps files of others and refuses a
+  path that holds no state, with the list of what it found there. Files of your own in the `.records` folder
+  stay and are listed.
+- `mirage reset` no longer overwrites or deletes another file, state or folder at `<state file>.reset.json`. It refuses with `ResetNoteTaken` before it changes anything, also with `--dry-run` and for a state of an earlier version. A start refuses such a file too and no longer takes another state for the note of a reset.
+- `mirage reset` keeps files in a storage folder whose names only resemble temporary files of a storage, and empty folders of your own.
+- `mirage reset` keeps file contents when another state file of any name, or a file it cannot read, lies beside the state. A reset no longer keeps file, audit, export and sharing details of the records it cleared.
+- `mirage reset` keeps file contents shared with another state file also when that file starts with a lot of white space, is in UTF-16 or is too large to check.
+- `paqvilo mirage reset --state <file>` works in a folder without a catalogue.
+- `paqvilo mirage reset` of a stopped site keeps the pictures and files of the users it keeps.
+- The cleanup of local file storage leaves files that Paqvilo did not make.
+- New warning `RULE_FILLS_PLATFORM_COLUMN` for a pack rule that fills an autonumber, calculated, rollup or
+  formula column; `schemaViolations` reports such rows with `platformValues: true`. `mirage inspect` also
+  reports the rule findings of the startup preset.
+- Data pack rules take `values`: expressions worked out once per write and read as `$values.<name>`, never
+  stored in a row.
+- Rows that a data rule creates or updates through `secondary` have the system columns of a direct write: the
+  dates, the state and, with a local organization, the creator, modifier, owner and row version. Values the rule
+  sets itself still win, so a rule that sets the dates by hand keeps its values.
+- An owner that a data rule names for its own row brings the owning user or team and the business unit with it,
+  and the update of a delayed rule names the user of the triggering write as the modifier.
+- A delayed rule that a startup profile switches on with `pluginRules` now does its work. Whether a delayed rule applies is decided with the write; switching it, or the steps it models, later does not change a job that waits.
+- A partial mapping for a standard [elastic table](../mirage/docs/dataverse-api.md#elastic-tables-and-search)
+  keeps its elastic limits, including 500 rows per page. Ordering by multiple columns or a lookup now fails.
+  Use one supported sort column and follow the next link. Tracked pages preserve distinct partitions even
+  when their names differ only by case, accents or trailing spaces. Elastic collection and saved view
+  links retain the original page size when resuming by offset.
+- A column security profile that lists the same permission twice stores it once. Two permission IDs with equal rights for one column are stored once too, with the first ID. One permission ID with two columns or two sets of rights, and two IDs with different rights for one column, are refused with 409 `SecuritySeedIdentityConflict`. For two IDs the message names the profile, the column and both IDs. Correct the profile file.
+- A role file that lists a privilege at different depths is still refused, now also by a Solution import into a running Mirage. The message names the role, the privilege and the depths.
+- On a site with enhanced authorization, table permissions that give a generated role one privilege at two depths (two spellings) now stop the start with `SecuritySeedIdentityConflict`, as a role file does. Before, a visitor's first request failed. Correct the table permission or the schema name of the table.
+- A role or profile file that contradicts itself is refused at a start also when you changed that role or profile in the kept state.
+- A Solution role file that lists a privilege more than once with the same depth no longer stops the next start with `SecuritySeedIdentityConflict`. The role gets the privilege once.
+- On a site with enhanced authorization, the same refusal no longer follows when the schema name of the contact table is lower case.
+- Sites that share an organization start below level `deep` also when a Solution role has a privilege on a table that only one of them names.
+- Create and Update, over SOAP and in a plug-in, refuse a reference to a table that a Customer, Owner or custom
+  multi-table lookup does not take, with the codes and texts of Dataverse. Before, a plug-in could store such a
+  reference. An empty table name is accepted for a lookup with one target, also in Upsert and the bulk
+  messages, and refused for lookups with several targets. `CreateMultiple`, `UpdateMultiple` and
+  `UpsertMultiple` over SOAP name all missing rows of a custom table in one fault, and a Dataverse Web API bind
+  to a row that does not exist names the table by its schema name.
+- A Solution without a version gets `1.0`, and a version stays as written, as recorded. Creating or updating a
+  `solutions` row with a version that is not two to four numeric parts answers 400 `0x8004f01e`, and the
+  provision manifest takes two to four parts.
+- An invalid backend grant is refused with its value and the allowed operations.
+- Changing the parties of an email asks a local user for Append To and Append on Activity, and Append To on Contact for a contact, as Dataverse does. The same holds for "Update a row" in a flow and for the grants that `mirage inspect` lists.
+- A flow, plug-in service or other backend with explicit grants writes the parties of an activity with its grant on the activity. It needs no grant on `activityparty`.
+- Standard data model sites have the web roles of table permissions in the Dataverse API:
+  `adx_entitypermission_webrole` as navigation property and intersect table. A Solution with a few columns
+  of a site table, such as `adx_webrole`, no longer hides the platform's columns.
+- Expand `roletemplateid` on a role or follow `role_template_roles` back to its roles.
+- [Auditing](../mirage/docs/dataverse-api.md#auditing) records changes to tables from Solutions and respects
+  excluded columns. Record, association and sharing changes in a single change set share an audit transaction
+  ID. Changes made while the old version missed the events have no history to recover.
+- [OData filters](../mirage/docs/runtime-performance.md#filtering-many-rows) reuse relationship metadata during a
+  read. Looking up several text codes with `or` now compares each value against the set of codes once. Large
+  reads can still scan every row.
+- Dataverse Web API reads without `$select` take time in proportion to the number of columns. A read of 400
+  columns takes less than half the time.
+- To test retry handling for one table, add `{ table: account, answer: 429, retryAfter: 5, times: 2 }` to
+  [dataverse.faults](../mirage/docs/dataverse-api.md#failures-on-request). Other tables keep answering normally.
+  After a limit changes, the retry delay accounts for both the request count and the execution time window.
+- The [Dataverse request log](../mirage/docs/dataverse-api.md) shows the query of each request and the parts
+  of a `$batch`. Literal values of the query, unquoted ones in function arguments and lists included, are
+  hidden unless the trace level is `full`; the path is kept as sent.
+  `GET /_sim/api/dataverse/requests` takes `since` and `appId`, and `dataverse.requestLogSize` sets how
+  many requests are kept (default 5000, before 500). `GET /_sim/api/dataverse/requests/groups`, also in the
+  administration, groups the requests of the last 5 minutes by application and query with their share of the
+  request limit.
+- Each failed item of an `ExecuteMultiple` or a Dataverse `$batch` is listed in `/_sim/api/diagnostics` with
+  its index, message, table and fault code, and the request log shows `failedItems` for the batch. A single
+  SOAP request that faults, and a failed `ExecuteTransaction`, are listed like any other failed request.
+- The request audit shows `entityprimarykeyname`.
+- Web hook contexts of changes made without a request user (administration, pack rules) carry
+  `InitiatingUserId`, `UserId` and `BusinessUnitId`.
+- `timezoneruleversionnumber` of a row is the rule version of the time zone of the user who writes a date (`usersettings.timezonecode`), for example 4 for UTC and 0 for Chisinau, also when a PreOperation step fills the date. This covers the 88 time zones whose rules all have the same version; the other 53 get the version of UTC.
+- The local Azure Storage endpoints no longer close idle connections on a timer.
+- A write to a row that the waiting plug-in step or hook of another request holds now waits for that
+  transaction, up to 120 seconds, instead of failing with 409. A web hook, or a service called by a flow run
+  inside a transaction, can still change a row of the write that waits for it: it is answered at once and that
+  write ends with 409, as does any other client that is not a browser page and writes the row during such a
+  call. A plug-in's service gets the same when it sends the plug-in's correlation id.
+- Closing the runtime, or a reset, answers a request that waits for a row at once (503 `HostEnded`, 409
+  `StateReset`). An upsert that waited for a row which was then deleted creates it: keys, preconditions and
+  rights are checked after the wait.
+- A Merge, QualifyLead, WinQuote, goal Recalculate, AddToQueue or link request that waits for a row another
+  request holds decides on that row as it is after the wait. Adding or removing a collection-valued `$ref`
+  waits for the related row instead of answering 409. Requests that keep waiting for one row do not hold back
+  queued work.
+- Every message that changes a stored row waits for a row that the waiting plug-in step of another request has
+  changed, among them `Dequeue`, `ClearWorkQueue`, `SetBusinessSystemUser`, role, team and solution messages.
+  Rows of elastic tables count as well. `ImportSolution`, `StageAndUpgrade` and a change set that had to wait
+  complete instead of failing with 409, and `CommitToGit` makes one commit.
+- A page of a code app behind its development server, and every part of a `$batch` that began before the call,
+  wait like other pages while a web hook is asked.
 - On Windows you can choose the [modern .NET host](../mirage/docs/dataverse-plugins.md#choosing-the-plug-in-host)
   with `$env:PAQVILO_CLR_RUNTIME = 'dotnet'` before starting Mirage. The default remains .NET Framework.
   An inaccessible host file or refused launch now reports 503 `LocalPluginHostUnavailable`. A content mismatch
   still reports 409 `LocalPluginSourceChanged`.
 - Windows SDK discovery also checks `%USERPROFILE%\.dotnet` and `%LOCALAPPDATA%\Microsoft\dotnet`. Companion services
   that launch `dotnet` can use these installations without a PATH edit.
-- Refreshing a dataset advances the ETag of a versioned row when a patch changes it. Repeated startup slices
-  avoid rescanning unrelated tables for the highest version.
-
-- [OData filters](../mirage/docs/runtime-performance.md#filtering-many-rows) reuse relationship metadata during a
-  read. Looking up several text codes with `or` now compares each value against the set of codes once. Large
-  reads can still scan every row.
-- Applying a preset gives each new row a stored `versionnumber` that matches its ETag. Keeping an existing
-  checkpoint preserves its rows, including those without a version. Back up your local changes before
-  reapplying a preset, then refresh cached rows and version checkpoints. Earlier ETags derived from row
-  contents were unrelated to the sequence of writes. Overlapping plug-in and request writes now get
-  distinct versions when their changes commit.
-- [Auditing](../mirage/docs/dataverse-api.md#auditing) records changes to tables from Solutions and respects
-  excluded columns. Record, association and sharing changes in a single change set share an audit transaction
-  ID. Changes made while the old version missed the events have no history to recover.
-- A partial mapping for a standard [elastic table](../mirage/docs/dataverse-api.md#elastic-tables-and-search)
-  keeps its elastic limits, including 500 rows per page. Ordering by multiple columns or a lookup now fails.
-  Use one supported sort column and follow the next link. Tracked pages preserve distinct partitions even
-  when their names differ only by case, accents or trailing spaces. Elastic collection and saved view
-  links retain the original page size when resuming by offset.
-- Expand `roletemplateid` on a role or follow `role_template_roles` back to its roles.
-- To test retry handling for one table, add `{ table: account, answer: 429, retryAfter: 5, times: 2 }` to
-  [dataverse.faults](../mirage/docs/dataverse-api.md#failures-on-request). Other tables keep answering normally.
-  After a limit changes, the retry delay accounts for both the request count and the execution time window.
-- Fixture checks report lookups to the wrong table and text that exceeds the column length. Rebuild any saved
-  field index with `schemaFieldIndex` or `fieldIndexFromMappings` to include these checks. A partial export
-  checks the constraints it declares. Existing indexes still load.
+- With `PAQVILO_CLR_RUNTIME=dotnet` the plug-in host is built as `paqvilo-plugin-host.dll`.
+- `paqvilo mirage plugins build` compiles the registered plug-in assemblies from your sources, skips unchanged
+  ones and works as a start command; `plugins check` tells which are out of date. The stale-build warning at start also covers
+  sources in a nested `Bin` or `obj` folder that the project compiles.
+- `paqvilo/mirage` has `buildPlugins`, the script form of `paqvilo mirage plugins build`. Pass `{ check: true }` for `plugins check`.
+  It resolves to the report that the command prints with `--json`.
+- `paqvilo mirage plugins build` builds older projects whose `packages` folder is missing, also with an
+  `EnsureNuGetPackageBuildImports` target, analyzers or build events that name it. A failed build says what to do
+  about parts that need Visual Studio, Windows or a missing file.
+- `paqvilo mirage plugins build` and `check` compare the registered version, culture and public key token each time, and find replaced copies of referenced projects. A registered type that the build does not define is the warning `PLUGIN_TYPE_NOT_IN_ASSEMBLY`. A local plug-in build whose culture differs from the registered full name is refused. Assemblies with copied files build once more after the update.
+- `paqvilo mirage dotnet-builds` builds again when a native library in the output was replaced. `findDotnetSdk()` in `paqvilo/mirage` tells a script which .NET SDK the builds use.
+- A plug-in build record of an earlier form is built again.
+- A Solution step finds its plug-in type whether the step or the type is written as a class name or
+  assembly-qualified. An ambiguous name is reported as `PLUGIN_STEP_TYPE_AMBIGUOUS`.
+- A plug-in step of an uploaded assembly that a setting or a saved choice runs in `clr` is no longer reported as `PLUGIN_CLR_PREPARATION_FAILED` "No exact trusted descriptor" at each start of a portal. A step whose assembly is missing is still reported.
+- The mode of a plug-in step can depend on the record: `cases` of its `operations` entry run, for example, the
+  real code for some kinds of a record and a pack's rule for the others. A rule that names such a step in
+  `pluginSteps` stands aside only for the records whose case runs the step. `mirage inspect`, the start
+  summary, the administration page and `mirage operations list` show the cases, each execution reports the
+  case that matched as `PLUGIN_STEP_CASE`, and a start reports cases that can never match and columns that the
+  table does not have.
+- A plug-in step with `cases` refuses a request only where it runs. A step that its filtering attributes leave out no longer refuses a `CreateMultiple`, `UpdateMultiple` or single write.
+- An asynchronous step whose Targets choose different modes, or whose condition cannot be evaluated, fails its own job. The records stay written, whatever other steps are registered.
+- In a bulk request, `cases` of `Create` and `Update` steps are chosen before the steps of `CreateMultiple` and `UpdateMultiple` can change the record, as in a single request.
+- A bypassed plug-in step no longer refuses a write because a condition of its `cases` cannot be evaluated.
+- Operation settings and declarative rules can name a plug-in step by type, message and table, such as
+  `plugin-step:Contoso.Orders.Stamp/Create/x_order`.
+- `mirage inspect` reports `pluginRules` switches that the modes of the plug-in steps make needless
+  (`SETTING_WITHOUT_EFFECT`).
+- `mirage inspect` hints at plug-in assemblies that refer to an HTTP client type.
+- A flow whose row trigger names a column the table does not have, in the filter rows or the select columns, no longer runs for any change, as in Power Automate. `FLOW_TRIGGER_SUBSCRIPTION_FAILED` names the column.
+- A flow in which an action reads `body()` of an action that is not on its `runAfter` path, or that initializes a variable twice, no longer runs: Power Automate does not turn it on. `mirage inspect` lists it as `unsupported` with the reason. Put the action that is read on the `runAfter` path, or initialize the variable once.
+- A flow that gives related rows in a field of their own (`item/<relationship>`) no longer runs: Power Automate does not turn it on. `mirage inspect` lists it as `unsupported` with the reason. Put the whole row in one `item` expression instead. Activity parties keep their field.
+- "Add a new row" in a flow takes the whole row as one expression in `item`, with its related rows, as in Power Automate.
+- "Add a new row", "Update a row", "Upsert a row" and "Get a row by ID" in a cloud flow answer with the keys
+  recorded from Power Automate: `@odata.context` always, `@odata.id` and the other full metadata unless
+  "Return Full Metadata" is No, and no empty columns. An address names the organization and the Web API version
+  of its action, so a later action can read the address of the written row.
+- The answer of a row action and the body of a row trigger hold the columns that a synchronous plug-in step
+  wrote after the row was saved. The body of a row trigger has no `@odata` names and no formatted values, as
+  recorded; read `_statuscode_label` and `_statecode_label` for the labels and `RowVersion` for the version.
+- Cloud flows find actions, variables and parameters in any letter case in `outputs()`, `body()`,
+  `actions()`, `variables()`, `parameters()` and `runAfter`, as recorded, and `FLOW-EXPR-002` no longer
+  reports such a name. A flow that reads `outputs()` of an action, or a variable, that it does not have is
+  refused with the recorded text instead of failing in the run.
+- Cloud-flow variable types written with a capital first letter (`Integer`, `String`, …) are accepted in inspection and at run.
+- A cloud flow and a plug-in can create rows together with their related rows, and write the activity parties of an email (sender, recipients, addresses without a row), with the privilege checks of the Web API. A flow can then send it with `SendEmail`. A flow user now needs Append and Append To for the rows that a write binds.
+- When the trigger of a cloud flow connects as a data pack principal, each Dataverse action now runs as the identity of its own connection. Before, every action ran as the trigger's principal. Readiness in `mirage inspect` follows the same rule.
+- C# scripts of custom connectors use the .NET SDK that the builds use, also when it is not on `PATH`.
+- A stored connector token with an unreadable expiry is fetched again.
+- A write asks only the flows whose trigger names its table and operation, so flows on other tables no longer slow it down.
+- A flow turned on or off in a transaction that is rolled back no longer keeps that state for later writes.
+- A failed cloud flow run names the action that failed it: `failedAction` in `flowRuns()`, the
+  `/_sim/api/flow-runs` answers, the flow runs page and the diagnostics, with its path through scopes, branches
+  and loop turns, its error code, status code and message. The error of a failed run no longer names an action
+  whose failure was handled, or the scope around the failed action.
+- `flowRuns()` on the simulator and on `connectRuntime` lists cloud flow runs. Each run names the row that
+  started it.
+- `mirage inspect` lists under `flowReadiness` whether each activated cloud flow runs from the export, under which
+  conditions (`runs-when`), what configuration it still needs, or which connector or action has no local support.
+- `mirage inspect` judges a cloud flow as its local run does in more cases: lists over the limit of 100 items, empty lists, fractions added to whole numbers, rows, changesets and queries that the connector refuses, and child flows that never start or give no good answer.
+- Actions that can never run, and mocked or disabled ones, no longer make a flow `unsupported` or ask for an identity.
+- `mirage inspect` follows variables that keep their first value and Compose actions with fixed values: an action behind a condition that they decide counts only when it runs.
+- New conditions in `runsWhen`: `list` for a list whose length only the run knows, and `row` for a row that the run builds. Flows that loop over queried rows now show `runs-when`, unless the List rows action has a fixed `$top` of 100 or less: a loop or data operation over its rows has no condition of at most 100 items.
+- `onlyWhenBound` lists the privileges that a bind built by an expression needs only when it names a row.
+- `mirage inspect` judges cloud flows for each startup profile of a site. When the results differ, `startupProfiles` and `otherProfiles` name the profiles. `STARTUP_PROFILE_REFUSED` names a profile that cannot start.
+- `mirage inspect` no longer says `runs` for a flow whose changeset lacks a grant, whose trigger cannot subscribe or cannot be read, whose table or select column is not defined (`metadata` need), whose Recurrence, connector or action trigger has no local activation, whose trigger condition calls an unknown function, or that expands a many-to-many relationship.
+- `inspect` no longer reports a flow as `runs` when the identity of an action may not execute its bound action, unbound action or function, or lacks the privilege that a custom API names.
+- `mirage inspect` no longer says `runs` for a cloud flow whose action runs a message that nothing handles: a name that no Solution or start data defines, or a custom API whose plug-in has no local implementation. The `message` need names the action and the message, with the reason that the run gives.
+- `mirage inspect` reports a data pack identity that runs a message without a `systemuser` row (`systemuser` need). It reads the rows of the saved state, the startup preset and the datasets for that. When only a start or the run can tell, for example because a data pack generates the rows, the verdict is the new `runs-when`, and `runsWhen` names the condition.
+- `mirage inspect` no longer says `runs` for a cloud flow that stays a placeholder because an action names no connection, or because a data pack handler and another flow share its name. It says `needs-configuration` and names the mode setting that activates the flow.
+- `mirage inspect` checks each action of a flow, and its row trigger, against the identity of its own connection. A flow that reads as one user and writes as another no longer lists missing privileges for both; a `privileges` need names the connection `reference` when a flow has several identities. A row trigger whose own connection has no Dataverse identity is reported.
+- `mirage inspect` lists under `errorBranchNeeds` what only a failure needs: privileges, a local address for an `Http` action, configuration of a child flow, a message that nothing handles or a missing `systemuser` row. These no longer change the verdict.
+- `mirage inspect` names the Append and Append To privileges that a local user lacks for binds, related rows, activity parties and many-to-many relationships of a flow. Such a flow was reported as `runs` and then failed.
+- `mirage inspect` lists the `create` of an "Update a row" under `onlyWhenMissing`, because only a missing row needs it. It no longer makes the flow `needs-configuration`. The preflight `grants` keep the full `operations` and mark such an operation with `onlyWhenMissing`.
+- `mirage inspect` lists under `onlyWhenOwnerChanges` the Assign privilege that a flow's user lacks for an update that names an owner. A note says that the new owner needs Read on the table.
+- `mirage inspect` lists under `dependsOnRow` the privileges that a flow's identity holds for a part of the rows only, with their depth. Neither field changes the verdict. `runs` means that no privilege is missing, not that every row is within reach.
+- `mirage inspect` no longer calls a cloud flow `unsupported` because of a child flow that only a failure
+  reaches: the flow `runs`, and `errorBranchBlockers` lists the call and the reason. The checks of child flows
+  are those of the run: a Draft child runs and is a note, and a child needs no `exported` mode of its own.
+- A flow that calls a child flow needs only what the child does before its Response. When the child answers only on some of its paths, the parent is `runs-when`.
+- `mirage inspect` lists in `draftFlowReadiness` the flows that the export does not activate, whether the
+  configuration activates them and whether they would run, so an exported Draft flow that can replace a
+  hand-written rule is visible.
+- An environment variable without a value is a note when nothing on the normal path of the flow reads it.
+- `mirage inspect`: `flowReadiness` now reports functions that do not exist, relationships and filter columns that the Solutions do not define, and knows the tables that the other sites of a shared organization name.
+- `inspect` reports a flow as `unsupported` when one of its actions fails by its definition alone, such as `item()` outside a loop or a fixed value of the wrong type.
+- A flow that a Terminate always ends as Failed, and a second Response after the first, make the verdict `unsupported`.
+- A variable of an unknown type gives one blocker, and a null case of a Switch is named in its message.
+- `mirage inspect` no longer stops with exit 1 when one flow's definition cannot be judged; that flow is `unsupported` and the blocker names the flow and the action.
+- `paqvilo mirage app-inventory --strict` fails for every broken view it lists: a grid view beside a named lookup view, the view of a form's subgrid also when the site map does not open its table, a subgrid whose view or table is missing, and a view whose FetchXML cannot be read (new kind `view`). Strict preflight reports the missing columns of the same views.
+- `paqvilo mirage app-inventory` and `modelDrivenInventory()` list the site map, dashboards, tables, forms,
+  views and commands of the model-driven apps, and what the local app does not support.
+- `paqvilo mirage app-inventory` and `modelDrivenInventory` report Solution roots that are absent, unreadable or empty, and list standard tables that no Solution exports as `standard` instead of unsupported.
 
 ### Power Pages and administration
 
+- The portal Web API and the file API always answer as the recorded sites do. The former local answers (`local`, `diagnostic`, `dataverse`, `invalid-format`, `root`, `modeled`, `contact-required`) are removed, and a configuration that states a removed setting or value is refused: see [Settings that were removed](configuration.md#settings-that-were-removed). Scripts that read a row from `Prefer: return=representation`, or an ETag of a file download must be changed; they fail on a hosted site too.
+- The portal Web API refuses a `$ref` write and an `@odata.bind` in the order recorded on a hosted site. An
+  unknown navigation in a `$ref` answers 400 `9004010A` (before: 403 `90040101`). A missing row in the address
+  answers 404 before `Webapi/<table>/fields` is asked, also for `PUT`. A bind to a missing row answers 404 also
+  when the lookup is not listed; a `PUT` of a `$ref` still answers 403 there. The 404 has `cdscode`
+  `0x80040217` where Dataverse refuses ([the order of the checks](../mirage/docs/dataverse-parity.md)).
+- The portal Web API checks the rights of an `@odata.bind` in the order recorded on hosted sites of both data
+  models: Create or Write, then Append To on the written table, then the named row, then Append on that row. A
+  visitor without Create, Write or Append To gets the same 403 whether the named row exists or not, and a refused
+  request writes nothing. The refusals 90040102 and 90040106 carry the recorded inner error types.
+- `/_api`: `$select` matches a lookup by its navigation property, letter case included, as a hosted site
+  does. When that is spelled differently from the column (`x_cat` with `x_Cat`), the column name answers 400
+  `9004010A`, also beside a listed column. The exact navigation property answers 403 All Columns alone, and is
+  left out beside a listed column. Select `_x_cat_value`, and list that name in `Webapi/<table>/fields`.
+- `/_api`: a `POST` to the `$ref` of a collection answers the plain 404 when the addressed row or the named
+  row does not exist, before it reads the body and also under another host. A `PATCH` of a missing row answers
+  404 before the column list refuses its `@odata.bind`. With `webApiRequestBody: portal-classic`, a `$ref`
+  body inside a JSON string that names a missing row answers 403 for a navigation that is not listed, and
+  otherwise 404 with the Dataverse code.
+- `/_api`: with standard authorization, a list that a visitor reads only through a long chain of Parent
+  permissions answers as a hosted site does: 501 from four lookups (a Contact permission at the top counts as
+  one), and no rows for exactly three lookups to a Global permission. For the listed table, a Global Read permission, a read
+  by id and `?fetchXml=` are not affected; a table in `$expand` follows its own path, see below.
+  `observed.odataGlobalGrantParentPaths` is only needed for a site that answers 501 although the visitor has a Global Read
+  permission.
+- A table in `$expand` of the portal Web API now follows the length of its own Parent path, in a list and in a read by ID: empty over three lookups to a Global permission, 501 `0x8006088a` for the whole request over four or more. Mirage returned the rows.
+- A list, a subgrid and an `entityview` of a table that the visitor reads only through a Contact or Account permission without its relationship now fail as on a hosted site. Mirage showed "access denied" or no rows. The new finding `PERMISSION_RELATIONSHIP_MISSING` names the permission to correct.
+- A Web API list of such a table answers 500 also when a Parent permission stands beside it, and on the enhanced data model so does a `fetchXml` read.
+- A read by ID without a sign-in names the table of the row in its 403, not the table in `$expand`.
+- The portal Web API stores the parties of a new email and refuses them with 403 `90040106` without a table permission on `activityparty`. Every email created there gets its Owner party.
+- New warning `WEBAPI_STRING_BODY_REFUSED`: a page sent its object as a JSON string to `/_api`. It names the
+  table and `observed.webApiRequestBody`. The answer is still 400.
+- With `webApiRequestBody: portal-classic`, a related create and a `PUT` of one column accept a body that is a JSON string, as they accept an object.
+- Permission checks of joined tables no longer count towards the FetchXML join limit.
+- The display column of a choice in a `link-entity` no longer answers 500; it is accepted without a value. This
+  is not recorded on a hosted site.
+- An outer FetchXML join to `mspp_webrole` returns an empty `mspp_name`, as on a hosted site. Join
+  `powerpagecomponent` and read `name`. `/_api?fetchXml=` with a joined table that does not exist answers
+  500 `9004010A` instead of 404, and a 403 for a many-to-many join names the related table instead of the
+  intersect table.
+- A file or image upload through the portal Web API that waits for a row keeps its bytes.
+- A block or chunked upload in a change set that waits for a row is stored.
+- After a refused commit of a block upload, one corrected block is enough with a storage provider too: the blocks that the commit did not name can still be committed. A storage sweep between two commits no longer removes blocks of the upload. Providers need no change.
+- Table permissions: a permission with a parent permission and no web role of its own now applies to the web
+  roles of its parent, with its own scope and rights, as on a hosted site. `PERMISSION_ROOT_ROLE_MISSING` names
+  the parent permissions that were followed.
+- A table permission no longer keeps the web roles of a parent permission after the link to it is removed.
+- That a table permission takes the web roles of its parent is recorded for a Global and a Parent permission directly
+  below a Global one, with standard authorization. Mirage applies it to the other scopes, longer chains and enhanced
+  authorization too.
+- A table permission without a web role that takes its roles from its parent permission is no longer reported
+  as unusable by the import. `mirage inspect` and `mirage preflight` report
+  `PERMISSION_ROLES_FROM_PARENT_LINK` for it on the standard data model, where saving the scope of such a
+  permission drops its parent link; local Dataverse writes of `adx_entitypermission` drop the link as recorded.
+- Mirage reports `PERMISSION_ROLE_LINKS_REPLACED` when local rows of `adx_entitypermission_webrole` take web
+  roles away from table permissions, with their number and the preset or dataset that supplied them. Rows that a
+  dataset merges into the web role memberships no longer drop the roles assigned to contacts and personas.
+- A table permission of a web role that the contact does not hold no longer changes the answer when a held web role has the same name. The web roles of `user` in Liquid and the cached header and footer follow the role too.
+- Table permissions are imported with their name, so corrections and deployment profiles can name them.
 - With [enhanced authorization](../mirage/docs/dataverse-parity.md#enhanced-authorization), use
   `observed.enhancedReadGrants` to record which Read privileges a generated role actually has. A missing
   privilege can restrict inferred access. A recorded grant alone cannot give a user access. Deep permission
   chains remain supported, with separate settings for the OData query behavior.
-
-- Confined pages can complete the form redirect to the runtime's local sign-in provider. A web role membership
-  for another website no longer triggers a missing role warning. It still grants no access on the selected site.
+- A Restrict Read page rule without web roles no longer closes a page of an enhanced site that another rule opens.
+- Server logic always answers as the recorded sites do. Server logic that read the row from a create answer reads the ID from `Headers.entityId` instead.
+- On a site with the standard data model, the answer of a server logic create has no `Expires` header, as recorded.
+- The Liquid filters, missing components, redirect records, error pages and FetchXML authoring always answer as the recorded sites do. Their settings are removed, and a configuration that states one is refused: delete the lines that the message names. [Settings that were removed](configuration.md#settings-that-were-removed) lists them.
+- `sort_natural` no longer exists as a filter. Use `sort`.
+- A Liquid `fetchxml` query of a visitor who is not signed in now shows the rows of joined tables without a
+  permission, as recorded on a hosted site (enhanced data model, standard authorization). Only the listed table needs a
+  permission. This holds in deeper and mixed joins too: inner and outer, by lookups, to child rows and through
+  many-to-many relationships, also of a table with itself, below a listed table with a `Global` permission, and behind a
+  lookup or child rows of one with a `Contact` or `Account` permission. Mirage applies this at every depth and in every
+  order of these joins. That is wider than the recording: up to four joined tables were recorded, and not every order; a
+  lookup behind the many-to-many join of the listed table, for example, was not. `PERMISSION_JOIN_WITHOUT_READ` names
+  each such table. A permission of the visitor's own web role limits its own table, except a Self permission on `contact`
+  (`PERMISSION_JOIN_SELF_UNFILTERED`). To hide the rows, give the visitor's web role another limited permission on the
+  table, or remove the join. The portal Web API still answers 403 `90040120` for such a query.
+- Recorded and unchanged: a `Parent` permission on a joined table shows only the rows that have a parent on the
+  path of that permission, also when the query joins the table by another lookup.
+- Without a sign-in, Liquid `fetchxml` shows the tables joined behind one with a Contact, Account, Parent or
+  Self permission, as recorded on a hosted site: the permission filters its own table only. A Self permission
+  on `contact` for the Anonymous Users web role does not filter contacts that a query joins by a lookup, in
+  Liquid and the portal Web API; Mirage shows these contacts as the hosted site does and reports
+  `PERMISSION_JOIN_SELF_UNFILTERED`.
+- On a site with the enhanced data model, Liquid `fetchxml` no longer applies a Self permission to contacts joined by a lookup of a table that the visitor reads by a Global permission, as recorded on a hosted site. With Self alone every joined contact shows, and `PERMISSION_JOIN_SELF_UNFILTERED` names the table. Beside a Parent permission only the contacts of the Parent permission show.
+- A Contact or Account permission that names no relationship makes a Liquid `fetchxml` tag that lists or joins its table print `Liquid error: Entity Permission <name> <id> Contact Relationship Name field is null.`, as a hosted site does. Mirage returned no rows before. Choose the relationship in the permission.
+- Liquid `fetchxml`: the query for a Parent permission directly below a Global one asks for a filled lookup
+  and no longer joins the parent table.
+- `q.xml` of a `fetchxml` tag lists Parent branches before Contact ones, and on the standard data model it has the branch with the empty ID for a visitor without an account.
 - For an unexpected empty Liquid query, check Activity for `LIQUID_FETCH_INFERRED_TABLE`. The finding points
   to the query that used a guessed mapping, including a linked table. Mirage keeps the inferred table and
   existing rows across reloads.
+- The Liquid filter `url_escape` leaves a text that is percent-encoded already as it is, as recorded on a hosted
+  site: `%22` stays `%22`, and `a+b` stays `a+b`. `%20` still becomes `%2520`, because the filter writes a
+  space as `+`. Recorded and unchanged: a request value in a `fetchxml` condition needs no filter, `escape` on
+  an assigned copy encodes twice, and `%`, `_` and `[` in a visitor's value stay wildcards in a `like`
+  condition ([text from the request](../mirage/docs/liquid-parity.md#text-from-the-request-and-the-user)).
+- Forms on Bootstrap 3: `data-form-layout` holds the empty GUID in `Id`, as on a hosted site. Read the form's ID from the `id` of its wrapper.
+- A two-option column shown as radio buttons without an exported default now has "No" checked on a new record, so the form posts and saves No instead of leaving the column empty.
+- On a site with the standard data model, the Create of a basic form insert now names a radio list without an answer, with null, so `Target.Contains` is true for it as on the hosted site.
+- An empty single line of text on such a form is an empty text in PreValidation and null from PreOperation.
+- On a site with the standard data model, the Create of a multistep insert step now names an unanswered radio list and an empty lookup with null, so `Target.Contains` is true for them as on the hosted site.
+- An empty single line of text on such a step is an empty text in PreValidation and null from PreOperation.
+- Multistep forms: an edit step sends only the changed columns to plug-ins, and an emptied line of text as an empty text.
+- Multistep forms: a "Query String" step without an ID in the address now edits the row of the first step at every position, as on a hosted site. Before, a third step answered `msg=source-invalid`. An ID in the address still wins, the letter case of its parameter name does not matter, and Next and Previous keep the address as it is.
+- Multistep forms: a second insert step on the table of the first step now updates the first row instead of making another.
+- Multistep forms: a later step whose ID names no row shows an empty form, and a step without permission keeps its Previous button.
+- Multistep forms: the permission message of a step carries the content editor's attributes for a visitor with Manage Content Snippets.
+- Multistep forms: when the first step's row is in another table than a "Query String" step, the step shows it and its submit answers 500, as on a hosted site. `FORM_STEP_ROW_OF_ANOTHER_TABLE` explains why and how to correct the form.
+- Multistep forms: the progress indicator has the live markup for every type and position on Bootstrap 3 and 5.
+- A multistep form with its progress indicator on the left shows the form beside the step list, with the column classes of the hosted site on Bootstrap 3 and on Bootstrap 5.
+- Mirage merges a form that a Solution exports as changes only (`solutionaction`) with the layer below it. Removed fields are gone, and unchanged fields and column counts stay. `SOLUTION_FORM_BASE_MISSING` names a form whose whole FormXml no selected Solution holds, and how to add it.
+- Uninstalling or importing again a managed Solution that holds a form as changes only now rebuilds the form from the Solutions that remain. Controls of the former version no longer stay. A form without a name in such a Solution keeps the name of the layer below.
+- Multi-select choice columns can be used: the list opens, filters, selects all, shows the chosen options and saves them.
+- Choices control: chosen items are in rising order of their values, and the keyboard reaches, moves through and removes them as on the live site.
+- File columns: choosing an empty file, or files over 122,880,000 bytes in total, on a column that has a file marks the stored file for deletion, as on a hosted site. The next save removes it.
+- Image columns: the choose button is hidden while a newly chosen image is shown.
+- An address field opens its parts in a popover, and **Done** writes them together.
+- An editable text area has no minimum height of its own; its rows decide.
+- Every page with the platform's scripts has `SubmitModal()` and `postBackOnSubmit`. Form pages also have the image and file helpers of the platform's form script (`createInputElement`, `renderInlineImage`, `renderErrorMessage` and others), so page scripts that call them run.
+- Rich text columns read their configuration from the Solution web resource that the form names, and web
+  resources are found in folders that hold several Solutions. The captured rich text editor shows the toolbar
+  icons, placeholder and text style of the hosted control; its public files are enough:
+  `capture-shell --only-rich-text`.
+- On a narrow form, the compatibility editor shows one toolbar row with **More items**. The captured CKEditor toolbar wraps.
+- Mirage: on Bootstrap 3 sites a quick view's first address now carries `isprofilepage` and `lang` as on a hosted site, so the first load is given up and the platform's own address is loaded, and a page script that changes the frame before that behaves as online.
+- Confined pages can complete the form redirect to the runtime's local sign-in provider. A web role membership
+  for another website no longer triggers a missing role warning. It still grants no access on the selected site.
+- A plain text filter of a classic list finds the rows that start with the typed text, as the portal does. Put `*` in front to find it anywhere.
+- A space at the end of a typed list filter counts, as on the portal.
+- On Bootstrap 3, the filter panel of a classic list has the portal's markup for text boxes and check boxes, with the hint about the `*` wildcard.
+- List filters draw a text box for FetchXML conditions with `adx:uiinputtype="text"` and filter by the typed text. A list filter of type `and` joins its conditions with `and`; ranges without a name show their values.
+- Lists, subgrids and `entityview` show the rows of a table that they join through a lookup, under a Parent, a Self or no permission, as Power Pages does, with outer and inner joins, and `PERMISSION_VIEW_JOIN_UNCHECKED` names the table.
+- Lists, subgrids and `entityview` show the joined columns of a table also when the visitor holds a Self and a Parent permission on it, or only one that names no relationship.
+- The records of a grid answer name the columns of the listed table in the order of the view's query, then those of joined
+  tables. A record with a value in a choice column of a joined table names its state columns first.
+- Lists on Bootstrap 5: the Delete dialog has no question when the list's settings give none.
+- Grids use `table-responsive` or `table-fluid` by their mobile view flag, on both Bootstrap versions.
+- Messages of a list action are visible also with a captured platform stylesheet.
 - Closing a grid form leaves focus on the next row menu or dialog if you have already opened it.
-- Flow runs and waits show local dates beside times. Checkboxes stay beside their labels on Time and Activity.
+- Subgrid and list dialogs keep their default heading, loading icon and button texts when those settings are saved blank.
+- In a lookup dialog, choosing a row also enables **Remove value**.
+- Lookup dialogs, opened dialogs and collapsed parts of Bootstrap 3 sites have the platform's markup.
+- **Changed:** a second `$(group).datetimepicker({…})` on an existing picker is ignored, as on a site. Use `$(group).data('DateTimePicker').options({…})` or a setter such as `.format('DD/MM/YYYY')`, or call `.destroy()` first.
+- **Changed:** the bound box of a date field no longer raises `change`, as on a site. Listen for `adx:datetimepicker:change` on the bound box, or `dp.change` on the picker's group. `adx:datetimepicker:init` lets a page change the options before the picker is made.
+- **Changed:** setting the bound box from a script no longer moves the picker. Call `.data('DateTimePicker').date(…)`.
+- **Changed:** the format with which the page opened decides what is stored. A later format that adds seconds shows them and does not store them.
+- Date fields open a calendar like the one of a hosted site, at the field, instead of the browser's own
+  chooser. Tests that used the former local **Today** and **Clear** buttons open the calendar first and use
+  `[data-action="today"]` and `[data-action="clear"]`.
+- With `maxDate` at midnight, an empty date field refuses its last day, as on a site. Use `maxDate(day.endOf('day'))`.
+- `date('2026-03-19')` needs the format of the field, and a typed date-only value is now a full timestamp in the bound field.
+- Date picker: on a box without a `DateFormatValidator` a typed date now throws as on a site, after a warning in the console, and no `dp.change` is raised until the calendar opens. `change` handlers bound after the picker do not run, and a script that calls `.trigger('change')` stops there.
+- Date fields follow the platform's picker step by step: Today and Clear leave the calendar open, the keys and Tab work as on a site, and text that is not a date stays in the box and stops the submit.
+- Date fields and pickers now answer like the platform's picker: all its options and methods work, among them `disabledDates`, `enabledDates`, `daysOfWeekDisabled`, `disabledHours`, `stepping`, `defaultDate`, `viewMode`, `showClose`, `sideBySide`, `inline`, `calendarWeeks`, `icons` and `keyBinds`. An unknown option throws, as on a site.
+- The local date picker no longer sets a date outside `minDate`/`maxDate` through Today or `date()`; it raises `dp.error`, as the platform's picker does. Blocks of years that hold both limits can be opened, and `destroy` removes the picker's listeners and data.
+- An authored date picker respects its limits when it takes the current date, and reports each value once.
+- Date picker: a calendar with a clock opens on a day that does not start at midnight.
+- Date picker: the calendar of a form field stays open on a click on another field's calendar button, as on a site.
+- The calendar of a date field on a Bootstrap 5 page has the classes, roles and symbols of the platform's calendar there.
+- The button of a read-only date field works when a page unlocks the field.
+- When the picker refuses an option of one date field, the date fields after it stay without a picker, as on a site.
+- The switch between days and clock uses the page's own `collapse` plugin, with its events.
+- In a form on a Bootstrap 3 page the switch to the clock has the symbol `fa-clock-o`, as on a site.
+- `data-datetimepicker-date-icon` and `data-datetimepicker-time-icon` on an element around a date field set its symbols.
+- With two open calendars, and after `destroy()`, keys act as on a site.
+- Date fields without a picker library: cancelling `adx:datetimepicker:change` keeps the old value, and a date that a page script writes to `event.date` of that event is stored, as with the picker.
+- The clock of the date picker has the platform's titles, and three errors of the picker have the platform's texts.
+- **Changed:** on a Bootstrap 5 site Mirage ignores `data-toggle`, `data-dismiss` and `data-target`, and `$(element).modal()` without a command does not show the modal, as online. Use the `data-bs-*` attributes and `modal('show')`.
+- Scripts of a Bootstrap 5 site can use the global `bootstrap` (`bootstrap.Modal`, `Tooltip`, `Offcanvas`, `Toast` and the others), and hear its events with `addEventListener`.
+- Carousels, scrollspy, accordions and, on Bootstrap 3, affix work in Mirage.
+- Popovers and tooltips of Bootstrap 3 pages look and behave as the original; before, the box had no visible
+  style.
+- Tooltips marked with `data-toggle="tooltip"` on a Bootstrap 3 site, or `data-bs-toggle="tooltip"` on a Bootstrap 5 site, open without a script of the page, on the right of their element, as on a site.
+- Tooltips and popovers of a Bootstrap 5 site have the platform's markup and place, and the look of the site's stylesheet.
+- The search page (`~/Pages/Search.aspx`) of a site with the standard data model shows the site's faceted search templates, filled by local search: results, record types and pages. The setting `observed.searchPage` (`keyword` or `summary`) names the search page that your site has.
+- The search page follows `Search/EnableGenerativeAI` `false`. It writes the faceted template before the document type. Without that template, or with `Search/FacetedView` `false`, it shows a result list.
+- The search filter of a site's header works in Mirage: it opens, takes a choice and keeps the one from the address.
+- Search on an enhanced site finds the web pages of the site, with the counts, the record type and the modified date facets of the hosted service. Pages that the visitor may not open stay out of results and counts.
+- The search service answers a missing page token, a disabled search, an empty query and an environment without Dataverse search as the hosted service does.
+- The search suggestion service answers that suggestions are disabled, as recorded.
+- The search summary stream ends with the whole answer and `data: [DONE]`.
+- Declare `dataModel: standard` and the web files of that portal answer as recorded standard sites do: they have a
+  `Last-Modified`, the time of the exported file, answer `If-Modified-Since` and `If-None-Match` by the recorded
+  rules (a quoted ETag, `W/` or `*` no longer answers 304), and every type has `charset=utf-8`. An edited file
+  is always sent again to a browser that holds the former one. Without a declaration, and with the enhanced
+  data model, only the charset of stylesheets changes. `observed.webFileLastModified` and
+  `observed.webFileMimeCharset` override each default.
+- A stylesheet web file is served as `text/css; charset=utf-8`, and image and `application/octet-stream` web
+  files no longer send `Vary: Accept-Encoding`, as hosted sites do.
+- With a content delivery network observed, a cached web file is sent with the modification date of the cached bytes.
+- The documentation lists the [page shell](../mirage/docs/platform-resources.md) elements Mirage renders, and
+  what a page without the website header and footer lacks.
+- Pages define the platform's globals `isPortalUserLoggedIn`, `DisableCkEditor`, `CSPSettings` and others ahead of the site's scripts.
+- The local page script handles active menu entries, dates in `time` elements, the message after a redirect, Escape and the focus of dialogs as the platform's does.
+- Page scripts can use the platform's Datejs calls, `jQuery.cookie`, `$.fn.pagination` and jQuery Form (`ajaxSubmit`, `ajaxForm`).
+- A custom script or template that closes its own script element no longer shows Mirage's source map as text on the page.
+- The local form stylesheet no longer overrides a site's own classes, for example the arrow of a styled dropdown. The required marker is red, also a star that page script adds to a field's validators, and a required subgrid heading shows one asterisk.
+- Pages without a captured platform stylesheet are laid out closer to the hosted ones: loading messages, selected records, file fields, notes, multistep progress and narrow screens.
+- The stand-in stylesheets match the recorded platform styles for progress bars, read-only fields, dialogs, tabs, search results and menus. On Bootstrap 3 the platform's hover rule for menu entries wins over a weaker padding rule of the site, such as one for `.dropdown-menu a`, as online.
+- On Bootstrap 5, page sections keep their container width, and default buttons, add-ons, headings and labels have the platform's look.
+- Without a captured shell, generated forms keep the platform's space after each section, put a check box on
+  the line of its label, and lay out radio buttons, section titles and the actions row as the platform
+  stylesheet does.
+- Bootstrap 3 sites without captured styles draw platform icons with the Glyphicons font, as hosted sites do.
+  Selecting a row in a lookup dialog no longer shifts its columns, lookup dialogs and quick views have the
+  hosted sizes, and the selected state of a grid row is on its check box, not on the row.
+- Every icon name of the platform's Bootstrap 3 stylesheet shows its character.
+- The read-only form fallback styles no longer override a portal style rule of two classes, except on a control of a `.crmEntityFormView` with the class `readonly` or with both attributes `readonly` and `disabled` ([fallback styles](../mirage/docs/platform-resources.md#fallback-styles)).
+- The stand-in stylesheet gives text boxes, errors and messages the portal's colours, and on Bootstrap 5 also text, titles and links.
+- Trace filters no longer accept kind `webhook`, and module `webhooks` no longer matches Service Bus deliveries; use kind `servicebus` or module `messaging` for those.
 - [Tracing](../mirage/docs/tracing.md) labels sends as `servicebus`, `eventhub` or `eventgrid` under `messaging`.
-  Existing webhook filters still match them. Trace watch and stored queries accept the same ID prefixes.
+  Trace watch and stored queries accept the same ID prefixes.
+- Flow runs and waits show local dates beside times. Checkboxes stay beside their labels on Time and Activity.
 - A running tenant clock now reports the same offset in each organization, including previews.
+- The local identity provider's persona chooser no longer opens a group to an empty list. A group cut by the
+  page says how many personas it lists ("16 of 26") and links to all of them; with JavaScript, opening the
+  group loads them in place. Pinning a persona keeps the open groups and the keyboard focus.
+- A list that a page control renders on a Bootstrap 3 site scrolls sideways in a narrow window, as on a hosted site. The
+  site setting `Grid/MobileView/EnableHorizontalScroll` with the value `false` folds its rows. Before, the rows always
+  folded.
+- A list filter on a many-to-many relationship shows its name and its options and finds the related rows. Before, the
+  group had no name and no options.
+- A form with the standard Connections subgrid, or with a subgrid of an activity table that no source declares, is shown.
+  Before, the whole page answered 501. The connection relationships of a table are derived when the sources hold the
+  `connection` table.
+- Table definitions answer `IsConnectionsEnabled` as the exported Solution states it, and true for the standard tables
+  that have connections. Updates, exports and imports of a table keep the value.
 
 ### Lense and Setup
 
-- Switching portals cancels a pending persona choice. Closing a tab removes its pending sign-in listeners.
-- A late page event can no longer extend an expired browser startup. Setup finishes a preview command
-  when the command exits even if another process keeps its output open.
+- New rule `PP-API-006` (warning) in [static analysis](static-analysis.md): page code that reads or writes a
+  column that `Webapi/<table>/fields` does not name. The finding gives the correction entry for the local
+  run, or names the correction that already covers it. `analyze --deployment-profile <id>` selects the
+  profile whose settings count. The rule is in the default set, so `analyze --fail-on warning` can fail on a
+  project that passed before.
+- A deployment profile settings file that cannot be read now makes the analysis incomplete, which fails a gated run.
+- The static analysis finds more literal credentials: `DV-ENV-001` recognises more names (`AppKey`, `appsec`, `SasKey`, `Pwd`) and credentials by their form (an address with a signature or key, a connection string, a token, a private key), judges a default value when the value row has no value or replaces it, and reads the settings files of deployment profiles. `FLOW-SEC-002` reads HTTP queries, bodies and authentication, child-flow inputs, connector parameters and flow variables, with lists, nested members and JSON text. The new `FLOW-SEC-005` reports flow parameter defaults, tracked properties and connection references. The findings name the place and the form, never the value. Existing projects can get new warnings; the count of an accepted finding may need an update.
+- `PP-API-006` no longer marks a request as not reachable when it runs as an object is made, such as `{ totals: fetch(url) }`. Such findings count for `--fail-on`.
+- `PP-API-006` compares the whole corrected request with the whole corrected field list. A correction that removes another needed column, or corrected code that asks for another unlisted one, no longer counts as `Corrected locally`: the finding stays open and counts for `analyze --fail-on warning`.
+- `PP-API-006` compares with the whole corrected site: `enabled`, `UseFieldsFromView`, switched and added settings count. A list corrected to `*` no longer counts as a correction of reads, which the local run refuses: the finding stays open and counts for `analyze --fail-on warning`.
+- `PP-API-006` reports written names (`@odata.bind`, body, `$ref`) when the list has only `_x_value`, and a letter case that is wrong only in the selected deployment profile. These findings count for `analyze --fail-on warning` too.
+- `PP-API-006` marks findings in code that nothing uses, and `--fail-on` leaves them out unless
+  `--fail-on-unreachable` is given.
+- `PP-API-006` gives one finding for each table, with all columns, relationships and requests, and one
+  suggested correction.
+- `PP-API-006` no longer reports a Web API address that page code only sends as data, to a cloud flow or to another address, also when a content snippet holds it. `coverage.webApiFields.sentAsData` counts the second kind.
+- `PP-API-006` marks code as not reachable also when a message in some script ends with the first letters of a function's name. Only a text that looks a member up or is called counts as a composed name.
+- `PP-API-006` counts `$apply`, options built at run time and addresses with a host as not compared.
+- The `requests` of a `PP-API-006` finding in JSON have `methods`.
+- `PP-API-006` and `PP-API-005` check writes to custom activities against the table's own field list.
+- `PP-API-005` compares a bound navigation property only with the field list of the table that its request
+  addresses. `DV-ENV-001` reads whole words of a variable's name: `x_Secretariat` is no secret, and
+  `x_GraphToken` or `x_StorageAccountKey` is one. `DV-SOLUTION-001` no longer reports a Solution version of two
+  or three parts, as recorded; it still reports one part, five or more parts and text.
+- `PP-API-005` also reads bound names that are put together from literals and constants.
+- An object read as `r?.[key]` no longer makes its entries "not reachable".
+- Code that nothing uses: a helper such as `pick(urls, 'names')` reads one entry and no longer hides the unused ones.
+- `DV-ENV-001` no longer reports Key Vault references, placeholders that hold a name, masked values and switches.
+- `DV-ENV-001` also reads the value files that lie beside those of a deployment profile, such as the values of an environment without a profile.
+- `DV-ENV-001`, `FLOW-SEC-002` and `FLOW-SEC-005` also report a key that a JSON value holds under a member `code`, `key`, `sig` or `signature`, when the value has the form of a key: base64 with capitals, small letters and digits, at least 32 characters, or 20 beside a member that holds an address. Country and status codes, identifiers, versions and names stay unreported.
+- `DV-ENV-001`, `FLOW-SEC-002` and `FLOW-SEC-005` recognise a generated key by one form in members, name and value pairs and query parameters, also when it is hexadecimal or percent-encoded. A GUID counts under names such as `access_token` and `client_secret`. Ordinary values such as `?code=ORDER-STATUS-CHANGED-2` and the GUIDs and ordinary values of paging tokens are no findings any more. The count of an accepted finding may need an update.
+- `analyze` and `lense doctor` take `--fail-on-rule <id>[,<id>]`, and a site takes `analysis.failOnRules`: open findings of these rules fail the run whatever `--fail-on` is. `mirage preflight` takes `--fail-on-rule` for its own finding codes.
+- `analyze` no longer reports INCOMPLETE for an exported site setting that has no value.
+- `mirage.acceptedFindings` lists known findings of `analyze`, `lense doctor`, `mirage inspect` and
+  `mirage preflight` with a reason, a defect and an expiry date. They stay visible and pass a strict gate; an
+  entry that is no longer needed fails it. `lense doctor --strict` also fails for a source checkout on another branch, for a deployment profile that is not compared and for a stale accepted finding.
+- An accepted finding covers one finding only, not a second one about another record, field or flow.
+- An accepted `PP-API-006` finding lists the requests that it accepts (`resource` and `requests`). A new request, column or relationship opens the finding again (`ACCEPTED_FINDING_CHANGED`). An entry without `requests` accepts nothing, and `ACCEPTED_FINDING_BROAD` shows the lines to write.
+- An accepted `PP-API-006` entry that lists the same request twice, or two requests that one file can match, is refused with the line to correct; the order of the listed requests no longer changes the result.
+- `analyze`, `mirage inspect` and `mirage compare-profiles` with `--project` use the accepted findings,
+  corrections and deployment profiles that the project file inherits from its catalogue site, as a check of the
+  site does; `lense doctor` does so for a linked standalone project, and `mirage inspect` applies accepted
+  findings to a Dataverse API or model-driven project. `corrections: null` and `acceptedFindings: null` leave
+  the inherited ones out.
+- `analyze --all --summary` names a missing accepted-findings file instead of failing with an internal error.
+- `doctor --strict` judges accepted findings of deployment profiles the same with and without `--lint-profiles`.
+- `liquid-inventory`, `webapi-inventory` and `query-inventory` read a site with its default deployment
+  profile and its corrections, so their numbers can change; `--bare` reads the export alone. `query-inventory`
+  accepts `--site`.
+- `webapi-inventory`, `liquid-inventory` and `query-inventory` say which deployment profile they read and
+  take `--deployment-profile`.
+- `lense doctor --strict --settings --deployment-profile <name>` judges the named profile. A run that passed before can fail now.
+- `lense doctor`, `init --check` and Setup report an environment that names a deployment profile nobody declares (`ENVIRONMENT_PROFILE_UNDECLARED`). `doctor --strict` fails on it. Add the profile to `deploymentProfiles`, or correct the name in the environment.
+- `lense doctor --settings` shows for each Mirage setting of a site its value, the source that controls it, and what applies without the declaration. `--deployment-profile <id>` reports another configured profile.
+- `lense doctor --settings` shows the values in force, and what applies without a declaration, across the shared file, the personal file, organizations, `defaults` and linked projects. A value that replaces another layer is no longer called redundant.
+- `lense doctor --settings` resolves and checks the whole configuration without each declaration. It names every setting that then acts differently, and says to keep a declaration without which a start refuses the configuration.
+- `lense doctor --settings` shows a `null` that hides an inherited value, and what returns when you remove it.
+- `lense doctor --settings` shows the value in force beside a declared value that is not used.
+- `lense doctor --settings` lists settings and `platform` values that change nothing at run time apart from the others.
+- `lense doctor --settings --deployment-profile <id>` reports the observed values, platform facts and findings of that profile.
+- `lense doctor --settings` no longer says to keep a line when another line is the reason that a start is refused.
+- Doctor, Setup and `mirage inspect` use the portal and the settings that a start of the site uses when a project file is linked. Doctor reports a missing corrections file of that portal, and inspect keeps a linked standalone project.
+- `paqvilo lense doctor` and `paqvilo mirage inspect` name the .NET SDK of a site that needs one. Doctor warns when it is missing.
+- `paqvilo init --check` and `--ready` report a VS Code background task whose `endsPattern` or
+  `beginsPattern` cannot match what `lense dev`, `lense model-driven dev` or `mirage dev` print. A task that
+  waits for the start-up sentence instead of the `PAQVILO READY` line is an unfinished item; `paqvilo init`
+  writes the stable pattern.
+- `lense dev`, `lense model-driven dev` and `mirage dev` print a documented ready line,
+  `PAQVILO READY <tool> <origin>`; generated VS Code tasks wait for it.
+- Setup does not restart a preview that did not record its start options. Use Stop, then Start, once.
+- Setup shows the authorization model and the Bootstrap version with their sources, and warns about a declaration that the website export contradicts. Setup saves a Bootstrap version as a number; before, saving it under **All settings** was refused.
+- Setup shows warnings that leave the configuration ready, such as the one about an environment that names an undeclared deployment profile.
+- Setup's data model has two separate choices: **Inherited** uses the value of `defaults`, the organization or the shared file, and **Not declared** hides it.
+- Setup saves again when public visibility comes from an organization, `defaults` or a parent profile.
 - Setup preserves the startup profile and explicit Dataverse port settings on restart. If you remove the
   active profile, Setup leaves the preview running until you choose to stop it.
+- Setup and `mirage status` ask for a restart when the origin of the environment changed, and no longer when only a parent profile was renamed.
+- Setup no longer asks for a restart after a change of `browser` or of a startup profile the preview does not use.
+- Setup names a deployment profile as a change only when its values change how the site answers.
+- A late page event can no longer extend an expired browser startup. Setup finishes a preview command
+  when the command exits even if another process keeps its output open.
+- Switching portals cancels a pending persona choice. Closing a tab removes its pending sign-in listeners.
+- The Lense panel reads a Mirage only through its current administration routes, like `mirage status` and `mirage stop`.
+- `lense list --json` reports the browser profile kind `toolkit` instead of `legacy` or `named`.
+- X-ray in front of Mirage names the basic form or multistep form of a field in a dialog frame from Mirage's own render
+  record, on Bootstrap 3 and Bootstrap 5 pages. Hosted portals are read as before.
+- X-ray no longer takes the empty ID in a form's layout for another form: fields of a form bound to the page or opened
+  in a dialog show their form, without the false line that address and markup point to different components.
+- X-ray in front of Mirage names the FormXml of the rendered multistep step when several steps use the same table.
 
 ### Project configuration
 
-- [createSimulator](public-api.md) chooses free Dataverse and Azure ports when loading a configuration.
-  Pass the desired ports in the call to pin them. The CLI continues to use configured ports.
-- A catalogue site can declare [companion services](../mirage/docs/data-packs.md#companion-services) under
-  `mirage.companionServices`. A profile can replace that list or set it to `[]`.
+- **Removed settings (action needed).** Mirage no longer has 38 `observed` settings, because no recorded site answers in two ways. A configuration that still states one is refused, and the message names each line to delete. The list is in the configuration guide, [Settings that were removed](configuration.md#settings-that-were-removed). `contactScopeUnboundCreate: contact-required` and `webApiWriteResponse: local` are gone too.
+- A Mirage project file no longer accepts `catalogue`; rename the key to `extends`. The error names the key to use.
+- Declare `authorizationModel` and `bootstrapVersion` beside `dataModel`, for each catalogue site or project
+  portal, when the export does not record them: one portal can use the standard data model and Bootstrap 3 and
+  another the enhanced data model, enhanced authorization and Bootstrap 5. A declaration that the export
+  contradicts is ignored with a warning, and an explicit `observed` setting still wins. `mirage inspect`,
+  `mirage preflight`, `lense doctor` and Runtime state show the three facts of a portal and where each comes
+  from.
+- A declared or exported data model selects the
+  [defaults that follow it](configuration.md#what-the-platform-facts-select). The reports list the selected
+  settings and the `observed` values that replace them. PAC writes the same keys for both data models, so
+  `mirage inspect`, `mirage preflight` and `lense doctor` say with `DATA_MODEL_NOT_DECLARED` when the model is
+  neither exported nor declared, name the defaults that are not applied, the line to add and where to look
+  the model up. Setup asks for the data model when you add a website, and shows the defaults in force for each
+  site.
+- `OBSERVED_VALUE_REDUNDANT` also names a `bootstrapStylesheet` that the export already gives, and each
+  entry of `observed.headers` that a site setting or a default decides. The
+  [configuration guide](configuration.md) says for `gridDisableSorting`, `odataGlobalGrantParentPaths`,
+  `bootstrapStylesheet`, `webApiRequestBody` and `headers` what is recorded, what is unknown and how to
+  check your own site.
+- New information finding `OBSERVED_VALUE_NOT_USED`: an `observed` value that has no effect with the authorization model of the site.
+- `mirage inspect` and the state of a running portal also report observed values that the export makes unnecessary (`OBSERVED_VALUE_REDUNDANT`) or that have no effect on this site (`OBSERVED_VALUE_NOT_USED`), as `mirage preflight`, `lense doctor` and the diagnostics of the running portal do.
+- Doctor, preflight and inspect no longer call `siteVisibility: public` redundant while another deployment profile needs it, and name the other profiles to check before you delete a header or stylesheet value that the export already gives.
+- The reports name the default of `searchPage` as inferred from the data model, with the evidence (`platformFacts.*.infers`).
+- `footerSpacing: true` is no longer reported as a setting without effect.
+- `observed.profiles.<deployment profile>` holds observed settings of one profile. They lie over those of
+  the site, and a profile that extends another takes its values too. `inspect`, `preflight`, `doctor`, Setup
+  and `/_sim/` show them. A switch in `/_sim/` to a profile with other values asks for a restart.
+- Rules between two `observed` settings are checked on the merged values of a deployment profile, so a profile can take one of them from its parent or from the site. A profile that differs only in `observed` values needs no file: `dev: {}`.
+- Standalone runtimes apply the `observed` settings of the site and its deployment profile, and the Dataverse answers that data packs register. `Xrm.WebApi` in a model-driven app answers with the same values as the Dataverse Web API, on every host.
+- After a switch of the deployment profile, the answer and the administration page say why a restart is needed and for which settings. Values that change nothing, or only state what the data model or the export already gives, no longer ask for one.
+- A catalogue that writes `observed` under an environment is told the deployment-profile key to use instead.
+- Lense and the hosted comparison accept a deployment profile that only `deploymentProfiles` declares, in any letter case.
+- An operation or environment variable that a later layer or profile names in other letter case, or an ID with or without braces, now replaces the earlier value. Before, the earlier one could stay in force.
+- A [deployment profile](../mirage/docs/deployment-profiles.md) can take the files of another with
+  `extends`; `null` drops those of one section.
+- `paqvilo mirage compare-profiles` shows what each deployment profile gives for every key, and where they
+  drift apart. `deploymentProfiles.differs` lists the differences that are meant. `--suggest dev=test` drafts
+  corrections, without values of Secret variables, short hidden values or addresses that carry a credential.
+  `lense doctor --mirage` prints the number of unexplained differences.
+- `mirage inspect` lists `profileChanges`, the records that the deployment profile changes, and has
+  `profileComparison`. `DEPLOYMENT_PROFILE_TARGET_UNRESOLVED` now has the severity error, and names the
+  record and the file.
+- A key in `deploymentProfiles.differs` explains other values only. A variable that a profile lacks is still
+  reported as `PROFILE_VARIABLE_MISSING`; write `{ key: shop_DebugUser, orMissing: true }` where the absence is
+  meant.
+- `deploymentProfiles.differs` takes patterns such as `shop_*Url`, and the list of a site extends that of the
+  defaults; `{ replace: [...] }` names the only ones.
+- `inspect` and `doctor --mirage` compare deployment profiles that a module computes, and report a profile
+  that cannot be compared as `PROFILE_NOT_COMPARED`.
+- `mirage inspect`, `preflight` and `compare-profiles` name each declared environment variable and connection
+  reference without a value, per profile, with what reads it.
+- The notice for an environment variable or connection reference without a definition names the plug-in sources
+  and server logic that read it (`readByKind`), lists places that only name it, such as an unused constant or
+  a plug-in assembly (`namedIn`), and is a warning only when something is shown to read the name.
+- A deployment profile that changes only the `path` of a plug-in source keeps the `root` of the profile it extends.
+- `expectedBranch` of an environment or a deployment profile: `lense doctor`, `mirage inspect` and
+  `mirage preflight` warn when a source checkout is on another branch, and `mirage compare-profiles` shows it.
+- In a linked worktree, a missing source names its path in the main checkout; `worktreeSources: main-checkout`
+  uses it.
+- `mirage inspect`, `lense doctor` and `mirage compare-profiles` apply `dataModel`, `authorizationModel`
+  and `bootstrapVersion` of a catalogue site that links a project, as the runtime does.
+- `mirage inspect` and `preflight` read the corrections, deployment profiles and `observed` of a catalogue site
+  that links a project.
+- `preflight`, `corrections`, `bootstrap-report`, `plugins` and `capture-web-files` with `--site` read the
+  project file that the site links. A preflight can now fail on that file.
+- `corrections: all`, `faithful` or `none` in a catalogue, project or portal stops the start with a message
+  that names `--corrections`. Until now it left out every configured correction without a word.
+- A `replace` correction on a list of roles, a number or a flag is refused with `source-changed`; it turned the
+  list into text before. Use `include` and `exclude` for roles, and `set` for a number or a flag.
+- `mirage corrections`: every link in a `create` entry must be the ID of a record that the run has. A name, or an unknown ID, is now `target-missing` and fails `--check`; the message shows the IDs of the records with that name.
+- Corrections: `*` is a wildcard only as the whole value. `include` and `exclude` now work on `x_name,*`; an `exclude` that would leave only `*` is refused.
+- `changesAccess: true` is needed for every correction after which a record says something else about access,
+  also through a rename, a file, a moved page or file, a site marker or an environment variable. A corrections
+  file without it stops the start. The [corrections guide](../mirage/docs/corrections.md) says what is not
+  detected.
+- New [corrections](../mirage/docs/corrections.md): declare a local fix of the exported portal as a guarded
+  entry with a reason, in a file that the `corrections` setting names. Mirage applies it in memory after the
+  deployment profile and reports when the source no longer needs it. Nothing is written to the portal
+  sources, and Lense applies none on a hosted site.
+- `paqvilo mirage corrections` lists the entries with their status, checks them for every profile
+  (`--check`) and writes a report for the owners of the portal (`--report`).
+- `--corrections all|faithful|none` on `start`, `dev`, `serve`, `preflight`, `inspect` and `render-sweep`,
+  also in startup profiles and `/_sim/`. `faithful` leaves out repairs of defects that the hosted site has
+  too. Portal answers name the applied corrections in `x-sim-corrections`.
+- Corrections can declare a column, an environment variable, a connection reference or a plug-in step that the
+  export lacks, point a step at another type, and change a value inside a cloud flow. They can replace the text
+  between two anchors, and add or remove single web roles of a record or contact and security roles of an
+  application user.
+- An environment-variable correction for your computer only can state `expect: any`, so one entry covers every
+  deployment profile. `mirage corrections --check` reports an entry that expects the value of its own profile.
+- `targets` lets one correction set or declare several environment variables, each with its own status.
+- `optional: true` lets a correction name a file that not everybody has. Mirage warns while the file is missing.
+- The files of `corrections` add up over the defaults, the organization, the site and your personal file.
+  `{ replace: … }` names the only ones.
+- A correction with `create` can add a web file without content, which `capture-web-files` then reads, the text of a page in one language, and several records of one name with `create.id`.
+- `environmentVariables` can stand in a catalogue site as well as in a project file. The setting is part of the
+  identity of a runtime, so a session that an earlier version started is not reused.
+- `checkCorrections()` of `paqvilo/mirage` returns the result of `mirage corrections --check --json` without a
+  runtime, and an editor can check a corrections file with `schemas/corrections.schema.json`.
+- Findings and differences that an applied correction already resolves say so with its id. They stay visible
+  and do not fail a check. `compare-profiles` and `compare-hosted` show the exact target that a correction
+  takes.
+- `corrections --report` masks values of environment variables that look like secrets.
+- Local pages with corrections and live data keep `x-sim-corrections` and give the warning
+  `CORRECTIONS_WITH_LIVE_DATA`.
+- Captures have a new format: take those of `capture-configuration` and `capture-data` again.
+- The IDs of drafted entries are longer, so make earlier drafts again.
+- After `hash.key` was replaced, secrets of older captures are `not readable` instead of different.
+- A capture is used only for the site, environment, portal address and website it was taken from. After a change of one of them, `compare-hosted`, `compare-data` and `lense doctor` ask for a new capture.
+- `capture-configuration` and `capture-data` check the address of the website before they read anything else. When the site has an environment marked `caution: true`, a website with any other address than that of the selected environment is refused.
+- `capture-configuration` and `capture-data` refuse a `--website` that has neither the ID in the export nor the address of the environment.
+- The refusal of a website with another address names the address to configure.
+- `paqvilo mirage capture-configuration` reads the settings, texts, permissions and variables of a hosted site,
+  with GET requests only and without storing a secret. It refuses an environment with `caution: true`.
+- `capture-configuration` keeps more platform settings readable: column lists with an empty place, search filters with platform tables, the default notes filter and common allowed header names.
+- A capture of a hosted site keeps the value of a variable or a site setting as text only when a page prints
+  it for every visitor or its form is harmless. A check such as `!= blank`, a comment, a long number, or an
+  address with a generated host or path does not count. Every other value is a keyed hash, still compared, and
+  named by the capture.
+  `mirage.plainValues` lists the names that you reviewed as no secret.
+- `capture-configuration`, `compare-hosted` and `compare-profiles` treat a value as a secret when it is used as
+  one, whatever its name is, and keep only a keyed hash of it. `compare-hosted` counts a difference as corrected
+  only when a correction is applied and gives the hosted value; otherwise the finding names the correction in
+  `unrepaired`.
+- `capture-configuration` and `compare-hosted` read the web roles of page rules and website access in the standard data model too, compare website access, and report one that only the export has.
+- A page rule or website access of an enhanced site whose content names no web role has none, as on the hosted site. `compare-hosted` reports roles that only the export has, and the draft creates such a record with an empty list.
+- In the standard data model, `compare-hosted` says `not readable` for a web role that the hosted record seems to lack when the signed-in person may not read every web role.
+- A page, file, template or permission is no longer treated as a secret because of its name, such as a page called "Reset password".
+- `capture-configuration` and `compare-hosted` keep a `Webapi/<table>/fields` list with capital letters readable when the sources use or declare those names, such as the navigation property `x_Customer`.
+- When `capture-configuration` cannot read records because the person may not read a table that they link to, such as the web roles of a page rule, the reason names that table.
+- `paqvilo mirage compare-hosted` shows where a deployment profile differs from its hosted environment, drafts
+  corrections to review (`--draft`), and writes a list for the owner of the profile (`--report`).
+  `paqvilo lense doctor --mirage` shows the age of each capture and the number of differences.
+  For a site without deployment profiles it compares the export itself. A site setting without a value on the
+  hosted site is no difference when it is empty or absent in the export, and the files of `--draft` and
+  `--report` leave out texts that repeat a hidden value of the export.
+- `compare-hosted` names a record that the hosted site has twice (`HOSTED_RECORD_TWICE`) and no longer drafts the second one as new. It shows the changed lines of a text, and its draft changes only those lines with `replace` where that is enough. It treats `true` and `True` as equal in settings that the platform reads, and lists texts of a root page that its content page replaces as `HOSTED_VALUE_NOT_SHOWN`.
+- When the capture lacks a record, also the last one of its kind, `compare-hosted` says that it is gone only if the person may read every record of that kind. A correction that relies on it is then `contradicted`. Otherwise the record is `not readable`, and no draft switches it off. `capture-configuration` names the kinds that can be partial.
+- A variable whose value the person may not read is no longer compared with its default.
+- A link, such as the page of a site marker, is equal when both sides name the same record, also with another ID. A draft no longer names a record that the export lacks.
+- Corrections that `compare-hosted` and `compare-profiles` suggest name a record by its ID when another exported record, also an inactive one, has its name.
+- `compare-hosted` picks the active web role of a name, as a run does.
+- "No longer different" names an entry only when its record and field were compared and are equal.
+- `compare-hosted --draft` now also writes corrections for web roles, table permissions, pages, web files, page rules and website access that only the hosted site has, in the order in which they depend on each other. `--report` lists them by kind with what each one gives.
+- `compare-hosted --draft` no longer mixes two environments with one profile in a file; it asks for a draft for each.
+- A drafted entry that would be wrong for a profile that extends its own is left out, and one that also applies to a profile that was not compared says so.
+- Drafted entries for a profile file that only the export has name that profile. When the site configures other profiles, the draft is refused until this one is added.
+- A draft made again names the kept entries whose change is no longer the one it would write.
+- `paqvilo mirage capture-data` reads the rows of declared tables from a hosted environment, with GET requests
+  only and the same refusal of `caution: true` environments. The new setting `hostedData` declares the tables,
+  their columns, a filter and a row limit; a column whose name marks a secret is refused unless
+  `reviewedColumns` or `plainColumns` names it after a review, a value that looks like a secret or belongs to a row named like one
+  is not taken and is listed, and tables and columns about people, also those for e-mail addresses and phone
+  numbers, need `personalData: true`. The rows go to a dataset file that a start applies without a data
+  pack; local rows win, and `--refresh-dataset` takes new ones.
+- `capture-data` leaves out only the table that is above its `limit`, says how large it is, and captures the others; `limit` can now be up to 50,000.
+- `capture-data` no longer leaves values out of a row because its name contains a word such as "Turkey" or "PASS". It now also recognises private keys and web tokens, and counts what it left out by table and column.
+- `hostedData` tables accept `plainColumns`: columns whose values are plain text, whatever a name says. A value with the form of a credential is still left out.
+- `capture-data` reads tables whose definition writes the set name with capitals, such as some link tables, and accepts table and column names with capitals.
+- `paqvilo mirage compare-data` shows how the declared rows differ from the local dataset, writes the dataset
+  (`--draft`) and a list for the owner (`--report`), and drafts corrections for only the content snippets,
+  settings, markers and templates that you name (`--draft-corrections`). A startup profile can name a dataset
+  in a JSON file with `{ id, file }`.
+- `compare-data` reports a dataset that the capture lacks as an error, and `--draft` no longer calls a file up to date that was not compared or does not exist.
+- `compare-data --draft` no longer changes the file of a dataset when the capture has nothing of it, for example after the dataset was renamed and a table dropped.
+- `compare-data` reports a declared column that the file lacks also when the hosted value is empty, checks presets and datasets as each start uses them, and reports `DATASET_COLUMNS_LOST` without a preset too.
+- `compare-data --draft-corrections` also creates the new records that a declared record needs. Drafts keep a text `[]` and write a text `any` in a form that the corrections accept.
+- `compare-data --draft` refuses a dataset file in which anything was edited, and writes no file when one of them is refused.
+- `compare-hosted` and `compare-data` check each correction with `purpose: matches-live` against the capture and report `HOSTED_CORRECTION_CONTRADICTED` when the hosted site says otherwise. Variables created by a correction, and corrections for a profile that only the export has, are resolved for that profile.
+- A correction with `purpose: matches-live` is no longer confirmed by a value that another correction made, and a list with `*` beside other names no longer counts as naming everything.
+- `mirage compare-hosted` and `mirage compare-data` take `--fail-on-rule CODE[,CODE]`: `--fail-on-rule HOSTED_CORRECTION_CONTRADICTED` fails only when a correction no longer matches the hosted site. The default exit codes stay.
+- `compare-data` and `compare-hosted` no longer pass `--fail-on` or `--fail-on-rule` when nothing could be read; without a gate they exit with 1 too.
+- `capture-web-files` keeps the files of an `http` and an `https` address apart and serves a capture only with its recorded content. A capture that was overwritten is listed as missing: run the command again.
+- `paqvilo mirage capture-web-files` copies web files that an export lists without content from the reference
+  site into the ignored local state, and Mirage serves them.
+- `capture-web-files` lists and fills web files of 0 bytes.
+- `mirage capture-web-files`: a file whose content a correction supplies stays in the list as `supplied`, with that correction, and `--refresh` says whether the hosted file is `unchanged` or `differs`.
+- `capture-web-files --refresh` and corrections compare the content of a web file byte for byte unless its extension or `mimetype` is a text type. Line ends were ignored in binary files too.
+- `paqvilo mirage local-resources list` turns the external URLs that confinement blocked into
+  `localResources` entries; `fetch` downloads a chosen one with its SHA-256. It refuses a folder in the
+  portal source or a Solution, and writes through no link that leads out of its folder.
+- `local-resources fetch --missing` downloads every file that `localResources` names and that is not there,
+  for example after a clone.
+- `mirage local-resources fetch` refuses a folder inside the source of any portal of a shared organization.
+- Mirage does not reuse a runtime whose record has no settings. Stop the old runtime with `paqvilo mirage stop`, then start again.
+- `mirage status` and `mirage stop` use only the current administration routes. Stop a runtime of a much older release with that release.
+- `mirage start` no longer reuses a running Mirage after a change of any setting that it reads, in a shared organization of any of its portals. Before, a changed `observed` value, `compat`, `head`, data pack list, origin or parent of a deployment profile could keep the old behaviour. Another name for a parent profile with the same values needs no restart.
+- A start that names the environment a running Mirage took by default reuses it; one that names another does not.
+- A runtime record that does not say whether `--site` was given is selected with `--project`.
+- `mirage stop --port` exits 2 and names the runtime when a Mirage still answers on that port that the other
+  options do not select (`MIRAGE_STOP_PORT_IN_USE`).
+- A command no longer overwrites a file that it reads, also through a link and when only the linked project names the file: it refuses the output and names the path or the option. `render`, `render-sweep`, `portal-matrix`, `liquid-inventory`, `bootstrap-report`, `corrections`, `compare-hosted`, `compare-data`, `baseline-suite`, `parity-suite`, `local-resources`, `mirage data` and `lense model-driven dev` keep the files of their options and of the configuration, with its personal files and signing keys; `reference-parity` keeps its plan, `liquid-conformance` its suite and rules, and `dataverse plan` its manifest with the XML files that it names. `mirage start`, `serve`, `render` and `reset` refuse a state file that is a file of the configuration. `local-resources fetch --refresh` replaces only a recorded download, and `mirage init --force` only a Mirage project file. The exception is `dataverse export --unpack`, which updates the files of its folder.
+- `mirage inspect` and `mirage preflight` take `--fail-on none|error|warning|hint`, and
+  `--deployment-profile <id>` to read a site with any of its configured deployment profiles.
+  `preflight --strict` fails on requirements, never on findings; the help now says so.
+- `mirage preflight --profile` applies the profile for a standalone runtime too.
+- With `--json`, the Mirage commands added in this release print the error's own code, such as
+  `caution_environment` or `unusable_capture`; earlier commands keep `MIRAGE_FAILED`
+  ([codes](cli.md)).
 - Help for `--profile` distinguishes a startup profile from a data generation or scaffold profile.
   The [TypeScript guide](public-api.md) explains when to include Node types.
+- A catalogue site can declare [companion services](../mirage/docs/data-packs.md#companion-services) under
+  `mirage.companionServices`. A profile can replace that list or set it to `[]`.
+- Companion services: `browserAccess: true` lets confined portal pages call a service, also on a port that
+  Mirage chooses. `${portalOrigin}`, `${paqviloCli}` and `${paqviloNode}` are placeholders in their
+  settings. `serviceClient: true` lets a .NET program connect to the local Dataverse API with an unchanged
+  `new ServiceClient("AuthType=ClientSecret;...")`; it needs no certificate, proxy or administrator rights,
+  and MSAL's authority check stays on your computer. A companion with `outbound: loopback-only` can compile
+  C#; notes of .NET processes are only in the diagnostics. On macOS and Linux a companion finds .NET in
+  `~/.dotnet` and the other standard folders, and `DOTNET_ROOT` with an SDK wins over `PATH` for a bare
+  `dotnet`.
+- `createSimulator` takes `companionOverrides`, which changes the variables, arguments and some other
+  settings of a declared companion service for one run, and `pluginRules`, which switches declarative rules
+  for one run. `loadCompanionServices` returns the companion services that a configuration starts, without
+  starting them. `simulator.settle({ companions: true, timeoutMs })` waits until the runtime and its local
+  Functions hosts are quiet together and names what is still busy at the limit.
+- Companion services can name the .NET projects they need: declare them in `dotnetBuilds` and list them in
+  `builds` of a companion service. `mirage start` and `dev` build what is missing or out of date, and a
+  runtime refuses to launch a service with an old build (`COMPANION_BUILD_NOT_CURRENT`). New commands
+  `paqvilo mirage dotnet-builds build` and `check`, and `buildDotnetProjects()` in `paqvilo/mirage`.
+- A `preStart` command can declare `inputs` and `outputs`: it is skipped when nothing changed, and two starts
+  do not run it twice. `passEnv` and `plainEnv` work as for companion services. The start and
+  `mirage inspect` say what runs and why.
+- A `preStart` input can be `{ sourceRoot: <path> }`, a path below the site's source checkout that follows
+  each developer's checkout, `--repo` and `PAQVILO_REPO`. It takes a relative path only and never leads outside
+  the folder it names.
+- Values of `passEnv` are masked before they are written to the startup log, also when the start is killed.
+- [mirage functions-host](../mirage/docs/azure-functions.md) takes `--cors`, `--cors-credentials` and
+  `--cors-expose-headers`, keeps idle connections open, and with `--auth require` answers 401 to calls
+  without a valid token of the local authority and passes the `X-MS-CLIENT-PRINCIPAL` headers.
+  `--service-client ORIGIN` connects an Azure Functions project that you start yourself. Credentials beside the
+  origin `*` start no host, from the options or from `Host.CORS` of the project. `/admin/drain`
+  reports `invocations` and accepts any fraction in `timeoutSeconds`.
+- `POST /admin/drain` of the local Functions host ends at `timeoutSeconds`, also while it reads its messages. When they were not read once in time, the 504 has no `entities`. `timeoutSeconds=0` reads once.
+- [createSimulator](public-api.md) chooses free Dataverse and Azure ports when loading a configuration.
+  Pass the desired ports in the call to pin them. The CLI continues to use configured ports.
+  A call that passes only some Dataverse settings, such as `dataverse: { port: 9001 }`, keeps the other
+  configured ones, such as applications; a call with only `providers.azureEndpoints` keeps the other provider
+  settings. Lists and `null` still replace.
+- `createSimulator({ config, site, companionServices })` replaces the companion services of a portal site and its startup profile. An empty list starts none; before, it had no effect.
+- `loadCatalogue` and `loadProjectConfig` take `includeLocal: false` to read the committed configuration
+  files without `*.local.yml`. `runtime.defaultApp` accepts an application's unique name as well as its
+  GUID. `localResources` that only map files no longer switch off the confinement stand-ins; add
+  `{ standIn: none }` to do that.
+- An option given as `undefined` no longer removes configured provider settings.
+- `simulator.status()` works for a Power Pages runtime too. The `x-sim-corrections` header stays within 2000
+  characters and says how many ids it leaves out.
+- `paqvilo/mirage` exports `keepIdleConnections(server)`, the keep-alive setting of Mirage's own listeners,
+  for a server that a project runs beside it.
+- `paqvilo/mirage` has `resolveObservedSettings()` and `readProfileCorrections()`: the observed settings in force for a deployment profile with the place of each value, and the corrections it selects with their files.
+- `simulator.applyDataset(dataset)` adds a dataset to a running simulator, or replaces its data with
+  `replace: true`.
+- `createSimulator({ localOnly: true, enforcePermissions: true })` starts a copied state without live access and
+  with table permissions enforced, and refuses later changes that contradict it.
+- `simulator.applicationToken(appId, { resource })` returns an access token of a registered confidential
+  application of the local authority, so a test needs no secret or client of its own.
+- `simulator.settle()` takes `companions: { timeoutMs }`, a limit of the companion services' own; a
+  `SettleTimeout` names the `side` that was waited for.
+- `simulator.settle({ companions: { timeoutMs } })` without a `timeoutMs` of the call waits as long as the services' limit when that is over 60 seconds.
+- `simulator.settle({ companions })` ends at its limit: it starts no request after it and cancels the open ones. A service that gives no answer until then is a `SettleTimeout`. So is an answer after the limit, also one that says that the service is idle, which was a success before, and work of the runtime that ends only after the limit; `SettleUnknown` is for a request that fails earlier.
+- A failed acceptance flow and a `settle()` at its limit name the open portal requests, what each waits for, and the last five finished ones (`runtimeRequests`, `SettleTimeout.requests`, `GET /_sim/api/requests`).
+- `settle({ timeout })` ends at its limit, also when the runtime or a page does not answer.
+- `simulator.settle({ companions: true })` rejects with `SettleUnknown` when a companion service answers `/admin/drain` with a failure (5xx except 501, 403, 408, 429). It listed the service as `notDrainable` before. `notDrainable` now means that the service has no such endpoint.
+- When `settle()` ends with an error of the runtime after the services' own limit ended, `error.cause` names
+  the busy services.
+- `pageCoverage()` and the acceptance report show which exported pages and web templates a run opened.
+- `validateNativeNetworkBaseline` takes the address of a running runtime instead of an asset cache.
+- New guides with tested examples: a [list of workarounds](project-extensions.md) that a test checks, and
+  asynchronous [plug-in steps](../mirage/docs/dataverse-plugins.md) with a clock that the test moves.
+- **Removed:** the `allowQuickViewReloads` option of acceptance flows and `observeContext`. Delete it from your flows and scripts; naming it is refused. To require that a page does not reload a quick view, assert that no `page-quick-view-reloaded` entry is listed.
+- Mirage acceptance: a page script that changes the record or address of a quick view while it loads now passes by default, as on a hosted page, when the same frame then completes the last address. It does not matter how far the first load had come: no answer yet, or a 200 answer still arriving. Each given-up load is listed in `quickViewReplacements` as `page-quick-view-reloaded`.
+- Acceptance runs accept a quick view whose iframe a page script moves while it loads
+  (`page-quick-view-moved`), recognise a cancelled and repeated read whatever the spelling of its query, and
+  match expected page errors on percent-encoded paths. Scripts that a page leaves behind by redirecting while it
+  loads no longer fail a run or `observePageLifecycle`.
+- Acceptance runs accept a quick view that a page script moved while it loaded also when the startup refresh then replaced it in its new frame.
+- Acceptance runs accept a quick view that a page script loaded again at the same address while it was still loading, once that address completes with HTTP 200 in the same frame. The proof is listed in `quickViewReplacements` as `page-quick-view-loaded-again` and needs no option.
+- Acceptance runs accept a quick view whose iframe a page script removes while it loads, also after it moved the iframe or loaded the address again, as hosted pages do. The flow lists each given-up load in `quickViewRemovals`. A project that wants no such removal asserts that the list is absent, or empty in an `observeContext` report. A flow that failed for this reason before now passes.
+- Mirage acceptance: a page script that removes a quick view after the platform has replaced its first load no longer fails the flow.
+- Acceptance: when a script removes several quick view iframes with the same address and adds fewer new ones, the loads it gave up are no longer accepted. One new frame proves one removed frame.
+- A quick view that was loaded again with the same address is accepted only when its first load ended at that moment, as documented.
+- A quick view proof explains only a request with exactly the same address, repeated parameters and `_` included.
+- A saved file explains only the request that saved it. Another aborted request for the same address now fails the run.
+- Live flows of `runAcceptance` keep every expected message, also when a correction is applied locally.
+- Acceptance fails when the page coverage of a runtime cannot be read, instead of leaving it out of the report.
+- `classifyNavigationObservations` takes the result of `observeContext` as a third argument and then lists the proven quick view loads as `quickViewReplacements` and `quickViewRemovals`, so a script with its own recorder needs no matching of its own.
+- `observeContext`: the report after `close()` fails with `observationErrors` when something could not be removed from a page, and with `crashed` when a page crashes while the observation ends. Both were lost before. Read the verdict after `close()`.
+- `result()` and `close()` of `observeContext` wait at most 15 seconds each, for pages, runtime and cleanup together.
+- `observeContext` no longer passes when its only pages never left `about:blank`.
+- Acceptance record steps can match an empty column (`empty`) and a lookup by its row (`lookups`), whatever
+  keys the stored value has.
+- An expected console message or page error of an [acceptance run](public-api.md) can have a `sourceGuard`.
+  It applies only while the defect is in the portal sources; afterwards the report says that the allowance is
+  no longer needed, and `strict: true` fails. `observeContext` accepts `sourceRoots` and `strict`.
+- `runAcceptance({ corrections })` refuses a runtime with another choice, `parity-suite` refuses repaired
+  defects, and an expected error can name `correctedBy`.
+- `mirage render-sweep` gives every answer a class, such as `document`, `needs-input`, `empty` or
+  `access-denied`, and lists the parameters that a page needs. A case can expect a class. A baseline entry
+  can pin one per page and persona, and a change is shown as "was needs-input, now liquid-error".
 
 ## 1.0.0
 
@@ -101,7 +965,8 @@ State files of earlier releases open as they are. A state of 1 MiB or more, whic
 with its first write, and earlier releases refuse that format with `StateVersion`. Reading, `mirage status`, `preflight`
 and a failed start do not change the file. To be able to go back, copy the state file while Mirage is stopped, before
 the first start with 1.0.0, and put the copy back before you start the earlier release. Data that you changed since is
-not in it.
+not in it. This describes 1.0.0: from 1.0.1 on, a local state of an earlier version is refused and a new one is started
+(see 1.0.1 above).
 
 Then check the lists below for what your project uses.
 
@@ -122,7 +987,7 @@ Then check the lists below for what your project uses.
   keeps its previous version. Make the file readable.
 - A Secret environment variable with a plain default, value or override stops the start, also with a state that started
   before. `UpsertEnvironmentVariable` refuses it too. Use a
-  [Key Vault secret reference](../mirage/docs/deployment-profiles.md#environment-variable-types-effective-values-and-secrets).
+  [Key Vault secret reference](../mirage/docs/deployment-profiles.md#environment-variable-types-effective-values-and-secrets). For the older state, 1.0.1 changes this, see above.
 - A site setting bound to an environment variable (`mspp_source` 1) no longer falls back to its static value. Give the
   variable a value in the Solution, a profile or the project.
 - A web file with a Cloud Blob Address keeps its route without an exported attachment. With the storage route
@@ -225,7 +1090,8 @@ Then check the lists below for what your project uses.
   project file. `paqvilo init --check` fails for a local project file, or a state folder chosen with `stateFile` or
   `stateDirectory`, that Git does not ignore.
 - A standalone project that names a `catalogue` (or `extends`) and is started with `--project` takes the `mirage.port` of
-  that site. Set `port` in the project file to keep another port. A site that links the project keeps its own port.
+  that site. Set `port` in the project file to keep another port. A site that links the project keeps its own port. From
+  1.0.1 on, the key `catalogue` is refused: rename it to `extends`.
 - `mirage render-sweep --strict` or with a baseline, and `portal-matrix --strict`, fail for a successful JSON response that
   does not parse (`invalid-json`). Correct the response or add it to the baseline.
 
@@ -449,7 +1315,8 @@ Then check the lists below for what your project uses.
 - **The modal route without a form answers 200 with an empty document**, signed in, and signed out without a query, and it takes
   any text as its website segment (before 404 for both), as recorded. An unknown form, a missing segment and a refused page still answer 404
   or 403, and the form in the dialog still checks the table permissions. `observed.modalFormShell` and
-  `observed.modalFormWebsite` are accepted and change nothing: delete them.
+  `observed.modalFormWebsite` are accepted and change nothing: delete them. From 1.0.1 on, both are
+  removed, and a configuration that states one is refused.
 - A form save does not check the view of a lookup, as on a live site, and the code `FormLookupOutsideView` is gone. Use
   table permissions or a plug-in to keep a visitor from choosing a row.
 - A basic form with a secured column in a standard site asks the permission of the site's application user, as a live
@@ -602,6 +1469,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 
 - **Some answers of the portal Web API that needed an `observed` setting are now the only ones**, because no recorded site
   answers otherwise. The settings are accepted and change nothing. `OBSERVED_VALUE_REDUNDANT` names each: delete the line.
+  From 1.0.1 on, these settings are removed, and a configuration that states one is refused.
 
   | Setting                        | Before, without the setting                                                                                 | Now                                                                                                            | What to change                                             |
   | ------------------------------ | ----------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
@@ -647,7 +1515,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
 - A page's `{% fetchxml %}` and the portal `/_api?fetchXml=` now ignore `top` and return every matching row, as a hosted
   site does. Replace `top` with `count` in portal FetchXML that must limit its rows, or use OData `$top` on `/_api`, and
   correct tests that expect fewer rows. `observed.liquidFetchTop` is still accepted and changes nothing, so it can be
-  removed.
+  removed. From 1.0.1 on, the setting is removed, and a configuration that states it is refused.
 - Literal FetchXML `ne` and `neq` match stored nulls in numeric, money, Boolean and choice columns. `not-like`,
   `not-begin-with`, `not-end-with` and `not-in` return rows with an empty column too. Add a `not-null` condition where a
   page or plug-in must not get them.
@@ -711,7 +1579,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   roles chosen by name, and a permission with `roleIds` only was open to every visitor of the second kind. A state
   import, a preset and a dataset with lists that differ are refused too. A permission that your state already holds stays
   as it is written, and grants only the web roles that both lists name. The finding `PERMISSION_ROLES_CONTRADICT` names
-  it: set its web roles in `/_sim/`.
+  it: set its web roles in `/_sim/`. For the older state, 1.0.1 changes this, see above.
 - A table permission with a field of another shape is refused with 400, also in a state import, a preset and a dataset.
   Before, `"operations": "read"` answered 500, and `"enabled": "false"` was stored and left the permission on. Correct the
   permissions in your saved presets and datasets that Mirage now names.
@@ -778,15 +1646,15 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   are open. Every other join keeps the permission of its table, so show a value by an outer join to a table under a
   `Contact` permission, or give the visitor the permission to read it. This covers a list, a subgrid and an `entityview`
   too: an inner join to a table that is not under `Contact` scope, a table under `Self`, `Parent` or Custom Access, and
-  a join inside a join unless it and every join around it are outer joins, apart from the cases below. The CSV download
-  of a subgrid does not open an outer join of the listed table. Of the downloads, those of a list and of a subgrid open
-  an inner join to a `Contact` table (of a subgrid, only without a join below it or a filter in it); the CSV download of
-  a list and both downloads of a subgrid also open a chain with an inner join behind a table that a `Global` permission
-  reads. The lookup dialog of a basic form in insert mode opens a join of the listed table, outer or inner, to a
-  `Contact` table or to a table without any permission, and an outer join also to an `Account` table. That of a basic
-  form in edit mode and of an advanced form step that inserts opens an outer join to a `Contact` table and an inner join
-  to a table without any permission. A create dialog and a step that edits keep every permission. The save of the form
-  does not check the joins of the view again.
+  a join inside a join unless it and every join around it are outer joins, apart from the cases below. 1.0.1 changes
+  this, see above. The CSV download of a subgrid does not open an outer join of the listed table. Of the downloads,
+  those of a list and of a subgrid open an inner join to a `Contact` table (of a subgrid, only without a join below it
+  or a filter in it); the CSV download of a list and both downloads of a subgrid also open a chain with an inner join
+  behind a table that a `Global` permission reads. The lookup dialog of a basic form in insert mode opens a join of the
+  listed table, outer or inner, to a `Contact` table or to a table without any permission, and an outer join also to an
+  `Account` table. That of a basic form in edit mode and of an advanced form step that inserts opens an outer join to a
+  `Contact` table and an inner join to a table without any permission. A create dialog and a step that edits keep every
+  permission. The save of the form does not check the joins of the view again.
 - A classic list and subgrid are also open for a signed-in visitor on a join of the listed table to itself under a
   `Contact` permission, on a many-to-many join and on a link with `link-type="any"` in a filter, as on a hosted site.
   Look for the finding `PERMISSION_VIEW_JOIN_UNCHECKED` where such a view must not show or test other rows.
@@ -810,17 +1678,17 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   outer join, and through a `link-type="any"` link in its filter. Every outer or inner join inside such a join, by a
   lookup or to child rows, is open too, and a switched-off permission that names no web role of the visitor does not
   close a join, nor does a permission of another web role directly below a switched-off Global one of that role. Other
-  joins stay closed for this visitor, with the finding `PERMISSION_JOIN_NOT_RECORDED`. A permission of another web role,
-  or one without a web role, does not close the join by a lookup, for a signed-in visitor either. Where
-  visitors should not see its values, give their own web role a limited permission on the joined table, or remove the
-  join.
+  joins stay closed for this visitor, with the finding `PERMISSION_JOIN_NOT_RECORDED`. 1.0.1 changes this, see above. A
+  permission of another web role, or one without a web role, does not close the join by a lookup, for a signed-in
+  visitor either. Where visitors should not see its values, give their own web role a limited permission on the joined
+  table, or remove the join.
 - For a visitor who is not signed in, `q.xml` now has the whole filter of a `Contact` or `Account` permission on a joined
   table, with the empty id, as on a hosted site. The default profile left this filter out. Update a test that reads this
   text.
 - For a visitor who is not signed in, Mirage otherwise asks the permission wherever an open read was recorded for a signed-in
   contact only: other joined tables of the grids and of the lookup dialog, a Liquid join to a table without a permission, a
   `link-type="any"` link and the name that a lookup control of a form shows. Give the anonymous web role the permission
-  where a page needs these values.
+  where a page needs these values. 1.0.1 changes this, see above.
 - An inner link directly inside a `link-type="any"` link gets no permission filter for a signed-in contact who reads its
   table by `Contact` permissions only or holds no permission for it, in Liquid and in the portal Web API, as on a hosted
   site. Look for the finding `PERMISSION_ANY_LINK_UNCHECKED`, which names that table too.
@@ -881,7 +1749,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   the page, or that counts a query whose results the page does not read. A sweep baseline that names the reason still works.
 - Delete `liquidFetchExecution` and `liquidFetchErrorMessage` from `observed`. They change nothing any more, and their former
   defaults `eager` and `diagnostic` cannot be selected. A configuration that has them still starts, and
-  `OBSERVED_VALUE_REDUNDANT` names them.
+  `OBSERVED_VALUE_REDUNDANT` names them. From 1.0.1 on, both are removed, and a configuration that states one is refused.
 - The `right` of a Liquid `fetchxml` tag now has an effect without a setting, as on two recorded sites
   ([Liquid rights](../mirage/docs/dataverse-parity.md#liquid-rights)). `right:'write'` returns only the rows that the visitor may
   write. `right:'create'` returns no row to a visitor without a permission for Create, and **every row of the table** to a
@@ -1031,7 +1899,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
     its record.
   - Give the notes in your test data the note text `*WEB*` when a page downloads or deletes them through this API, also
     notes in a kept state that an earlier version uploaded. Without it the answer is `FU00010`, and the finding
-    `FILE_API_NOTE_MARK_MISSING` names the note.
+    `FILE_API_NOTE_MARK_MISSING` names the note. For the older state, 1.0.1 changes this, see above.
   - Read `ErrorCode` and `Message` of a refused chunk, download or delete. An unknown note answers `FU0002`, a note that
     belongs to no record `FU0003`, a file type that is not accepted `FU00021`, and a note without its file 404 `FU00012`.
 
@@ -1063,7 +1931,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   Where the navigation of a lookup has another name than its column, the column name is no path segment either:
   `siteid/$ref` answers 400 `0x80060888`.
 - The user that enhanced authorization makes for a visitor is Read-Write and without a licence (`accessmode` 0, `islicensed`
-  false), as online, where it was Non-interactive (4). Users that a state already has stay as they are.
+  false), as online, where it was Non-interactive (4). Users that a state already has stay as they are. For the older
+  state, 1.0.1 changes this, see above.
 - A refresh or code redemption that names a resource the simulator does not have now answers 400 `invalid_scope`
   (AADSTS70011), where it answered with the sign-in's token. Register the API under `dataverse.applications`, or set
   `dataverse.graphUsers: true` for Microsoft Graph, without which a scope such as `User.Read` is unknown too.
@@ -1144,7 +2013,7 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   twice. A `customApis` handler for the action replaces the steps.
 - `BulkDelete` accepts only daily patterns. Replace others with `FREQ=DAILY` and an `INTERVAL`; code that expected 501
   must expect 400. Jobs saved with another pattern continue, and a monthly one that reached a short month keeps the
-  shorter day.
+  shorter day. For the older state, 1.0.1 changes this, see above.
 - A recurring bulk delete keeps its job: the job waits for its next date (1/10), and each run is a completed job of its
   own with its counts. Do not look for a new waiting job after a run. With a `COUNT` the job stays In Progress (2/20)
   until its last run; a pause makes it wait (1/10) until you resume it.
@@ -1305,7 +2174,8 @@ Test portal and Dataverse clients separately. For a write, check the stored row 
   - A file that contains `function (` does not run. Use an arrow or a named function.
 
   The reason of a failure is now a [finding](../mirage/docs/operations.md#reproduce-a-hosted-server-logic-call) with the
-  name of the server logic. To keep the earlier envelope, set `observed.serverLogicResponse: local`.
+  name of the server logic. To keep the earlier envelope, set `observed.serverLogicResponse: local`. From
+  1.0.1 on, this setting is removed, and a configuration that states it is refused.
 
 - `ServerLogic/AllowedDomains` alone no longer restricts `HttpClient.GetAsync` of server logic, because it restricts
   nothing on a hosted site. If your site relies on the list, also set `ServerLogic/AllowNetworkingToAllDomains` to `false`, here and
@@ -1432,6 +2302,9 @@ Mirage now answers these cases as the recorded sites do, without a setting. The 
 behaviour on your own site, state the earlier value under `observed`. A project that already states it
 keeps it and gets the finding `OBSERVED_VALUE_FORMER_DEFAULT` once. A project that states the new value can delete the line
 (`OBSERVED_VALUE_REDUNDANT`).
+From 1.0.1 on, all settings of this table except `webApiWriteResponse`, `contactScopeUnboundCreate` and
+`webFileMimeCharset` are removed, and so are the earlier values `local` of the first and `contact-required` of the second.
+A configuration that states one is refused, and `OBSERVED_VALUE_FORMER_DEFAULT` no longer exists.
 
 | Setting                         | Default before     | Default now         | What changes and what to do                                                                                                                                                                                                                             |
 | ------------------------------- | ------------------ | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1454,7 +2327,7 @@ keeps it and gets the finding `OBSERVED_VALUE_FORMER_DEFAULT` once. A project th
 | `redirect301`                   | `configured`       | `temporary`         | A redirect record with 301 answers 302                                                                                                                                                                                                                  |
 | `siteMarkerRedirect`            | `resolve`          | `null-reference`    | A redirect record that names only a site marker answers 500. Give it a page or a URL                                                                                                                                                                    |
 | `webTemplateResponseNewline`    | `none`             | `crlf`              | A page from a web template without header and footer ends with CRLF. Trim the text before you compare it                                                                                                                                                |
-| `webFileMimeCharset`            | `utf8`             | `source`            | The content type of a web file has no added charset                                                                                                                                                                                                     |
+| `webFileMimeCharset`            | `utf8`             | `source`            | The content type of a web file has no added charset. 1.0.1 changes this, see above.                                                                                                                                                                     |
 | `azureFileResponse`             | `local`            | `hosted`            | The file API answers the ID as plain text. Read it with `response.text()`                                                                                                                                                                               |
 | `liquidDecimalStringMultiply`   | `dotliquid`        | `convert`           | `times` converts a text before it multiplies it by a decimal                                                                                                                                                                                            |
 | `liquidTimesDispatch`           | `dotliquid`        | `observed`          | `times` of a whole number and a text prints an error. Convert the text first                                                                                                                                                                            |
@@ -1472,7 +2345,7 @@ project needs it, on how many sites the behaviour was recorded, and what to chec
 
 - Keys in `operations` of startup profiles and companion services start with `cloud-flow:`, `plugin-step:` or
   `server-logic:`; other keys are refused.
-- `createSimulator` refuses `companionServices` for a portal; pass `startupProfile.companionServices`.
+- `createSimulator` refuses `companionServices` for a portal; pass `startupProfile.companionServices`. 1.0.1 changes this, see above.
 - Remove the `provider: outbox` entries of single connection IDs for Teams, Outlook and Mail: these actions are captured
   by default. Or keep one for the connector (`shared_teams: { provider: outbox }`): it applies with every deployment
   profile.
@@ -2394,7 +3267,8 @@ solution asset layers`, also after a restart. An organization that is full takes
 - Importing a state whose tables or columns are only listed in another order is no longer refused as a schema change in
   `dry-run` and `simulation`.
 - `observeContext`, `assertLocalRuntime`, `assertReportOutput` and `runBoundedStage` help your own acceptance runners.
-  `allowQuickViewReloads` accepts quick views that reload, and a crashed page ends the run.
+  `allowQuickViewReloads` accepts quick views that reload, and a crashed page ends the run. From 1.0.1 on, the
+  option is removed and refused: such a quick view passes by default.
 - Test sessions handle large cookies, downloads and non-JSON answers, and overrides of settings and snippets work in any
   letter case.
 

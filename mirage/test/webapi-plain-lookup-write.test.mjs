@@ -9,7 +9,6 @@ const EVERY_NAME = 'x_name,x_customerref,x_region,x_Region,_x_customerref_value,
 const OBSERVED = {
   webApiCdsErrorCode: 'cdscode',
   webApiInnerError: 'dataverse-errors',
-  webApiErrorDetails: 'odata-wrapper',
   evidence: 'invented site',
 };
 const DIRECT = 'CRM do not support direct update of Entity Reference properties, Use Navigation properties instead.';
@@ -120,13 +119,29 @@ test('a name the list does not hold is refused by the name as sent', async (t) =
     'ownerid@odata.bind',
   ])
     for (const [method, route] of writes) {
-      const value = name.endsWith('@odata.bind') ? `/x_customers(${CUSTOMER})` : CUSTOMER;
+      // The named row exists: a missing one is refused before the list is asked.
+      const row = name.startsWith('x_party_contact') ? `/contacts(${CONTACT})` : `/x_customers(${CUSTOMER})`;
+      const value = name.endsWith('@odata.bind') ? row : CUSTOMER;
       const { status, json, text } = await api(route, method, { x_name: 'After', [name]: value });
       assert.equal(status, 403, `${method} ${name}: ${text}`);
       assert.equal(json.error.code, '90040101', name);
       const sent = name.replace('@odata.bind', '');
       assert.equal(json.error.message, `Attribute ${sent} in table x_ticket is not enabled for Web Api.`);
     }
+  assert.deepEqual(rows('x_ticket'), before);
+});
+
+// @test-kind observation: recorded 2026-12-31 and 2027-01-01, two runs: a bind that the list does not hold and whose row is missing answers the 404 of the row (replay case portal-webapi/upstream-refusal-order "without:PATCH bind: missing target")
+test('a bind that the list does not hold answers 404 when its row is missing', async (t) => {
+  const { api, rows } = await site(t, 'x_name,x_region');
+  const before = rows('x_ticket');
+  for (const [method, route] of writes) {
+    const body = { x_name: 'After', 'x_party_contact@odata.bind': `/contacts(${CUSTOMER})` };
+    const { status, json, text } = await api(route, method, body);
+    assert.equal(status, 404, `${method}: ${text}`);
+    assert.equal(json.error.code, '9004010D');
+    assert.equal('cdscode' in json.error, false);
+  }
   assert.deepEqual(rows('x_ticket'), before);
 });
 

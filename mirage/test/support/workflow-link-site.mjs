@@ -25,7 +25,7 @@ export const ALPHA_ONLY =
 /**
  * The list of the rows alpha (of CONTACT) and beta (of OTHER_CONTACT). The workflow adds 10 to the status of its row.
  * `rules` are the table permissions of the role Member, `actions` the item actions of the list, `dialog` its WorkflowDialog and
- * `deleteDialog` its DeleteDialog. `entity` puts the list
+ * `deleteDialog` its DeleteDialog; `dialogs` adds other dialog settings. `entity` puts the list
  * and the workflow on another table (contact). `liquid`, `sources` and `schemas` replace the page and add forms,
  * `exported` adds a Solution with the workflow.
  */
@@ -38,6 +38,7 @@ export async function workflowLinkSite(
     entity = 'contoso_widget',
     dialog,
     deleteDialog,
+    dialogs = {},
     liquid = "{% include 'entity_list' key: 'Widgets' %}",
     sources = {},
     schemas = {},
@@ -60,7 +61,7 @@ export async function workflowLinkSite(
       'adx_name: Widgets',
       `adx_entityname: ${entity}`,
       'adx_settings: |-',
-      `  ${JSON.stringify({ ItemActions: actions, WorkflowDialog: dialog, DeleteDialog: deleteDialog })}`,
+      `  ${JSON.stringify({ ItemActions: actions, WorkflowDialog: dialog, DeleteDialog: deleteDialog, ...dialogs })}`,
     ].join('\n'),
     'pack.mjs': `
       const run = async ({ api, target }) => {

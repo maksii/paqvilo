@@ -885,6 +885,7 @@ export function updateTable(c, key, body) {
   );
   const audit = auditEnabledOf(body.IsAuditEnabled);
   if (audit !== undefined) flags.IsAuditEnabled = audit;
+  Object.assign(flags, optionalTableFlags({ IsConnectionsEnabled: body.IsConnectionsEnabled }));
   mapping.dataverseMetadata = { ...dm, labels, ...flags };
   logMetadataChange(c.api, 'change', 'entity', logical);
   return { status: 204 };
@@ -1571,18 +1572,6 @@ export function recheckSeededKeys(state, previous) {
   return diagnostics;
 }
 
-// A table stored before its status columns were kept with it gets them when the organization starts.
-function addMissingStateColumns(store) {
-  for (const mapping of Object.values(store.state.mappings ?? {}))
-    if (
-      mapping.dataverseMetadata?.createdByMetadataApi === true &&
-      mapping.dataverseMetadata.schemaName && // an intersect table has none, and no status
-      !isElastic(mapping) &&
-      !mapping.fields?.statecode
-    )
-      addStateColumns(mapping);
-}
-
 export async function install(api) {
   api.addRoute(
     (pathname, method) => method !== 'GET' && WRITE_PATH.test(pathname),
@@ -1590,7 +1579,6 @@ export async function install(api) {
   );
   if (api.store)
     await api.store.transact(() => {
-      addMissingStateColumns(api.store);
       failDuplicateSeededKeys(api, api.diagnostic);
     });
 }
@@ -1601,7 +1589,6 @@ export async function install(api) {
 export function reset(api) {
   return api.store.transact(() => {
     reapplyCustomColumns(api.store);
-    addMissingStateColumns(api.store);
     projectManagedFlags(api);
     failDuplicateSeededKeys(api, api.diagnostic);
   });

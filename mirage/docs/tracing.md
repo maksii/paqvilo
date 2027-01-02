@@ -183,7 +183,9 @@ touched one row.
 A root records `query` (credential values hidden), `contentType` and `contentLength`, and at `full` the input
 `{ query, contentType, body }`. A Dataverse listener root keeps, at `full`, `{ query, headers, body }` with the headers
 that change the answer (`Prefer`, `If-Match`, `If-None-Match`, the bypass and caller headers). A root that writes its
-own error answer (JSON envelope, SOAP fault, text) records that code and message. A refused listener bearer records
+own error answer (JSON envelope, SOAP fault, text) records that code and message. After sign-in a Dataverse listener root
+has `requestQuery` at every level, and so has each `part` of a `$batch`: the OData options or FetchXML with `?` for each
+literal value, and with the values at `full` ([request log](dataverse-api.md#which-requests-an-application-repeats)). A refused listener bearer records
 `The request carries no access token.` or `The access token was refused (<reason>).`
 
 The root actor is a signed-in `contact` (full name, else first and last name, else email), a `staff` user on the
@@ -226,7 +228,7 @@ routes open no root.
 - **Bulk.** One `bulk <Message> <table>` span with `message`, `table`, `entity`, `targets`, `action` (Web API) and the
   created ids as output; per-target `dataverse` children only where the pipeline runs per target.
 - **`$batch`.** A `batch` span (`parts`, `changesets`, `requests`, `json`, `continueOnError`, `statusCode`), a
-  `changeset <n>` span per change set and a `part` per request (`method`, `contentId`, `statusCode`; request and answer
+  `changeset <n>` span per change set and a `part` per request (`method`, `contentId`, `requestQuery`, `statusCode`; request and answer
   at `full`). A rolled-back change set ends `error` with `rolledBack: true` and `failedContentId`; parts that ran before
   carry `rolledBack: true`. The error also reaches the batch span and the root.
 - **SOAP.** The root carries `soapOperation`, `message` and `query` (`fetchxml`, `queryexpression`). Each message
@@ -284,8 +286,8 @@ A classic workflow's `trace()` lines are events on its `workflow` span and its r
   request before authentication is applied and the receiver's `{ status, body }`. No answer is `WebhookNoAnswer`.
 - **Messaging.** The `Send <provider>/<entity>` span has module `messaging`. Its kind matches its transport
   (`servicebus`, `eventhub` or `eventgrid`). It records the channel, queue, provider, service endpoint, step name, mode,
-  message ID and record. At `full` it includes the message. Saved `kind=webhook` and `module=webhooks` filters still
-  match these sends. To select only HTTP web hooks, combine `module=webhooks` with `kind=http-out`.
+  message ID and record. At `full` it includes the message. The filter `module=messaging` selects these sends and
+  `module=webhooks` only HTTP web hooks.
 - **Secrets.** A `secret` span with `key`, `vault`, `secretName`, `version`, `purpose`, the status and
   `resolvedVersion`; never the value.
 
@@ -468,7 +470,7 @@ traces; when it exceeds `limit`, narrow the filters or raise `limit`.
 
 OTLP mapping: the trace id is the UUID's 32 hexadecimal digits and the span id the first 16 hexadecimal digits of the
 SHA-256 of the span id (stable across exports); the originals stay in `mirage.trace_id` and `mirage.span_id`. `http` is
-SERVER, `http-out` and `connector` CLIENT, `servicebus`, `eventhub`, `eventgrid` and legacy `webhook` PRODUCER,
+SERVER, `http-out` and `connector` CLIENT, `servicebus`, `eventhub` and `eventgrid` PRODUCER,
 `job` CONSUMER, the rest INTERNAL. Attributes add
 `mirage.kind`, `mirage.module`, `mirage.operation`, `mirage.entity`, `mirage.record_id`, `mirage.status`,
 `mirage.level`, `mirage.async`, `mirage.depth`, `mirage.host`, `mirage.portal`, `mirage.actor.kind`, `mirage.actor.id`,

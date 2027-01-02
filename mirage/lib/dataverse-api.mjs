@@ -57,7 +57,7 @@ import { encodeDataverseText } from './dataverse-text-value.mjs';
 import https from 'node:https';
 import { randomUUID } from 'node:crypto';
 import { ownsChange, runOwned, runAtomic } from './dataverse-transaction-context.mjs';
-import { createRequestContext, currentRequest, runWithRequest } from './request-context.mjs';
+import { createRequestContext, currentRequest, fromPage, runWithRequest } from './request-context.mjs';
 export { runAtomic } from './dataverse-transaction-context.mjs';
 import { createOrganizationRuntime } from './dataverse-organization.mjs';
 import { createDataverseNames } from './dataverse-names.mjs';
@@ -73,6 +73,7 @@ import { withPluginRequestTag } from './plugin-request-tag.mjs';
 import { FLOW_SERVICE_AUDIENCES, bearerRefusalReason, createAuthority, verifySecret } from './dataverse-auth.mjs';
 import { companionApplications } from './companion-credentials.mjs';
 import { executeBatch, parseBatch, refusedBatchType } from './dataverse-batch.mjs';
+import { batchRequests, batchTarget, createRequestLog, requestQuery, storesValues } from './dataverse-request-log.mjs';
 import {
   disabledUserText,
   grantAccess,
@@ -136,7 +137,6 @@ import { nodeValue } from './dataverse-json-reader.mjs';
 import { recordHttpError, statusFromHttp } from './trace-store.mjs';
 import { ANONYMOUS_ROOT, setTraceHeaders } from './trace-hosts.mjs';
 import { asRolePrivilege, byPrivilegeId } from './dataverse-security-messages.mjs';
-import { observedValue } from './observed-settings.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const GLOBAL_DISCO = 'https://globaldisco.crm.dynamics.com';
@@ -199,7 +199,6 @@ const BODY_LIMIT = 128 * 1024 * 1024;
 // (dataverse-security.mjs), so this role check matches exactly the holders of either.
 const BYPASS_ROLES = new Set(['System Administrator']);
 const GUID_TEXT = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const RING_SIZE = 500;
 // Header block limit for both listeners; a URL up to MAX_URL_LENGTH must fit in it.
 const MAX_HEADER_SIZE = 65536;
 const MAX_URL_LENGTH = 32768;
@@ -451,11 +450,6 @@ function referenceRoute(reference, origin, version) {
   } catch {
     return null;
   }
-}
-
-function remember(requests, entry) {
-  requests.push(entry);
-  if (requests.length > RING_SIZE) requests.splice(0, requests.length - RING_SIZE);
 }
 
 // A preflight answers 200 with the requested header names and an hour's lifetime; only a method a browser has to ask for is named.
@@ -787,11 +781,24 @@ function soap(c) {
   return methodNotAllowed(c);
 }
 
+// The failures of a request whose answer does not throw here (a SOAP fault, the items of a batch), in the log as a thrown one.
+const reportFailure = (d, c, facts) =>
+  d.log?.('dataverse request failed', { requestId: c.requestId, path: c.url?.pathname, ...facts });
+// A batch can hold 1,000 failing items, more than the host keeps findings: the rest of them are one entry.
+const MAX_REPORTED_ITEMS = 100;
+function reportFailedItems(d, c, items) {
+  c.meta.failedItems = items.length;
+  for (const item of items.slice(0, MAX_REPORTED_ITEMS)) reportFailure(d, c, item);
+  const rest = items.length - MAX_REPORTED_ITEMS;
+  if (rest > 0) reportFailure(d, c, { message: `${rest} more items of this batch failed.` });
+}
+
 // SOAP POST: the bearer check first, then handleSoap (which answers its own faults). A 401 names the authority and resource for SOAP clients.
 async function soapCall(d, c) {
   if (c.method !== 'POST') return soap(c);
+  let items = null;
   try {
-    return await authenticated(d, c, ({ user, caller, identity, bodyBuffer }) =>
+    const answer = await authenticated(d, c, ({ user, caller, identity, bodyBuffer }) =>
       handleSoap(
         {
           method: c.method,
@@ -804,10 +811,20 @@ async function soapCall(d, c) {
           version: 'v9.2',
           requestId: c.requestId,
           share: (name, body, context) => shareAction(d, c, { name }, { ...context, body }),
+          onMessage: (name) => {
+            c.meta.operation = name;
+          },
+          onFault: (fault) => reportFailure(d, c, fault),
+          // An ExecuteMultiple that waited for a row can run again: its last run counts.
+          onItems: (failed) => {
+            items = failed;
+          },
         },
         d.api,
       ),
     );
+    if (items) reportFailedItems(d, c, items);
+    return answer;
   } catch (error) {
     if (error?.code !== 'Unauthorized') throw error;
     const result = dataverseError(error, { origin: c.origin, tenantId: d.tenantId, requestId: c.requestId });
@@ -1852,7 +1869,6 @@ async function recordCall(d, route, common) {
     collectionActions: d.operations?.collectionActions,
     collectionFunctions: d.operations?.collectionFunctions,
     embedded: common.embedded,
-    dataverseExpandLimit: observedValue(d.observed, 'dataverseExpandLimit'),
     dataverseBulkTargetType: d.observed?.dataverseBulkTargetType ?? 'required',
     propertyOrder: d.propertyOrder,
     metadataOrders: new Map(),
@@ -2108,6 +2124,7 @@ function dataRequest(c, route, { user, caller, identity, bodyBuffer }) {
     prefer: c.prefer,
     origin: c.origin,
     requestId: c.requestId,
+    meta: c.meta,
     onGone: c.onGone,
   };
 }
@@ -2237,6 +2254,7 @@ async function authenticated(d, c, handle) {
   // Service protection: admitted before dispatch and released when the request ends, whatever its outcome.
   const admission = d.limits.admit(caller.systemuserid);
   if (!admission.ok) return limitedEnvelope(admission.error, requestId);
+  meta.admitted = true;
   const started = d.elapsedClock();
   try {
     // A ';' parameter on a preference is refused once the caller is admitted, before the request is read: the answer is
@@ -2267,6 +2285,8 @@ async function authenticated(d, c, handle) {
       ...(user !== caller ? { impersonatedUserId: user.systemuserid } : {}),
     });
     const bodyBuffer = BODY_METHODS.has(c.method) ? await readBody(req) : Buffer.alloc(0);
+    // At every level the query without its literal values, which only full shows.
+    c.span?.set({ requestQuery: requestQuery(c.url.search, { full: storesValues(tracesOf(d)) }) ?? undefined });
     // The request at full (D-R3-10): its OData query (credential-named values redacted), the headers that change the
     // answer and the body (JSON parsed when it is JSON), size-capped by the store. Nothing is read at summary.
     c.span?.setInput(() => ({
@@ -2401,7 +2421,13 @@ function castRoute(d, route, method) {
     { innerCode: '0x80060888', nosniff: false, repeatRequestId: false },
   );
 }
+// A write that has to wait for a row of another request begins again after it, from its bytes, so it decides on the rows as
+// they are then (data.mjs startAgainAfterWait).
 function handleDataRequest(d, request) {
+  return request.method === 'GET' ? answerDataRequest(d, request) : oneMessage(d, () => answerDataRequest(d, request));
+}
+const oneMessage = ({ store }, fn) => (store.startAgainAfterWait ? store.startAgainAfterWait(fn) : fn());
+function answerDataRequest(d, request) {
   request = { ...request, route: castRoute(d, request.route, request.method) };
   // The key of a row an operation is bound to is read before the operation (keyNameError).
   const bound = request.route?.kind === 'boundFunction' || request.route?.kind === 'boundAction';
@@ -2452,11 +2478,12 @@ async function handleTaggedDataRequest(
     origin,
     requestId,
     embedded = false,
+    meta = {},
     onGone,
   },
 ) {
   const req = { method, headers };
-  const c = { req, method, url, origin, requestId, prefer, meta: {} };
+  const c = { req, method, url, origin, requestId, prefer, meta };
   const { bypassCustomPlugins, bypassCustomAsync, bypassStepIds, systemParameters } = bypassRequestSettings(
     d,
     headers,
@@ -3068,6 +3095,27 @@ function assertPartContentType(d, parsed, { method, headers, body }, route) {
     );
   }
 }
+// A failed request of a $batch, as the log names it.
+function failedPart(d, { index, method, url, status, error }, base) {
+  const { path, operation } = batchTarget(url, base, (name) => d.operations?.has(name) === true);
+  const set = parseDataverseRoute(path)?.set;
+  let table = null;
+  try {
+    table = set ? d.store.resolveMapping(set).logicalName : null;
+  } catch {
+    // An unknown set names no table: the message says so.
+  }
+  return {
+    ...error.permissionDiagnostic,
+    path,
+    itemIndex: index,
+    operation: operation ?? method,
+    table,
+    errorCode: error.answeredCode ?? error.code,
+    status,
+    message: error.message,
+  };
+}
 async function answerBatch(d, c, common) {
   // The media type is read before the method: a GET or DELETE without one is refused for it (live cov6-cross
   // cross.batch-get-method and .delete).
@@ -3079,7 +3127,9 @@ async function answerBatch(d, c, common) {
       body: { Message: refused },
     };
   if (c.method !== 'POST') return methodNotAllowed(c);
-  const parsed = parseBatch(c.req.headers['content-type'], common.bodyBuffer, { base: new URL('./', c.url).href });
+  const base = new URL('./', c.url).href;
+  const parsed = parseBatch(c.req.headers['content-type'], common.bodyBuffer, { base });
+  c.meta.batch = { parts: batchRequests(parsed), base };
   const runPart = async ({ method, url, headers, body }) => {
     const target = new URL(url);
     // A part that names a version the service does not serve is answered by the part (live cov2-cross
@@ -3188,7 +3238,11 @@ async function answerBatch(d, c, common) {
     try {
       result = await runPart(part);
     } catch (error) {
-      failure = { code: error?.code ?? error?.name, message: error?.message };
+      failure = {
+        code: error?.code ?? error?.name,
+        message: error?.message,
+        permissionDiagnostic: error?.details?.permissionDiagnostic,
+      };
       result = dataverseError(error, {
         prefer: parsePrefer(part.headers?.prefer),
         requestId: c.requestId,
@@ -3216,7 +3270,10 @@ async function answerBatch(d, c, common) {
     );
     const body = result.body ?? undefined;
     // The part's error for its span (D-R3-8), read before the body becomes text; the part writer ignores the member.
-    if (result.status >= 400) failure ??= answeredError(result);
+    if (result.status >= 400) {
+      const answered = answeredError(result);
+      failure = failure ? { ...failure, answeredCode: answered?.code } : answered;
+    }
     return {
       ...result,
       ...(collection ? { collection } : {}),
@@ -3228,11 +3285,14 @@ async function answerBatch(d, c, common) {
     };
   };
   // A changeset's contexts start with the batch's transaction facts (native batch: IsODataTransaction and count).
+  // One that has to wait for a row when its parts are done begins again with the first.
   dispatch.transaction = (fn, { requests } = {}) =>
-    runAtomic(d.api, () => {
-      d.store.pluginODataChangeset = { requestCount: requests };
-      return fn();
-    });
+    oneMessage(d, () =>
+      runAtomic(d.api, () => {
+        d.store.pluginODataChangeset = { requestCount: requests };
+        return fn();
+      }),
+    );
   const continueOnError = common.prefer.continueOnError;
   const traces = tracesOf(d);
   const root = traces?.enabled ? traces.current() : null;
@@ -3250,6 +3310,11 @@ async function answerBatch(d, c, common) {
         traces: root ? traces : null,
       }),
     ),
+  );
+  reportFailedItems(
+    d,
+    c,
+    result.failures.map((failed) => failedPart(d, failed, base)),
   );
   // A failed batch names its failing part's error on the listener root (D-R3-4).
   if (root && result.status >= 400) recordHttpError(root, result.status, result.failure ?? {});
@@ -3480,7 +3545,6 @@ export function createDataverseHandler(deps) {
       typeLayout: layeredTypeLayout(documentTypeLayout(deps.metadataDocument)),
       notModified: metadataNotModified,
     }),
-    requests: deps.requests ?? [],
     hostNames: allowedHostNames(deps.host ?? '127.0.0.1'),
     names: deps.names ?? createDataverseNames({ authority: deps.authority, tenantId: deps.tenantId }),
   };
@@ -3551,10 +3615,18 @@ export function createDataverseHandler(deps) {
     // listener count as dataverseRequests.other. TDS has its own listener and is not counted.
     res.on('finish', () => incrementDataverseRequestCounters(d, c, meta, res));
     res.on('finish', () =>
-      remember(d.requests, {
+      d.requestLog?.add({
         at: started,
+        requestId,
         method: req.method,
         path: c.url?.pathname ?? '',
+        search: c.url?.search ?? '',
+        operation: meta.operation,
+        isOperation: (name) => d.operations?.has(name) === true,
+        ...meta.batch,
+        ...(meta.failedItems === undefined ? {} : { failedItems: meta.failedItems }),
+        dataPlane: DATA_PLANE.test(c.url?.pathname ?? ''),
+        admitted: meta.admitted,
         status: res.statusCode,
         ms: d.elapsedClock() - started,
         appId: meta.appId,
@@ -3624,6 +3696,8 @@ export function createDataverseHandler(deps) {
             organization: d.api ? { organizationId: d.organizationId, clock: d.clock, ids: d.api.ids } : null,
             correlationId: req.headers['x-ms-correlation-request-id'] ?? requestId,
             requestId,
+            signal: d.closing,
+            fromPage: fromPage(req.headers),
             traceId: span?.traceId ?? null,
             spanId: span?.spanId ?? null,
             webOrigin: publicOrigin && d.names.webOrigin(publicOrigin),
@@ -3799,8 +3873,11 @@ export async function startDataverseApi({
   log ??= api.log ?? (() => {});
   const servers = [];
   let tds, closing, names, readWorkers;
+  const requests = new AbortController();
   const close = () =>
     (closing ??= (async () => {
+      // A request that waits for a row ends with its listener (data.mjs claimRow).
+      requests.abort();
       const results = await Promise.allSettled([
         Promise.resolve().then(() => names?.close()),
         Promise.resolve().then(() => tds?.close()),
@@ -3845,7 +3922,11 @@ export async function startDataverseApi({
     api.serviceOrigin = names.serviceOrigin;
     api.webOriginOf = names.webOrigin;
 
-    const requests = [];
+    const requestLog = createRequestLog({
+      size: settings.requestLogSize,
+      clock: elapsedClock,
+      traces: () => traces ?? store.traces,
+    });
     // This listener's own: the in-process handler of the model-driven host takes no simulated failures.
     const faults = createDataverseFaults({ rules: settings.faults, store, log });
     const readCache =
@@ -3888,11 +3969,12 @@ export async function startDataverseApi({
       tokenClock,
       elapsedClock,
       log,
-      requests,
+      requestLog,
       managedIdentity,
       limits,
       traces,
       faults,
+      closing: requests.signal,
     });
 
     await beforeListen?.(organization);
@@ -3987,7 +4069,8 @@ export async function startDataverseApi({
       // so it can be called from inside the server's change queue (its /reset handler does).
       organization,
       reseed: organization.reseed,
-      requests: () => requests.map((entry) => ({ ...entry })),
+      requests: requestLog.entries,
+      requestLog,
       faults,
       issueManagedIdentityToken: (request) =>
         authority.issueManagedIdentityToken({
@@ -4000,6 +4083,17 @@ export async function startDataverseApi({
       readWorkers,
       // Code apps (code-apps-http.mjs authorityTokenIssuer) mint staff tokens for this origin through the same authority.
       issueAccessToken: authority.issueAccessToken,
+      // simulator.applicationToken(): only of this runtime's own authority, while its listeners run.
+      applicationToken: ({ appId, resource = origin }) => {
+        if (closing) throw new DataError('The local runtime is shutting down.', 503, 'HostEnded');
+        if (settings.trustedAuthority)
+          throw new DataError(
+            'The tokens of this runtime come from the authority of another runtime (dataverse.trustedAuthority): ask there.',
+            400,
+            'DATAVERSE_TRUSTED_AUTHORITY',
+          );
+        return authority.issueApplicationToken({ origin: names.issuerFor(resource) ?? origin, appId, resource });
+      },
       // Called by the local administration shell while it owns the host's change
       // queue. Reuse the record pipeline without entering that queue a second time.
       writeLocalRecord: createModelDrivenRecordService({

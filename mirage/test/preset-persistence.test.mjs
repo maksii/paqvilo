@@ -1,3 +1,4 @@
+// @test-kind contract: what a state stores of a preset, and what the preset resolves to after a restart or with a Solution
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -84,7 +85,7 @@ test('Solution enrichment keeps pack descriptors lazy and hydrates current metad
   const fixture = syntheticPresetPack(),
     library = libraryFor(fixture);
   const mapping = {
-    entitySet: 'exact_items',
+    entitySet: 'items',
     idColumn: 'itemid',
     inferred: false,
     metadataSources: ['synthetic.xml'],

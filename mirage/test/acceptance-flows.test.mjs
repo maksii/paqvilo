@@ -56,7 +56,10 @@ test('a flow key that would be ignored is refused', () => {
     /'allowedHttpStatus' \(did you mean 'allowedHttpStatuses'\?\)/,
   );
   assert.match(refusal(flow(step, { allowedHttpStatuses: ['404'] })), /array of HTTP statuses/);
-  assert.match(refusal(flow(step, { allowQuickViewReloads: 'true' })), /takes true or false/);
+  assert.match(
+    refusal(flow(step, { allowQuickViewReloads: true })),
+    /: remove allowQuickViewReloads, because .* passes by default/,
+  );
   assert.match(refusal([{ steps: [] }]), /flow 1 must be an object with a non-empty name/);
   assert.match(refusal([{ name: 'Orders' }]), /needs an array of steps/);
 });

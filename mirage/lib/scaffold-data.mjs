@@ -2,11 +2,11 @@
 // table the portal's forms, advanced form steps, lists, FetchXML blocks,
 // Liquid `entities` reads, Web API site settings and site-marked pages refer
 // to, and generates rows from solution metadata: column types, option sets
-// with their labels, required levels, lookups bound to generated parent rows,
+// with their labels, required levels, lookups bound to dataset or generated parent rows,
 // autonumber formats and active state/status defaults. One persona contact
 // per exported web role (with its role membership and an account) signs in.
 // IDs are name-based UUIDs of the seed and a readable path, so the same
-// portal, metadata, profile and seed always produce identical rows.
+// portal, metadata, datasets, profile and seed always produce identical rows.
 import { createHash } from 'node:crypto';
 import { tableFields } from './solution-fields.mjs';
 import { portalWebRoles } from './permissions.mjs';
@@ -187,6 +187,7 @@ function generateReferencedTables({
   nameColumn,
   rowName,
   reference,
+  linkColumns,
 }) {
   const tables = {};
   const unresolved = [];
@@ -194,7 +195,9 @@ function generateReferencedTables({
     const definitions = fields(table);
     const rows = [];
     for (let index = 0; index < count; index++) {
-      const row = { [idColumn(table)]: scaffoldId(seed, `${table}:${index + 1}`) };
+      const links = linkColumns(table, index);
+      if (!links) continue;
+      const row = { [idColumn(table)]: scaffoldId(seed, `${table}:${index + 1}`), ...links };
       const primaryName = nameColumn(table);
       if (primaryName && definitions[primaryName]) row[primaryName] = rowName(table, index);
       populateScaffoldRow({
@@ -203,8 +206,6 @@ function generateReferencedTables({
         row,
         definitions,
         settings,
-        generate,
-        count,
         seed,
         rowName,
         reference,
@@ -217,19 +218,7 @@ function generateReferencedTables({
   return { tables, unresolved };
 }
 
-function populateScaffoldRow({
-  table,
-  index,
-  row,
-  definitions,
-  settings,
-  generate,
-  count,
-  seed,
-  rowName,
-  reference,
-  unresolved,
-}) {
+function populateScaffoldRow({ table, index, row, definitions, settings, seed, rowName, reference, unresolved }) {
   for (const definition of Object.values(definitions))
     populateScaffoldField({
       table,
@@ -237,8 +226,6 @@ function populateScaffoldRow({
       row,
       definition,
       settings,
-      generate,
-      count,
       seed,
       rowName,
       reference,
@@ -246,19 +233,7 @@ function populateScaffoldRow({
     });
 }
 
-function populateScaffoldField({
-  table,
-  index,
-  row,
-  definition,
-  settings,
-  generate,
-  count,
-  seed,
-  rowName,
-  reference,
-  unresolved,
-}) {
+function populateScaffoldField({ table, index, row, definition, settings, seed, rowName, reference, unresolved }) {
   const column = definition.name;
   const type = lc(definition.dataverseType);
   if (
@@ -281,7 +256,9 @@ function populateScaffoldField({
   const required = definition.required === true;
   if (definition.validForCreate === false) return;
   if (['lookup', 'customer'].includes(type)) {
-    populateLookup({ row, table, column, definition, index, count, generate, reference, required, unresolved });
+    const lookup = reference(table, definition.targets ?? [], index);
+    if (lookup) row[column] = lookup;
+    else if (required && lookup === undefined) unresolved.push(`${table}.${column}`);
     return;
   }
   if (!required && !settings.optionalColumns) return;
@@ -293,13 +270,19 @@ function populateScaffoldField({
   if (value !== undefined) row[column] = value;
 }
 
-function populateLookup({ row, table, column, definition, index, count, generate, reference, required, unresolved }) {
-  const target = (definition.targets ?? []).find((candidate) => generate.has(candidate));
-  if (target) {
-    let targetIndex = index % count;
-    if (target === table) targetIndex = index === 0 ? -1 : 0;
-    if (targetIndex >= 0) row[column] = reference(target, targetIndex);
-  } else if (required) unresolved.push(`${table}.${column}`);
+function lookupReference({ generate, rowId, rowName, datasetReferences, count }) {
+  return (table, targets, index) => {
+    for (const target of targets) {
+      const rows = datasetReferences?.(target, count);
+      if (rows?.length) return { ...rows[index % rows.length] };
+    }
+    const target = targets.find((candidate) => generate.has(candidate));
+    if (!target) return undefined;
+    // A generated hierarchy starts with a root, and all other rows name that root.
+    if (target === table && index === 0) return null;
+    const at = target === table ? 0 : index;
+    return { id: rowId(target, at), logical_name: target, name: rowName(target, at) };
+  };
 }
 
 /* NOSONAR */ function scaffoldFieldValue(type, definition, table, index, seed, rowName) {
@@ -399,6 +382,7 @@ function scaffoldReport({
   generate,
   membership,
   unresolved,
+  linksWithoutKey,
 }) {
   const sources = {};
   for (const [table, refs] of referenced)
@@ -412,6 +396,7 @@ function scaffoldReport({
     rowsPerTable: count,
     referencedTables: referenced.size,
     referencedWithoutMetadata: [...referenced.keys()].filter((table) => !known(table)),
+    linkTablesWithoutKey: linksWithoutKey,
     generatedTables: Object.keys(tables).length,
     rows: Object.values(tables).reduce((sum, rows) => sum + rows.length, 0),
     personas: personas.length,
@@ -430,7 +415,14 @@ function scaffoldReport({
  * (importSolutionData().schema). Returns { tables, idColumns, contactRoles,
  * personas, report }.
  */
-export function scaffoldData({ portal, schema, profile = 'smoke', seed = DEFAULT_SCAFFOLD_SEED, rowsPerTable } = {}) {
+export function scaffoldData({
+  portal,
+  schema,
+  profile = 'smoke',
+  seed = DEFAULT_SCAFFOLD_SEED,
+  rowsPerTable,
+  datasetReferences,
+} = {}) {
   const settings = SCAFFOLD_PROFILES[profile];
   if (!settings)
     throw new Error(`Unknown scaffold profile '${profile}' (${Object.keys(SCAFFOLD_PROFILES).join(', ')})`);
@@ -441,8 +433,13 @@ export function scaffoldData({ portal, schema, profile = 'smoke', seed = DEFAULT
   // Tables to generate: referenced tables with metadata plus the targets of
   // their required lookups (transitively), and the persona tables.
   const generate = new Map();
+  // The key of a link table that only a relationship names is a guess, and the platform's own ones break it. Rows stored by it
+  // would refuse the dataset that states the key, so such a table stays empty, whatever the state says already.
+  const isLinkWithoutKey = (table) =>
+    schema?.tables?.[table]?.isIntersect === true && schema.tables[table].primaryIdSource === 'convention';
+  const isGenerated = (table) => known(table) && !isLinkWithoutKey(table);
   const queue = [...referenced.keys()]
-    .filter((table) => known(table) && !SITE_TABLES.has(table))
+    .filter((table) => isGenerated(table) && !SITE_TABLES.has(table))
     .map((table) => [table, 'referenced']);
   for (const table of ['account', 'contact']) if (known(table)) queue.push([table, 'personas']);
   const fieldsOf = new Map();
@@ -450,7 +447,7 @@ export function scaffoldData({ portal, schema, profile = 'smoke', seed = DEFAULT
     if (!fieldsOf.has(table)) fieldsOf.set(table, tableFields(schema, table, { provenance: false }));
     return fieldsOf.get(table);
   };
-  collectRequiredTables(queue, generate, known, fields);
+  collectRequiredTables(queue, generate, isGenerated, fields);
   const tableInfo = (table) => schema.tables[table];
   const idColumn = (table) => tableInfo(table)?.primaryIdAttribute ?? `${table}id`;
   const nameColumn = (table) =>
@@ -459,7 +456,18 @@ export function scaffoldData({ portal, schema, profile = 'smoke', seed = DEFAULT
     null;
   const rowId = (table, index) => scaffoldId(seed, `${table}:${index + 1}`);
   const rowName = (table, index) => `${table} ${index + 1}`;
-  const reference = (table, index) => ({ id: rowId(table, index), logical_name: table, name: rowName(table, index) });
+  const reference = lookupReference({ generate, rowId, rowName, datasetReferences, count });
+  // A link row needs a generated row on both sides. A relationship of a table with itself links each row to the next one.
+  const linkColumns = (table, index) => {
+    if (!tableInfo(table).isIntersect) return {};
+    const link = Object.values(schema.relationships ?? {}).find(
+      ({ type, intersectEntity }) => type === 'many-to-many' && intersectEntity === table,
+    );
+    if (!link || !generate.has(link.entity1) || !generate.has(link.entity2)) return null;
+    const other = link.entity1 === link.entity2 ? index + 1 : index;
+    if (other >= count) return null;
+    return { [link.attribute1]: rowId(link.entity1, index), [link.attribute2]: rowId(link.entity2, other) };
+  };
   const { tables, unresolved } = generateReferencedTables({
     generate,
     count,
@@ -470,6 +478,7 @@ export function scaffoldData({ portal, schema, profile = 'smoke', seed = DEFAULT
     nameColumn,
     rowName,
     reference,
+    linkColumns,
   });
   // Personas: one contact per exported web role (anonymous excluded), a
   // shared account, and the role membership the identity model reads.
@@ -494,6 +503,7 @@ export function scaffoldData({ portal, schema, profile = 'smoke', seed = DEFAULT
     generate,
     membership,
     unresolved,
+    linksWithoutKey: [...referenced.keys()].filter((table) => isLinkWithoutKey(table) && !SITE_TABLES.has(table)),
   });
   const idColumns = Object.fromEntries(
     Object.keys(tables).map((table) => [table, table === membership.table ? `${table}id` : idColumn(table)]),

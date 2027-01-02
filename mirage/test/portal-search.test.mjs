@@ -158,14 +158,12 @@ async function searchSite(
   return { sim, page, text, id };
 }
 
-// The recorded page prints this for a search that cannot run; `liquidServiceTags: dotliquid` keeps the empty result.
+// The recorded page prints this for a search that cannot run.
 const UNAVAILABLE = 'Liquid error: There were no exact matches. Make sure search is enabled for this environment.';
-const EMPTY_RESULT = { liquidServiceTags: 'dotliquid' };
 
-async function searchSiteWithDisabledIndex(t, siteSettings, observed) {
+async function searchSiteWithDisabledIndex(t, siteSettings) {
   const fixture = await searchSite(t, {
     settings: [['Search/EnableAdditionalEntities', 'true'], ...siteSettings],
-    observed,
   });
   await fixture.sim.store.transact(() => {
     const organization = organizationRecord(fixture.sim.store);
@@ -221,9 +219,7 @@ test('searchindex returns permission-filtered results from the Portal Search vie
 test('additional tables need Search/EnableAdditionalEntities and Search/Enabled false returns nothing', async (t) => {
   const standard = await searchSite(t, { settings: [] });
   assert.equal(await standard.text({ q: 'lantern' }), UNAVAILABLE);
-  const plain = await searchSite(t, { settings: [], observed: EMPTY_RESULT });
-  assert.equal((await plain.page({ q: 'lantern' })).total, 0);
-  assert.match(JSON.stringify(plain.sim.state().diagnostics ?? []), /PORTAL_SEARCH_UNAVAILABLE/);
+  assert.match(JSON.stringify(standard.sim.state().diagnostics ?? []), /PORTAL_SEARCH_UNAVAILABLE/);
   const disabled = await searchSite(t, {
     settings: [
       ['Search/Enabled', 'false'],
@@ -264,12 +260,9 @@ test('the organization index and site-wide switch still gate portal search', asy
     ],
   ]) {
     await t.test(mode, async (check) => {
-      if (diagnostic === 'PORTAL_SEARCH_UNAVAILABLE') {
-        const standard = await searchSiteWithDisabledIndex(check, siteSettings);
-        assert.equal(await standard.text({ q: 'lantern' }), UNAVAILABLE);
-      }
-      const { sim, page } = await searchSiteWithDisabledIndex(check, siteSettings, EMPTY_RESULT);
-      assert.equal((await page({ q: 'lantern' })).total, 0);
+      const { sim, page, text } = await searchSiteWithDisabledIndex(check, siteSettings);
+      if (diagnostic === 'PORTAL_SEARCH_UNAVAILABLE') assert.equal(await text({ q: 'lantern' }), UNAVAILABLE);
+      else assert.equal((await page({ q: 'lantern' })).total, 0);
       assert.doesNotMatch(await defaultSearchHtml(sim), /Invented lantern/);
       assert.ok(sim.state().diagnostics.some((entry) => entry.code === diagnostic));
     });
@@ -514,4 +507,49 @@ test('knowledge article eligibility does not depend on the Portal Search view co
     'Lantern public',
     'Lantern unflagged',
   ]);
+});
+
+// @test-kind unproven: the request and answer keys are those that the platform's page script sends and reads; no hosted answer of the search service is recorded.
+test('the search service of the keyword search page applies the query template, tables and page of a request', async (t) => {
+  const { sim } = await searchSite(t, { moreItems: 11 });
+  const headers = signInHeaders(sim, 'alex', { roles: ['Member'] });
+  const layout = await (await fetch(`${sim.url}/_layout/tokenhtml`, { headers })).text();
+  const token = /value="([^"]+)"/.exec(layout)[1];
+  const search = async (values) => {
+    const response = await fetch(`${sim.url}/_services/search/${SITE}`, {
+      method: 'POST',
+      headers: { ...headers, 'content-type': 'application/json', __RequestVerificationToken: token },
+      body: JSON.stringify({ isFacetedSearch: true, query: '+(@Query)', parameters: { Query: 'lantern' }, ...values }),
+    });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const tables = ({ items }) => items.map((item) => item.entityLogicalName).sort();
+  const types = (...Constraints) => [{ FacetName: '_logicalname', Constraints }];
+
+  assert.deepEqual(tables(await search({})), ['x_item', 'x_item', 'x_secret']);
+  assert.equal((await search({ facetConstraints: [] })).itemCount, 3, 'an empty selection selects every table');
+  assert.deepEqual(tables(await search({ facetConstraints: types('x_secret') })), ['x_secret']);
+  assert.equal((await search({ facetConstraints: types('x_item,x_secret') })).itemCount, 3);
+
+  const scoped = await search({ logicalNames: 'X_Item' });
+  assert.deepEqual(tables(scoped), ['x_item', 'x_item']);
+  assert.deepEqual(
+    scoped.facetViews[0].facetData.map(({ name, hitCount }) => [name, hitCount]),
+    [
+      ['', 2],
+      ['x_item', 2],
+    ],
+  );
+  const outside = await search({ logicalNames: 'X_Item', facetConstraints: types('x_secret') });
+  assert.equal(outside.itemCount, 0, 'a record type outside the tables of the address finds nothing');
+
+  const second = await search({ parameters: { Query: 'paging' }, pageNumber: 2 });
+  assert.deepEqual([second.pageNumber, second.pageCount, second.itemCount, second.items.length], [2, 2, 11, 1]);
+
+  const unset = () => sim.state().diagnostics.some((entry) => entry.code === 'PORTAL_SEARCH_QUERY_SETTING_MISSING');
+  assert.equal(unset(), false);
+  // The query that the standard main template sends without a Search/Query setting.
+  assert.equal((await search({ query: '@(Query)' })).itemCount, 3);
+  assert.equal(unset(), true);
 });

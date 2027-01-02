@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { sourceFingerprint } from './evidence.mjs';
 import { resolveRichTextConfiguration } from './richtext-config.mjs';
+import { runtimeAssetReader } from './runtime-asset-reader.mjs';
 
 const fontPath = '/uclient/resources/styles/CRMMDL2.woff';
 const skinPath = '/webresources/msdyn_/RichTextEditorControl/libs/ckeditor_latest/skins/superowa/editor.css';
@@ -155,9 +156,12 @@ function validateDeclaredStylesheet(declared, fail) {
   return null;
 }
 
-/** Validate an explicit observation against currently active local bytes, not a guessed deployment. */
+/**
+ * Validate an explicit observation against currently active local bytes, not a guessed deployment. Without `cache`, the
+ * bytes and the active configurations are those that the runtime at `localOrigin` serves.
+ */
 /* NOSONAR */ export async function validateNativeNetworkBaseline(options) {
-  const { report, portal, cache, localOrigin } = options ?? {},
+  const { report, portal, localOrigin } = options ?? {},
     diagnostics = [];
   const result = { valid: false, diagnostics, observation: null };
   bindings.set(result, options);
@@ -165,6 +169,18 @@ function validateDeclaredStylesheet(declared, fail) {
     diagnostics.push(diagnostic(code, message));
     return result;
   };
+  let cache = options?.cache,
+    activeConfigurations = options?.activeConfigurations;
+  if (options && cache === undefined)
+    try {
+      cache = await runtimeAssetReader(localOrigin);
+      activeConfigurations ??= cache.configurations;
+    } catch {
+      return fail(
+        'NATIVE_BASELINE_RUNTIME',
+        'No local runtime answers at localOrigin. Pass the loopback address of a running runtime, or its asset cache.',
+      );
+    }
   try {
     const headerFailure = validateObservationHeader(report, cache, localOrigin, fail);
     if (headerFailure) return headerFailure;
@@ -176,10 +192,7 @@ function validateDeclaredStylesheet(declared, fail) {
     const httpFailure = validateObservationHttpEvidence(report, fail);
     if (httpFailure) return httpFailure;
     const config = report.configuration;
-    const configured =
-      typeof options.activeConfigurations === 'function'
-        ? await options.activeConfigurations()
-        : options.activeConfigurations;
+    const configured = typeof activeConfigurations === 'function' ? await activeConfigurations() : activeConfigurations;
     const { failure: activeFailure, resource } = activeConfigurationResource(portal, report, config, configured, fail);
     if (activeFailure) return activeFailure;
     const resolved = await resolveRichTextConfiguration(portal, resource, configured, { cache, origin: report.origin });

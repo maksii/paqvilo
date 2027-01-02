@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { validateHeaderValue } from './node-builtins.mjs';
 import { siteSetting } from './redirects.mjs';
+import { portalObserved } from './observed-settings.mjs';
 import path from 'node:path';
 import { corsPageDiagnostics } from './page-cors.mjs';
 
@@ -515,13 +516,26 @@ export function webFileDisposition(metadata = {}) {
   return Number(value) === 756150001 ? 'attachment' : 'inline';
 }
 
+// Live sends images and application/octet-stream without compression, so without Vary (signed-in captures of six
+// Enhanced data model, Bootstrap 5 template sites, 2026-10-09: 75 PNG, SVG, JPEG and octet-stream web files).
+const UNCOMPRESSED_WEB_FILE = /^\s*(?:image\/|application\/octet-stream\b)/i;
+
 /**
- * Web file response headers as the platform sends them: content type with ";charset=utf-8" on
- * every type, Content-Disposition (the record's inline or attachment) with the RFC 5987
- * attachment file name, an unquoted base64 SHA-256 ETag of the body and Vary: Accept-Encoding,
- * without Last-Modified (observed online). Caching is the platform's by default: public,
- * max-age=3600 with Expires for anonymous and signed-in visitors alike (observed online;
- * Learn describes private caching for signed-in users).
+ * The content type of a web file: the attachment's own type (`source`), or with a UTF-8 charset on every type (`utf8`).
+ * A stylesheet has the charset either way: all 22 stylesheets of the same six sites did, while their exports say text/css.
+ */
+function webFileContentType(type, mimeCharset) {
+  if (/;\s*charset=/i.test(type)) return type;
+  return mimeCharset === 'source' && !/^\s*text\/css\s*$/i.test(type) ? type : `${type}; charset=utf-8`;
+}
+
+/**
+ * Web file response headers as the platform sends them: the content type (webFileContentType), Content-Disposition
+ * (the record's inline or attachment) with the RFC 5987 attachment file name, an unquoted base64 SHA-256 ETag of the
+ * body and, for a type that live compresses, Vary: Accept-Encoding. Last-Modified is sent when the caller passes `modified`
+ * (ms), which it does as webFileLastModified says.
+ * Caching is the platform's by default: public, max-age=3600 with Expires for anonymous and signed-in visitors alike
+ * (observed online; Learn describes private caching for signed-in users).
  * settings.webFileCaching "revalidate" is the explicit opt-in to no-cache, so an edited
  * source is fetched again on every reload (still answered 304 while unchanged).
  */
@@ -532,18 +546,42 @@ export function webFileHeaders({
   caching = 'platform',
   disposition = 'inline',
   mimeCharset = 'utf8',
+  modified = null,
   now = Date.now(),
 }) {
   const type = String(contentType || 'application/octet-stream');
   const headers = {
-    'content-type': mimeCharset === 'source' || /;\s*charset=/i.test(type) ? type : `${type}; charset=utf-8`,
+    'content-type': webFileContentType(type, mimeCharset),
     'content-disposition': `${disposition === 'attachment' ? 'attachment' : 'inline'};filename*=UTF-8''${rfc5987(fileName)}`,
     etag: createHash('sha256').update(body).digest('base64'),
     'cache-control': caching === 'revalidate' ? 'no-cache' : 'public, max-age=3600',
-    vary: 'Accept-Encoding',
   };
+  if (Number.isFinite(modified)) headers['last-modified'] = httpDate(modified);
+  if (!UNCOMPRESSED_WEB_FILE.test(type)) headers.vary = 'Accept-Encoding';
   if (caching !== 'revalidate') headers.expires = new Date(now + 3600 * 1000).toUTCString();
   return headers;
+}
+
+/**
+ * Whether the web files of a portal have a Last-Modified: "content" (the time of the note that holds the content, as
+ * recorded on 2026-12-31) or "none". The data model selects the default (platform-facts.mjs).
+ */
+export const webFileLastModified = (portal) => portalObserved(portal, 'webFileLastModified');
+
+const WEB_FILE_ETAG = /^[A-Za-z0-9+/]{43}=$/;
+
+/**
+ * Conditional GET of a web file. With `lastModified` "none" the rule of notModified holds. With "content" the recorded
+ * one: 304 when If-None-Match is exactly the unquoted ETag, or else when If-Modified-Since is at or after Last-Modified,
+ * also beside an If-None-Match that does not match. One case is stricter: the well-formed ETag of other content gets the
+ * file. Dates of a note only grow, while a local file can be saved twice in a second or replaced by an older copy.
+ */
+export function webFileNotModified(requestHeaders, headers, lastModified) {
+  if (lastModified !== 'content') return notModified(requestHeaders, headers);
+  const tag = requestHeaders['if-none-match'];
+  if (tag === headers.etag) return true;
+  if (WEB_FILE_ETAG.test(tag ?? '')) return false;
+  return notModified({ 'if-modified-since': requestHeaders['if-modified-since'] }, headers);
 }
 
 // The headers of a code site's build files as hosted sites serve them after pac pages upload-code-site (session F5,

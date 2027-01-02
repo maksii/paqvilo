@@ -30,6 +30,39 @@ export function exportFieldFile(record, suffix) {
   return field ? { file, field, value } : file;
 }
 
+// A script body that holds its own end tag: the element ends there, so a comment after the body would be page text. An
+// end tag name that the body only starts or leaves open would take the comment in as its attributes.
+const endsScriptElement = (text) => /<\/script(?:[\t\n\f\r />]|$)/i.test(text);
+
+const DEBUG_COMMENT = /\n\/\/# sourceURL=file:\S+(?:\n\/\/# sourceMappingURL=data:\S+)?\n/g;
+/** The source ranges of the script bodies of a page or a part of one. */
+function scriptBodies(html) {
+  const bodies = [];
+  const pending = [parseFragment(html, { sourceCodeLocationInfo: true })];
+  while (pending.length) {
+    const node = pending.pop();
+    const { startTag, endTag } = node.sourceCodeLocation ?? {};
+    if (node.tagName === 'script' && startTag)
+      bodies.push({ start: startTag.endOffset, end: endTag?.startOffset ?? html.length });
+    for (const child of node.childNodes ?? []) pending.push(child);
+    if (node.content) pending.push(node.content);
+  }
+  return bodies;
+}
+
+/**
+ * The debugger comments of rendered markup that stand outside a script element, as { start, end } ranges. A template is
+ * annotated before Liquid renders it, so an output or include inside a script can still end the element ahead of the
+ * comment, and a captured script can be printed as escaped text, into an attribute or into a text box.
+ */
+export function strayDebugComments(html) {
+  if (!html.includes('\n//# sourceURL=file:')) return [];
+  const bodies = scriptBodies(html);
+  return [...html.matchAll(DEBUG_COMMENT)]
+    .map((match) => ({ start: match.index, end: match.index + match[0].length }))
+    .filter(({ start, end }) => !bodies.some((body) => body.start <= start && end <= body.end));
+}
+
 export function debugScript(body, target, { line = 0, column = 0, source, inline } = {}) {
   if (debugging.getStore() === false) return body;
   if (!body || !target) return body;
@@ -37,7 +70,7 @@ export function debugScript(body, target, { line = 0, column = 0, source, inline
   const sourceUrl = pathToFileURL(file);
   if (inline !== undefined) sourceUrl.searchParams.set('inline', String(inline));
   const text = String(body);
-  if (/\/\/[#@]\s*sourceMappingURL=/.test(text)) return text;
+  if (/\/\/[#@]\s*sourceMappingURL=/.test(text) || endsScriptElement(text)) return text;
   void source; // NOSONAR: void is intentional here
   const sourceText = fs.readFileSync(file, 'utf8');
   let subsequentColumn = 0;

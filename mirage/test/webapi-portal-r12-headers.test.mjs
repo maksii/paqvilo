@@ -15,9 +15,7 @@ const HSTS = 'max-age=31536000; includeSubDomains; preload';
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 const OBSERVED = {
-  webApiReadResponse: 'jsonnet-indented',
   webApiWriteResponse: 'portal-empty-204',
-  webApiFileDownload: 'portal-range',
   defaultContentSecurityPolicy: 'platform',
   strictTransportSecurity: HSTS,
   evidence: 'Invented loopback fixture for the dec17-portal response headers.',

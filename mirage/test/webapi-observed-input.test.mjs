@@ -15,10 +15,7 @@ const G = (n) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const observed = {
   webApiCdsErrorMessage: 'Common Data Service error occurred.',
   webApiAntiForgery: 'decryption-401',
-  webApiReferenceErrors: 'unexpected',
-  webApiInvalidDate: 'crm-minimum',
   webApiInnerError: 'all-errors',
-  webApiErrorDetails: 'diagnostic',
   headers: { webApi: { 'cache-control': 'no-cache, no-store, must-revalidate' } },
   evidence: 'Synthetic loopback fixture for selectable observed response contracts',
 };
@@ -31,7 +28,6 @@ test('observed failed date conversion reports the CRM minimum error without a fa
   const response = webApiErrorResponse(failure, {
     innerError: true,
     innerErrorScope: 'all-errors',
-    invalidDate: 'crm-minimum',
   });
   assert.equal(response.body.error.innererror.code, '0x80040239');
   assert.equal(
@@ -39,11 +35,6 @@ test('observed failed date conversion reports the CRM minimum error without a fa
     'DateTime is less than minumum value supported by CrmDateTime. Actual value: 01/01/0001 00:00:00, Minimum value supported: 01/01/1753 00:00:00',
   );
   assert.equal(Object.hasOwn(response.body.error.innererror, 'type'), false);
-  assert.equal(
-    webApiErrorResponse(failure, { innerError: true }).body.error.innererror.message,
-    'Invalid date',
-    'default retains its supported error contract',
-  );
 });
 
 test('SQL bracket patterns and OData quoted values preserve the distinct wire grammars', () => {
@@ -117,7 +108,6 @@ test('observed API errors retain rejection and atomicity without contacting boun
     [{ probeid: 'not-guid' }, 400, '9004010D'],
     [{ 'parentid@odata.bind': null }, 500, '9004010A'],
     [{ 'parentid@odata.bind': '/probes(not-guid)' }, 500, '9004010A'],
-    [{ 'parentid@odata.bind': 'https://example.invalid/probes(' + G(2) + ')' }, 500, '9004010A'],
     [{ 'parentid@odata.bind': '/probes(' + G(2) + ')' }, 404, '9004010D'],
   ]) {
     const r = await send(body);
@@ -128,6 +118,12 @@ test('observed API errors retain rejection and atomicity without contacting boun
     if (Object.keys(body)[0].endsWith('@odata.bind')) assert.equal(Object.hasOwn(r.body.error, 'innererror'), false);
     assert.deepEqual(app.store.snapshot().tables, baseline);
   }
+  // An address outside the service is a payload error that names both URLs (dec17-portal bind-absolute-portal-url, two runs).
+  const outside = 'https://example.invalid/probes(' + G(2) + ')';
+  const foreign = await send({ 'parentid@odata.bind': outside });
+  assert.deepEqual([foreign.status, foreign.body.error.code], [400, '9004010D']);
+  assert.ok(foreign.body.error.innererror.message.includes(`AbsoluteUri - ${outside} should contain ServiceRouteUri`));
+  assert.deepEqual(app.store.snapshot().tables, baseline);
   for (const token of [null, 'invalid']) {
     const r = await send({ title: 'Rejected' }, { token });
     assert.equal(r.status, 401);

@@ -1,6 +1,7 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { observeDocumentCommits } from './document-commits.mjs';
+import { availableDocumentTicks, endedByNavigation, recordDocumentResponse } from './navigation-cancellations.mjs';
 import { UNANSWERED } from './page-watch.mjs';
 import { simulatorBackgroundRequest } from './simulator-background-requests.mjs';
 
@@ -24,9 +25,21 @@ const safeUrl = (value) => {
   }
 };
 
+/**
+ * Whether the navigation that replaced the read's document aborted it: after that navigation had started, at its start or
+ * at its commit, which is being reported now. Chromium reports both aborts before the commit.
+ */
+const abortedByNavigation = (record, startedTicks, responseTicks) =>
+  record.type !== 'document' &&
+  read(record.method) &&
+  record.outcome === 'network-failure' &&
+  record.error === 'net::ERR_ABORTED' &&
+  !(record.status >= 400) && // NOSONAR: status can be undefined, the negated test differs
+  endedByNavigation(record, startedTicks, responseTicks);
+
 /** Observe a project-owned Chromium page without intercepting or altering requests.
- * Attach before navigation. Cancellation is classified only from lifecycle evidence
- * already observed when the failure occurs; later navigation never repairs a failure. */
+ * Attach before navigation. Cancellation is classified only from lifecycle evidence of the event that ended the read:
+ * the removal of its frame or the navigation that replaced its document. A later navigation never repairs a failure. */
 export async function observePageLifecycle(
   page = requiredArgument('observePageLifecycle(page, { origin })', 'a Playwright page'),
   { origin, maxRecords = 10000, clock = defaultClock, ...unknown } = {},
@@ -38,6 +51,7 @@ export async function observePageLifecycle(
   if (![clock?.now, clock?.setTimeout, clock?.clearTimeout].every((fn) => typeof fn === 'function'))
     throw new Error('Lifecycle clocks require now, setTimeout and clearTimeout functions.');
   const documents = new WeakMap(),
+    documentResponses = new WeakMap(),
     records = new Map(),
     listeners = [];
   let lastActivity = clock.now(),
@@ -55,12 +69,34 @@ export async function observePageLifecycle(
     page.on(event, handler);
     listeners.push([event, handler]);
   };
+  const documentReplaced = (frame, token, startedTicks, protocol) => {
+    const responseTicks = availableDocumentTicks(documentResponses, frame, startedTicks, protocol);
+    for (const [request, record] of records)
+      if (
+        frameOf(request) === frame &&
+        record.documentToken === token &&
+        abortedByNavigation(record, startedTicks, responseTicks)
+      ) {
+        record.lifecycle = { reason: 'document-replaced', observedAt: new Date().toISOString() };
+        record.outcome = 'superseded-read';
+      }
+    retire(frame, token, 'document-replaced');
+    // The next requests of the frame are those of the new document.
+    if (documents.get(frame) === token) documents.delete(frame);
+  };
+  const identified = (frame, token) => {
+    // A document sends its first requests before its identity arrives.
+    if (!documents.has(frame))
+      for (const [request, record] of records)
+        if (record.documentToken === undefined && frameOf(request) === frame) record.documentToken = token;
+    documents.set(frame, token);
+  };
   const retire = (frame, token, reason) => {
     for (const [request, record] of records) {
       if (
         record.outcome !== 'pending' ||
         frameOf(request) !== frame ||
-        (token && record.documentToken !== token) ||
+        (reason === 'document-replaced' && record.documentToken !== token) ||
         (reason === 'document-replaced' && record.type === 'document')
       )
         continue;
@@ -86,13 +122,16 @@ export async function observePageLifecycle(
       // Only exact owned read paths are excluded; writes to those paths still count.
       ownedBackground: read(request.method()) && simulatorBackgroundRequest(request.url(), origin),
     };
-    Object.defineProperty(record, 'documentToken', { value: documents.get(frameOf(request)) });
+    Object.defineProperty(record, 'documentToken', { value: documents.get(frameOf(request)), writable: true });
+    Object.defineProperty(record, 'startedTicks', { value: performance.now() });
     records.set(request, record);
     if (!record.ownedBackground) lastActivity = clock.now();
   });
   on('response', (response) => {
     const record = records.get(response.request());
-    if (record) record.status = response.status();
+    if (!record) return;
+    record.status = response.status();
+    recordDocumentResponse(documentResponses, frameOf(response.request()), record);
   });
   on('requestfinished', (request) => {
     const record = records.get(request);
@@ -108,14 +147,15 @@ export async function observePageLifecycle(
     record.error = request.failure()?.errorText ?? 'Unknown request failure';
     if (read(record.method) && record.error === 'net::ERR_ABORTED' && frameOf(request)?.isDetached())
       record.lifecycle ??= { reason: 'frame-detached', observedAt: new Date().toISOString(), detachedAtFailure: true };
-    // A failed live read followed by an unrelated commit remains failed forever.
-    // Only an abort after independently observed document removal is superseded.
+    // A failed live read followed by an unrelated commit remains failed forever. Only an abort after independently
+    // observed document removal is superseded, or one that the navigation itself caused (documentReplaced).
     record.outcome =
       read(record.method) && record.lifecycle && record.error === 'net::ERR_ABORTED' && !(record.status >= 400) // NOSONAR: operand can be NaN or undefined, the negated test differs
         ? 'superseded-read'
         : 'network-failure';
     record.browserCompletionObserved = false;
     record.endedAt = new Date().toISOString();
+    Object.defineProperty(record, 'endedTicks', { value: performance.now() });
     if (!record.ownedBackground) lastActivity = clock.now();
   });
   on('framedetached', (frame) => retire(frame, null, 'frame-detached'));
@@ -142,8 +182,10 @@ export async function observePageLifecycle(
     // An answer after dispose() leaves nothing behind.
     if (disposed) return endSession();
     const stop = await observeDocumentCommits(page, cdp, {
-      document: (frame, token) => documents.set(frame, token),
-      commit: (frame, token) => retire(frame, token, 'document-replaced'),
+      document: identified,
+      commit: documentReplaced,
+      commitUnidentified: (frame, startedTicks, protocol) =>
+        documentReplaced(frame, documents.get(frame), startedTicks, protocol),
     });
     if (disposed) stop();
     else stopDocuments = stop;

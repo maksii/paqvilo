@@ -191,12 +191,15 @@ export const LENSE_OPTIONS = {
   'dataverse-port': { type: 'string' },
   preset: { type: 'string' },
   'preset-mode': { type: 'string' },
+  corrections: { type: 'string' },
   'refresh-dataset': { type: 'string', multiple: true },
   'refresh-rules': { type: 'boolean' },
   'apply-configuration': { type: 'boolean' },
   'solution-root': { type: 'string', multiple: true },
   'solution-order': { type: 'string' },
   'data-model': { type: 'string' },
+  'authorization-model': { type: 'string' },
+  'bootstrap-version': { type: 'string' },
   'deployment-profile': { type: 'string' },
   'startup-timeout': { type: 'string' },
   'node-heap': { type: 'string' },
@@ -210,6 +213,8 @@ export const LENSE_OPTIONS = {
   'lint-profiles': { type: 'boolean' },
   timings: { type: 'boolean' },
   'fail-on': { type: 'string' },
+  'fail-on-unreachable': { type: 'boolean' },
+  'fail-on-rule': { type: 'string', multiple: true },
   'analysis-limit': { type: 'string', multiple: true },
   summary: { type: 'boolean' },
   'min-severity': { type: 'string' },
@@ -255,8 +260,13 @@ export const LENSE_COMMAND_OPTIONS = {
     'cdp-url',
     'all',
     'mirage',
+    'settings',
+    'deployment-profile',
     'lint-profiles',
+    'strict',
     'fail-on',
+    'fail-on-unreachable',
+    'fail-on-rule',
     'analysis-limit',
     'timings',
     'summary',
@@ -271,8 +281,11 @@ export const LENSE_COMMAND_OPTIONS = {
     'repo',
     'config',
     'project',
+    'deployment-profile',
     'all',
     'fail-on',
+    'fail-on-unreachable',
+    'fail-on-rule',
     'analysis-limit',
     'summary',
     'min-severity',
@@ -337,12 +350,16 @@ export const LENSE_COMMAND_OPTIONS = {
     'dataverse-port',
     'preset',
     'preset-mode',
+    'corrections',
     'refresh-dataset',
     'refresh-rules',
     'apply-configuration',
+    'fail-on',
     'solution-root',
     'solution-order',
     'data-model',
+    'authorization-model',
+    'bootstrap-version',
     'deployment-profile',
     'startup-timeout',
     'node-heap',
@@ -415,8 +432,15 @@ export const DATAVERSE_COMMAND_OPTIONS = {
  * so an action refuses every option its help does not list. start opens no browser; init and stop take what selects
  * the runtime they write or stop.
  */
-// How inspect reads the sources; start and dev take these from the catalogue or the project file.
-const sourceReadingOptions = ['solution-order', 'data-model', 'deployment-profile'];
+// How inspect reads the sources, which start and dev take from the catalogue or the project file, and what fails it.
+const sourceReadingOptions = [
+  'solution-order',
+  'data-model',
+  'authorization-model',
+  'bootstrap-version',
+  'deployment-profile',
+  'fail-on',
+];
 // --timeout limits the wait of stop only.
 const mirageOptions = (excluded) =>
   LENSE_COMMAND_OPTIONS.mirage.filter((option) => ![...sourceReadingOptions, 'timeout', ...excluded].includes(option));
@@ -433,12 +457,16 @@ export const MIRAGE_INSPECT_OPTIONS = Object.freeze([
   'solution-root',
   'solution-order',
   'data-model',
+  'authorization-model',
+  'bootstrap-version',
   'deployment-profile',
   'runtime',
   'simulation',
   'preset',
   'preset-mode',
+  'corrections',
   'apply-configuration',
+  'fail-on',
   'json',
 ]);
 export const MIRAGE_ACTION_OPTIONS = {

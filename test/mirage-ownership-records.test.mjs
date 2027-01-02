@@ -12,6 +12,10 @@ import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 
 // No process can have this PID: Windows PIDs are multiples of 4 well below it, and Linux caps pid_max at 2^22.
 const EXITED_PID = 2_147_483_646;
+/** The record of a lock taken by process `pid` at `at`. */
+const lockText = (pid, at) => JSON.stringify({ pid, at });
+const EXITED_LOCK = lockText(EXITED_PID, Date.now());
+const LIVE_LOCK = lockText(process.pid, Date.now());
 
 async function fixture(t) {
   const root = await tempDir('paq-ownership-records-');
@@ -89,7 +93,7 @@ test('only a missing records file reads as no sessions; any other failure is sur
 test('a recent lock whose owner has exited is taken over at once', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(EXITED_PID));
+  await fs.writeFile(lock, EXITED_LOCK);
   // A third exclusive create would mean the lock was waited on instead of taken over.
   const controller = new AbortController();
   let creates = 0;
@@ -110,7 +114,7 @@ test('a recent lock whose owner has exited is taken over at once', async (t) => 
 test('a waiter that judged a dead owner never removes the live lock another waiter created meanwhile', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(EXITED_PID));
+  await fs.writeFile(lock, EXITED_LOCK);
   // Right after this waiter reads the dead owner, another waiter takes the lock over (this live process stands in for
   // it). The waiter is released after it has examined the lock three more times.
   const controller = new AbortController();
@@ -118,7 +122,7 @@ test('a waiter that judged a dead owner never removes the live lock another wait
   const readFile = fs.readFile;
   t.mock.method(fs, 'readFile', async (file, ...rest) => {
     const value = await readFile(file, ...rest);
-    if (sameFile(file, lock) && ++examined === 1) await fs.writeFile(lock, String(process.pid));
+    if (sameFile(file, lock) && ++examined === 1) await fs.writeFile(lock, LIVE_LOCK);
     if (examined === 4) controller.abort();
     return value;
   });
@@ -135,7 +139,7 @@ test('a waiter that judged a dead owner never removes the live lock another wait
     (error) => error.name === 'AbortError',
   );
   assert.equal(changed, false);
-  assert.equal(await fs.readFile(lock, 'utf8'), String(process.pid));
+  assert.equal(await fs.readFile(lock, 'utf8'), LIVE_LOCK);
   assert.deepEqual(
     (await fs.readdir(path.dirname(lock))).filter((name) => name.endsWith('.stale') || name.endsWith('.breaking')),
     [],
@@ -145,7 +149,7 @@ test('a waiter that judged a dead owner never removes the live lock another wait
 test('an old lock whose owner is alive is never taken over', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(process.pid));
+  await fs.writeFile(lock, LIVE_LOCK);
   const hourAgo = new Date(Date.now() - 3_600_000);
   await fs.utimes(lock, hourAgo, hourAgo);
   // The waiter is released after it has examined the lock three times.
@@ -177,7 +181,7 @@ test('an old lock whose owner is alive is never taken over', async (t) => {
     (error) => error.name === 'AbortError',
   );
   assert.equal(changed, false);
-  assert.equal(await fs.readFile(lock, 'utf8'), String(process.pid));
+  assert.equal(await fs.readFile(lock, 'utf8'), LIVE_LOCK);
 });
 
 /** A monotonic clock for the lock guard that advances by `step` on every read, so the guard is reached without waiting. */
@@ -322,7 +326,7 @@ test('a folder that refuses the lock ends at the hang guard with a message namin
 test('a folder that refuses the breaker of an abandoned lock ends at the breaker guard with a message naming both files', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(EXITED_PID));
+  await fs.writeFile(lock, EXITED_LOCK);
   // Windows answers the exclusive create of the breaker in a folder that refuses new files with EPERM, and the breaker
   // then does not exist. The signal only ends a wait that would not end by itself.
   const controller = new AbortController();
@@ -343,15 +347,15 @@ test('a folder that refuses the breaker of an abandoned lock ends at the breaker
     },
   );
   assert.ok(refusals < 50, 'the breaker guard, not the test, ended the wait');
-  assert.equal(await fs.readFile(lock, 'utf8'), String(EXITED_PID));
+  assert.equal(await fs.readFile(lock, 'utf8'), EXITED_LOCK);
 });
 
-/** A lock in the older Mirage format whose holder has exited, and a signal that ends a wait that would not end. */
+/** A lock whose holder has exited, and a signal that ends a wait that would not end. */
 async function abandonedLock(t, breaker) {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(EXITED_PID));
-  if (breaker) await fs.writeFile(`${lock}.breaking`, String(EXITED_PID));
+  await fs.writeFile(lock, EXITED_LOCK);
+  if (breaker) await fs.writeFile(`${lock}.breaking`, EXITED_LOCK);
   const controller = new AbortController();
   return { paths, lock, controller, options: { clock: steppingClock(1000), signal: controller.signal } };
 }
@@ -383,7 +387,7 @@ test('an abandoned lock whose removal stays refused ends at the lock guard with 
     },
   );
   assert.ok(removals() < 50, 'the lock guard, not the test, ended the wait');
-  assert.equal(await fs.readFile(lock, 'utf8'), String(EXITED_PID));
+  assert.equal(await fs.readFile(lock, 'utf8'), EXITED_LOCK);
 });
 
 test('an ended breaker whose removal is refused for a while is removed once the refusal ends', async (t) => {
@@ -480,7 +484,7 @@ test('a lock taken on this host, or one that names no host, is judged here, and 
 test('a waiter that judged a dead owner never revives the lock of a waiter that took it over and released it', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(EXITED_PID));
+  await fs.writeFile(lock, EXITED_LOCK);
   // Order forced through this waiter's reads: after it reads the dead owner, another waiter (this live process stands
   // in for it) takes the lock over; on its next look the other waiter has worked and released it.
   const controller = new AbortController();
@@ -494,7 +498,7 @@ test('a waiter that judged a dead owner never revives the lock of a waiter that 
       looks++;
       if (looks === 1) {
         await fs.rm(lock);
-        await fs.writeFile(lock, String(process.pid));
+        await fs.writeFile(lock, LIVE_LOCK);
         otherHeld = true;
       } else if (looks === 2) {
         await fs.rm(lock);
@@ -534,17 +538,15 @@ function startTimeReader(answer) {
 }
 
 /**
- * A lock in the older Mirage format (the PID alone) held by this live process number, taken at its file time an hour
- * ago, judged by the time rule, with a guard clock that advances 10 s on every read.
+ * A lock held by this live process number, taken an hour ago, judged by the time rule, with a guard clock that advances
+ * 10 s on every read.
  */
 async function heldByLiveNumber(t) {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  const text = String(process.pid);
+  const at = Date.now() - 3_600_000;
+  const text = lockText(process.pid, at);
   await fs.writeFile(lock, text);
-  const hourAgo = new Date(Date.now() - 3_600_000);
-  await fs.utimes(lock, hourAgo, hourAgo);
-  const at = (await fs.stat(lock)).mtimeMs;
   return { paths, lock, text, at, options: { clock: steppingClock(10_000), platform: 'win32' } };
 }
 
@@ -590,6 +592,20 @@ test('a lock whose live holder start time cannot be read is kept, and the messag
   assert.equal(await fs.readFile(lock, 'utf8'), text);
 });
 
+test('a lock that holds only a number names no holder and is taken over at the hang guard', async (t) => {
+  const paths = await fixture(t);
+  const lock = `${paths.ownershipFile}.lock`;
+  await fs.writeFile(lock, String(process.pid));
+  const reader = startTimeReader(() => assert.fail('a start time was read'));
+  const options = { clock: steppingClock(10_000), platform: 'win32', startTimeOf: reader.startTimeOf };
+  await updateOwnedSessions(paths, () => [{ pid: 6 }], options);
+  assert.deepEqual(
+    (await ownedSessions(paths)).map((item) => item.pid),
+    [6],
+  );
+  await assert.rejects(fs.access(lock), { code: 'ENOENT' });
+});
+
 /** A reader of start ticks (`self`: this process) that answers `answer(pid)` and counts its reads. */
 function ticksReader(answer) {
   const asked = [];
@@ -617,7 +633,7 @@ test('no start is read and no process started for a free lock or one released be
     const options = { platform, startTimeOf: reader.startTimeOf, readTicks: ticks.readTicks };
     await updateOwnedSessions(paths, () => [{ pid: 1 }], options);
     // Held by this live process number; released on the waiter's third look.
-    await fs.writeFile(lock, String(process.pid));
+    await fs.writeFile(lock, LIVE_LOCK);
     let looks = 0;
     const readFile = fs.readFile;
     t.mock.method(fs, 'readFile', async (file, ...rest) => {
@@ -745,7 +761,7 @@ test('on Linux a live holder whose start ticks cannot be read is kept, and the m
   assert.equal(await fs.readFile(lock, 'utf8'), text);
 });
 
-test('on Linux a lock without start ticks, from an older toolkit, is judged by the time rule', async (t) => {
+test('on Linux a lock whose holder could not read its start ticks is judged by the time rule', async (t) => {
   const { paths, text, options } = await linuxLock(t, {});
   const { at } = JSON.parse(text);
   const reader = startTimeReader(() => at + 2_001);
@@ -843,7 +859,7 @@ test('three waiters on one abandoned lock all take it in turn', async (t) => {
 test('a lock that becomes free exactly when the guard ends is taken', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(process.pid));
+  await fs.writeFile(lock, LIVE_LOCK);
   // The guard ends at the waiter's second look, which still finds the lock held; the holder releases it just before
   // the waiter's next exclusive create (its third).
   const clock = manualClock();
@@ -870,7 +886,7 @@ test('a lock that becomes free exactly when the guard ends is taken', async (t) 
 test('a holder that has exited never has its start read, also when its removal must wait for another breaker', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(EXITED_PID));
+  await fs.writeFile(lock, EXITED_LOCK);
   // Another waiter (this live process stands in for it) is removing the lock; it finishes at the second look, which
   // is also when this waiter's guard ends.
   await fs.writeFile(`${lock}.breaking`, JSON.stringify({ pid: process.pid, at: Date.now() }));
@@ -897,7 +913,7 @@ test('a holder that has exited never has its start read, also when its removal m
 test('a breaker that another live process keeps past the guard ends the wait with a message naming it', async (t) => {
   const paths = await fixture(t);
   const lock = `${paths.ownershipFile}.lock`;
-  await fs.writeFile(lock, String(EXITED_PID));
+  await fs.writeFile(lock, EXITED_LOCK);
   const breaker = JSON.stringify({ pid: process.pid, at: Date.now() });
   await fs.writeFile(`${lock}.breaking`, breaker);
   const reader = startTimeReader(() => performance.timeOrigin - 20);
@@ -910,7 +926,7 @@ test('a breaker that another live process keeps past the guard ends the wait wit
     (error) => error.message.includes(`${lock}.breaking`) && error.message.includes(`process ${process.pid}`),
   );
   assert.equal(await fs.readFile(`${lock}.breaking`, 'utf8'), breaker);
-  assert.equal(await fs.readFile(lock, 'utf8'), String(EXITED_PID));
+  assert.equal(await fs.readFile(lock, 'utf8'), EXITED_LOCK);
 });
 
 /** Fails the removal of `file` while `refuse()` is true, as Windows does while another program has it open. */

@@ -9,7 +9,8 @@ import {
   runPerformanceCli,
   runtimePerformance,
 } from '../scripts/runtime-performance.mjs';
-import { COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
+import { fileURLToPath } from 'node:url';
+import { boundedCommand, COMMAND_HANG_GUARD_MS, SCENARIO_HANG_GUARD_MS } from './helpers/bounded-command.mjs';
 
 test('heartbeat pauses are at least the probe before them, so the probes never take more than half of the wait', async () => {
   const durations = [40, 7, 3];
@@ -283,3 +284,35 @@ test('a budgeted read that the server answers is returned and the command exits 
   assert.deepEqual(result.err, []);
   assert.deepEqual(JSON.parse(result.out[0]), { body: '{}', findings: [] });
 });
+
+// @test-kind tooling: the standalone responsiveness measurement uses an IPC-only, bounded server and reports both status samples
+test(
+  'responsiveness probes a separate model-driven server and rejects a direct worker invocation',
+  { timeout: SCENARIO_HANG_GUARD_MS },
+  async (t) => {
+    const script = fileURLToPath(new URL('../scripts/runtime-performance.mjs', import.meta.url));
+    const run = (...args) => boundedCommand(t, process.execPath, [script, ...args]);
+    const worker = await run('--worker', '1');
+    assert.equal(worker.status, 2);
+    assert.match(worker.stderr, /IPC/);
+    assert.deepEqual(performanceOptionsFromArgs(['--responsiveness']).scales, [16, 32, 64]);
+    assert.throws(() => performanceOptionsFromArgs(['--responsiveness', '--tables', '65']), /64/);
+    assert.throws(() => performanceOptionsFromArgs(['--responsiveness', '--large']), /--large/);
+    // A hang guard for this regression. The user's measurement defaults stay independent of CI speed.
+    const result = await run('--responsiveness', '--tables', '1', '--heartbeat-budget', '60000');
+    assert.equal(result.status, 0, result.stderr);
+    const report = JSON.parse(result.stdout);
+    assert.equal(report.syntheticOnly, true);
+    assert.equal(report.samples.length, 1);
+    const [sample] = report.samples;
+    assert.equal(sample.syntheticTables, 1);
+    assert.equal(sample.fieldsPerTable, 16);
+    assert.equal(sample.formsPerTable, 4);
+    assert.equal(sample.viewsPerTable, 4);
+    assert.equal(sample.catalogue.status, 200);
+    assert.ok(sample.catalogue.tables >= 1);
+    assert.equal(sample.concurrentStatus.status, 200);
+    assert.equal(sample.idleStatus.status, 200);
+    for (const timing of [sample.catalogue, sample.concurrentStatus, sample.idleStatus]) assert.ok(timing.ms >= 0);
+  },
+);

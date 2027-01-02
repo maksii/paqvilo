@@ -103,7 +103,7 @@ test('Mirage describes --profile for the selected command and data action', asyn
   const { run } = await helpFixture(t);
   for (const [command, description] of [
     ['serve', 'Catalogue startup profile.'],
-    ['preflight', 'Catalogue startup profile.'],
+    ['preflight', 'Catalogue startup profile (mirage.profiles). --deployment-profile selects a deployment profile.'],
     ['data', 'Generation profile (generate defaults to deep, scaffold to smoke).'],
     ['data generate', 'Generation profile (default deep).'],
     ['data scaffold', 'Scaffold profile (smoke or dev, default smoke).'],

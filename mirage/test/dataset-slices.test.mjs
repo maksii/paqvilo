@@ -42,12 +42,33 @@ test('two slices register executable rules once and retain each receipt and base
     second.state.plugins.map((entry) => entry.id),
     ['base', 'first', 'second'],
   );
+  // Both slices only name a row that the state has, so they supply no row. All their rules are recorded.
+  const added = (name) => ({
+    patches: false,
+    supplied: {},
+    sources: {},
+    access: JSON.stringify({ rules: part(name).plugins }),
+  });
   assert.deepEqual(second.state.provenance, {
     dataPacks: base.provenance.dataPacks,
     datasetSlices: ['one', 'two'],
     datasetSliceDetails: {
-      one: { packId, provenance: { origin: 'first' }, pluginIds: ['first'] },
-      two: { packId, provenance: { origin: 'second' }, pluginIds: ['second'] },
+      one: {
+        packId,
+        provenance: { origin: 'first' },
+        pluginIds: ['first'],
+        options: {},
+        given: true,
+        added: added('first'),
+      },
+      two: {
+        packId,
+        provenance: { origin: 'second' },
+        pluginIds: ['second'],
+        options: {},
+        given: true,
+        added: added('second'),
+      },
     },
   });
   const store = new DataStore({ state: second.state });
@@ -58,13 +79,12 @@ test('two slices register executable rules once and retain each receipt and base
   assert.deepEqual(base, initial());
 });
 
-test('a first slice retains the pack-level provenance read by single-slice consumers', () => {
+test('only a merge without a slice ID writes the pack-level provenance', () => {
   const base = initial();
   delete base.provenance;
   const first = mergeDataset(base, part('first'), { packId, sliceId: 'one' }).state;
   const second = mergeDataset(first, part('second'), { packId, sliceId: 'two' }).state;
-  assert.deepEqual(first.provenance.dataPacks[packId], { origin: 'first' });
-  assert.deepEqual(second.provenance.dataPacks[packId], { origin: 'first' });
+  assert.equal(second.provenance.dataPacks, undefined, 'the entry would show one slice as the pack');
   const updated = mergeDataset(second, part('offline'), { packId }).state;
   assert.deepEqual(updated.provenance.dataPacks[packId], { origin: 'offline' });
   assert.deepEqual(updated.provenance.datasetSliceDetails, second.provenance.datasetSliceDetails);

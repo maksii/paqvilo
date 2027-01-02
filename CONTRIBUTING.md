@@ -418,6 +418,7 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 - `schemas/*.schema.json` are generated. After a change to a setting (`mirage/lib/config-keys.mjs` or its parser), describe
   its value in `scripts/config-schema-shapes.mjs`, add a sample to `test/helpers/setting-samples.mjs` and run
   `node scripts/config-schemas.mjs`; `test/config-schemas.test.mjs` compares the schemas with the parsers.
+  The shape of a corrections file is in `scripts/corrections-schema-shape.mjs`.
 - The release allowlist (`scripts/release-check.mjs`) and `scripts/project-boundary.mjs` protect the package and the
   tracked tree. Add reusable tools to `package.json` and the allowlist together. Never add automatic project-pack
   discovery or a business-name condition to core. Platform behaviour an export cannot reveal is a per-site `observed`
@@ -425,8 +426,9 @@ an official fix is available, the advisory is withdrawn or a pinned input change
 - A behaviour recorded on all recorded sites becomes the default of Mirage at once, without a setting. Add an `observed`
   setting only when two recorded sites differ, and write in the guide what makes them differ, or that it is not known. If
   the export shows the reason, read it from there instead. When no recorded site shows a value any more, remove its
-  behaviour, move the setting to `WITHOUT_EFFECT` (`mirage/lib/observed-settings.mjs`), so that an existing configuration
-  starts and is told to delete the line, and name it in the release notes. A changed default goes into `DEFAULTS` there.
+  behaviour, move the name of the setting to `REMOVED_SETTINGS` (`mirage/lib/observed-choices.mjs`), so that a
+  configuration that states it is told to delete the line, and name it in the release notes. A changed default goes into
+  `DEFAULTS` (`mirage/lib/observed-settings.mjs`).
 - Do not commit personal configuration, session discovery, tokens, browser cookies or live captures.
 - Original Paqvilo code is AGPL-3.0-only; third-party assets keep their own terms and notices.
 

@@ -18,9 +18,16 @@ const COMPAT_ADAPTERS = Object.freeze({
   webForms: 'webforms-compat.js',
 });
 
-/** mirage.compat when nothing states it: every bundled adapter applies, the inline marker does not. */
+/**
+ * mirage.compat when nothing states it: every bundled adapter applies, the inline marker does not. The footer switch has no
+ * entry: unset it reports covered content, which neither of its values does (FOOTER_SCRIPTS).
+ */
 export const COMPAT_DEFAULTS = Object.freeze(
-  Object.fromEntries(Object.entries(COMPAT_ADAPTERS).map(([name, file]) => [name, file !== null])),
+  Object.fromEntries(
+    Object.entries(COMPAT_ADAPTERS)
+      .filter(([name]) => name !== 'footerSpacing')
+      .map(([name, file]) => [name, file !== null]),
+  ),
 );
 
 export function validateLocalOverrides({ compat = {}, head = {} } = {}) {
@@ -84,4 +91,13 @@ export function adapterEnabled(file, compat = {}) {
   const script = file.split('#')[0];
   if (Object.hasOwn(FOOTER_SCRIPTS, script)) return compat.footerSpacing === FOOTER_SCRIPTS[script];
   return !Object.entries(COMPAT_ADAPTERS).some(([name, source]) => compat[name] === false && source === script);
+}
+
+/** `compat` by what it does: the bundled scripts that pages load and the inline marker. A stated default changes neither. */
+export function compatInForce(compat = {}) {
+  const files = new Set([...Object.values(COMPAT_ADAPTERS), ...Object.keys(FOOTER_SCRIPTS)].filter(Boolean));
+  return {
+    jqueryReadyBeforeLoad: compat.jqueryReadyBeforeLoad === true,
+    scripts: [...files].filter((file) => adapterEnabled(file, compat)),
+  };
 }

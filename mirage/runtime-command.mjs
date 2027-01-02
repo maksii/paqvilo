@@ -13,18 +13,33 @@ export async function connect({ origin, project, ...selection }) {
   return connectRuntime({ origin: await standaloneSiteOrigin(selection), config, site, env, repo, sourceProfile });
 }
 
-/** The exit code of a command that asks a running runtime: 0, or 1 for a failure, which is reported. */
-export async function runtimeCommand(name, run, args, { stdout = process.stdout, stderr = process.stderr } = {}) {
+/**
+ * The exit code of a command: what `run` resolves to when that is a number, else 0; 1 for a failure, which is reported,
+ * with `ownCode` under the error's own code.
+ */
+export async function runtimeCommand(
+  name,
+  run,
+  args,
+  { stdout = process.stdout, stderr = process.stderr, allowPositionals = true, ownCode = false } = {},
+) {
   try {
-    const parsed = parseToolCommand(name, args, { allowPositionals: true });
-    const print = (line) => stdout.write(`${line}\n`);
+    const parsed = parseToolCommand(name, args, { allowPositionals });
+    // Returns nothing, so that `return print(…)` in a command is no exit code.
+    const print = (line) => {
+      stdout.write(`${line}\n`);
+    };
     if (parsed.values.help) print(helpText(mirageToolHelp(name), parsed.values.json).trimEnd());
-    else await run(parsed, print);
+    else {
+      const code = await run(parsed, print);
+      if (Number.isInteger(code)) return code;
+    }
     return 0;
   } catch (error) {
     // The runtime words its own refusals; the client's text only adds the HTTP status to them.
     const refusal = error.response?.error?.message;
-    reportCliError(refusal ? Object.assign(new Error(refusal), { code: error.code }) : error, { args, stdout, stderr });
+    const failure = refusal ? Object.assign(new Error(refusal), { code: error.code }) : error;
+    reportCliError(failure, { args, stdout, stderr, ownCode });
     return 1;
   }
 }

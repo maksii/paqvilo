@@ -7,7 +7,7 @@ import { stripCsprojSuffix } from './strip-csproj-suffix.mjs';
 // One console host per script hash is generated under <state directory>/connector-scripts/<hash>/ (the OS temporary directory
 // for a memory-only runtime) and built once with `dotnet build`; later calls reuse the build. Each call starts the host,
 // writes the request as one JSON line, answers every Context.SendAsync line through the connector's own sender (connection
-// rewrites, pack http fixtures, loopback only) and reads the final response line. Without `dotnet` on PATH nothing is
+// rewrites, pack http fixtures, loopback only) and reads the final response line. Without an SDK (dotnetCommand) nothing is
 // generated: available() is false and run() refuses with CONNECTOR_SCRIPT_SDK_MISSING.
 //
 // Trust: a script is project code that runs with the user's rights, so it runs only when the project registers it, as pack
@@ -24,6 +24,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import { buildEnvironment } from './clr-dotnet.mjs';
+import { DOTNET_MIN_MAJOR, dotnetToolchain } from './clr-toolchain.mjs';
 import os from 'node:os';
 import path from 'node:path';
 import { DataError } from './data-error.mjs';
@@ -94,12 +95,18 @@ function probeVersion(
     ? { version, code: null, reason: null }
     : { version: null, code: null, reason: 'no SDK version in its output' };
 }
+const DOTNET = 'dotnet';
+/**
+ * The dotnet command that runs the scripts: that of the SDK which the builds use (clr-toolchain.mjs). Without one it is
+ * `dotnet` on PATH, whose SDK can be older than the builds need.
+ */
+const dotnetCommand = (env = process.env) => dotnetToolchain({ env })?.dotnet ?? DOTNET;
 /**
  * The .NET SDK version of a dotnet command (`dotnet --version`), or null when it does not answer with one. A version is
  * cached per command; a failure is recorded for missing() and probed again after PROBE_RETRY_MS.
  */
 export function dotnetSdk(
-  command = 'dotnet',
+  command = dotnetCommand(),
   { now = Date.now, spawnSyncImpl = runSync, probeGuardMs = DOTNET_PROBE_GUARD_MS, searchPath = process.env.PATH } = {},
 ) {
   const cache = probeCacheOf(spawnSyncImpl);
@@ -141,12 +148,14 @@ const hostEnvironment = (source = process.env, { build = false } = {}) => ({
   DOTNET_CLI_TELEMETRY_OPTOUT: '1',
   DOTNET_NOLOGO: '1',
 });
+const NOT_INSTALLED = `and no standard install folder has a .NET SDK ${DOTNET_MIN_MAJOR} or later. Install one, or set DOTNET_ROOT to the folder that has it`;
 // Names the last probe failure of the command: "not on PATH" only when the command does not exist (ENOENT).
 const missing = (command, spawnSyncImpl) => {
   const failure = probeCacheOf(spawnSyncImpl).failures.get(command)?.probe ?? {};
+  const hint = command === DOTNET ? `, ${NOT_INSTALLED}` : '';
   const cause =
     failure.code === 'ENOENT'
-      ? `'${command}' is not on PATH`
+      ? `'${command}' is not on PATH${hint}`
       : `'${command} --version' failed: ${failure.reason ?? 'no SDK version was reported'}`;
   return new DataError(
     `${SDK_MISSING}: the custom connector runs C# custom code (script.csx), which needs the .NET SDK; ${cause}.`,
@@ -294,7 +303,7 @@ let temporaryRoot;
  */
 export function createScriptHost({
   stateDirectory = null,
-  command = 'dotnet',
+  command: given,
   trusted = [],
   now = Date.now,
   spawnImpl = spawn,
@@ -311,13 +320,22 @@ export function createScriptHost({
   let root = stateDirectory ? path.join(stateDirectory, 'connector-scripts') : null;
   const probing = { now, spawnSyncImpl, probeGuardMs, searchPath };
   const tree = { platform, spawnSyncImpl, killImpl, killEscalationMs, env };
-  const available = () => dotnetSdk(command, probing) !== null;
+  // Looked up at the first use: most runtimes have no script. A missing SDK is looked up again, as it can be installed.
+  let found = given;
+  const commandOf = () => {
+    if (found) return found;
+    const command = dotnetCommand(env);
+    if (command !== DOTNET) found = command;
+    return command;
+  };
+  const available = () => dotnetSdk(commandOf(), probing) !== null;
   /** Whether connectorScripts registers this connector's script text. */
   const trusts = (connector, script) =>
     Boolean(script) &&
     trusted.some((entry) => entry.connector === connector && entry.sha256 === scriptHash(script.text));
   function prepare(script, connector, signal = null) {
     if (!trusts(connector, script)) return Promise.reject(untrusted(connector, script));
+    const command = commandOf();
     const sdk = dotnetSdk(command, probing);
     if (!sdk) return Promise.reject(missing(command, spawnSyncImpl));
     try {
@@ -365,6 +383,7 @@ export function createScriptHost({
     send,
   }) {
     if (!trusts(connector, script)) throw untrusted(connector, script);
+    const command = commandOf();
     if (!available()) throw missing(command, spawnSyncImpl);
     const dll = await prepare(script, connector, signal);
     const limit = Math.max(1, Math.min(timeoutMs, 120000));
@@ -470,8 +489,7 @@ export function createScriptHost({
     trusts,
     prepare,
     run,
-    command,
-    missing: () => missing(command, spawnSyncImpl).message,
+    missing: () => missing(commandOf(), spawnSyncImpl).message,
     untrusted: (connector, script) => untrusted(connector, script).message,
   };
 }

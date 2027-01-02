@@ -192,6 +192,8 @@ export const PLATFORM_SETTINGS = Object.freeze([
   }),
 ]);
 const definitions = new Map(PLATFORM_SETTINGS.map((x) => [x.key, x]));
+/** True for a setting whose value Mirage keeps and reports without simulating what it does. */
+export const isCatalogueOnly = (key) => Boolean(definitions.get(key)?.coverage.startsWith('Catalogue only'));
 const LISTED_AT = 'GET /_sim/api/platform-settings and schemas/catalogue.schema.json (platform) list all of them.';
 /** The refusal of a platform setting that does not exist. */
 export const unknownPlatformSetting = (key) =>

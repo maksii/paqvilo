@@ -33,7 +33,13 @@ const PAGES = {
   '/busy': '<p class="loading">Loading</p>',
   '/not-busy': '<p class="loading" hidden>Loading</p>',
   '/held-read': "<script>fetch('/rows').catch(() => {})</script>",
+  '/redirecting': `<script>fetch('/scripts-held').then(() => location.replace('/later'))</script>
+    <script src="/held-1.js"></script><script src="/held-2.js"></script><script src="/held-3.js"></script>`,
+  '/later': '<p>Next page</p>',
+  '/reload-top': '<script src="/reload.js" data-query="$filter=name%20eq%20%27a%27&amp;$top=50"></script>',
   '/files': '<a href="/orders.csv" target="_blank">Orders</a>',
+  '/two-exports': `<a href="/export">Export</a>
+    <form method="post" action="/export"><button>Export the selection</button></form>`,
   '/opener': '<a href="/page-error" target="_blank">Details</a>',
   '/secrets': `<script>
     console.error('Request refused: Bearer invented-bearer-token');
@@ -41,16 +47,46 @@ const PAGES = {
   </script>`,
 };
 
-/** `/rows` is never answered; `rowsRequested` resolves when it was asked for. */
+// Reads a list, and once the server holds that read, gives it up and reads the same list again.
+const RELOAD_SCRIPT = `const { query } = document.currentScript.dataset;
+  const read = (count) => {
+    const request = new XMLHttpRequest();
+    request.open('GET', '/list?' + query + '&_=' + count);
+    request.onload = () => { document.title = 'Reloaded'; };
+    request.send();
+    return request;
+  };
+  const first = read(1);
+  fetch('/list-held').then(() => { first.abort(); read(2); });`;
+// Longer than two receipts of one browser event may lie apart (navigation-cancellations.mjs SAME_EVENT_MS).
+const LATER_THAN_ONE_EVENT_MS = 400;
+
+/**
+ * `/rows` and a GET of `/export` are never answered; `rowsRequested` resolves when `/rows` was asked for, and
+ * `/export-held` answers when `/export` was. A POST to `/export` answers with a file.
+ */
 async function portal(t) {
   const rows = Promise.withResolvers();
-  const { origin } = await loopbackServer(t, (req, res) => {
+  const scripts = Promise.withResolvers();
+  const list = Promise.withResolvers();
+  const exported = Promise.withResolvers();
+  let heldScripts = 0;
+  const { origin } = await loopbackServer(t, async (req, res) => {
     const { pathname } = new URL(req.url, 'http://portal-fixture.invalid');
     if (answerAcceptanceStateStub(pathname, res)) return;
     if (pathname === '/rows') return rows.resolve();
+    if (/^\/held-\d\.js$/.test(pathname)) return ++heldScripts === 3 && scripts.resolve();
+    if (pathname === '/scripts-held') return scripts.promise.then(() => res.end());
+    if (pathname === '/list' && req.url.endsWith('_=1')) return list.resolve();
+    if (pathname === '/list') return res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    if (pathname === '/list-held') return list.promise.then(() => res.end());
+    if (pathname === '/reload.js') return res.writeHead(200, { 'content-type': 'text/javascript' }).end(RELOAD_SCRIPT);
+    if (pathname === '/later') await new Promise((resolve) => setTimeout(resolve, LATER_THAN_ONE_EVENT_MS));
     if (pathname === '/reset.js') return req.socket.destroy();
     if (pathname === '/favicon.ico') return res.writeHead(204).end();
-    if (pathname === '/orders.csv')
+    if (pathname === '/export' && req.method === 'GET') return exported.resolve();
+    if (pathname === '/export-held') return exported.promise.then(() => res.end());
+    if (['/orders.csv', '/export'].includes(pathname))
       return res.writeHead(200, { 'content-type': 'text/csv', 'content-disposition': 'attachment' }).end('id');
     const body = PAGES[pathname];
     if (body === undefined) return res.writeHead(404, { 'content-type': 'text/plain' }).end('absent');
@@ -167,6 +203,34 @@ test('a read the next page supersedes does not fail, and one that is still open 
   assert.equal(navigationCancelledRequests.length + supersededReads.length, 1);
 });
 
+test('the scripts a page leaves behind by redirecting while it loads do not fail', async (t) => {
+  const { origin } = await portal(t);
+  const { context, observation } = await observed(t, origin);
+  const page = await context.newPage();
+  await observation.ready();
+  await page.goto(origin + '/redirecting', { waitUntil: 'commit' });
+  await page.waitForURL(origin + '/later');
+  assert.equal((await observation.settle(settling)).settled, true);
+  const result = await observation.result();
+  assert.equal(result.passed, true, JSON.stringify(result));
+  const [{ navigationCancelledRequests }] = result.pages;
+  assert.deepEqual(navigationCancelledRequests.map(({ url, reason }) => [url, reason]).sort(), [
+    [origin + '/held-1.js', 'document-replaced'],
+    [origin + '/held-2.js', 'document-replaced'],
+    [origin + '/held-3.js', 'document-replaced'],
+  ]);
+});
+
+test('a read that its script gives up and repeats does not fail, however its query is spelled', async (t) => {
+  const { origin } = await portal(t);
+  const { context, observation } = await observed(t, origin);
+  const page = await openPage(context, observation, origin + '/reload-top');
+  await page.waitForFunction(() => document.title === 'Reloaded');
+  assert.equal((await observation.settle(settling)).settled, true);
+  const result = await observation.result();
+  assert.equal(result.passed, true, JSON.stringify(result));
+});
+
 test('a file saved from a new window is listed and does not fail, and its empty window is never busy', async (t) => {
   const { origin } = await portal(t);
   const { context, observation } = await observed(t, origin, { busySelectors: ['.loading'] });
@@ -184,6 +248,27 @@ test('a file saved from a new window is listed and does not fail, and its empty 
       [origin + '/orders.csv', 1],
     ],
   );
+});
+
+test('a saved file explains its own request, not one of the same address that was given up', async (t) => {
+  const { origin } = await portal(t);
+  const { context, observation } = await observed(t, origin);
+  const page = await openPage(context, observation, origin + '/two-exports');
+  const saved = page.waitForEvent('download', { timeout: 0 });
+  // The page does both by itself: Playwright waits for the navigation that is still open before it does more.
+  await page.evaluate(() => {
+    document.querySelector('a').click();
+    void fetch('/export-held').then(() => document.querySelector('form').submit());
+  });
+  await saved;
+  assert.equal((await observation.settle(settling)).settled, true);
+  await observation.close();
+  const { passed, failures, pages } = await observation.result();
+  assert.deepEqual([passed, failures], [false, ['failedRequests']]);
+  const [{ failedRequests, downloads, unexpectedRequests }] = pages;
+  const methods = (list) =>
+    list.map(({ requestKey }) => failedRequests.find((failure) => failure.requestKey === requestKey).method);
+  assert.deepEqual([methods(downloads), methods(unexpectedRequests)], [['POST'], ['GET']]);
 });
 
 test('a page whose renderer crashed fails, and the observation still settles and closes', async (t) => {

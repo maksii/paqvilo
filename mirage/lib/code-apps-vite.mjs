@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'parse5';
 import { readFileSync } from 'node:fs';
+import { PAGE_HEADER, fromPage } from './request-context.mjs';
 
 const BOOTSTRAP = 'virtual:paqvilo-code-app-bootstrap';
 const APP = 'virtual:paqvilo-code-app-context';
@@ -182,7 +183,10 @@ export function codeApps(options = {}) {
           res.end('Invalid Code Apps proxy origin');
           return;
         }
-        // The browser's origin and fetch-metadata headers describe the page, not the proxied call: the target sees none.
+        // The browser's origin and fetch-metadata headers describe the page, not the proxied call: the target sees none,
+        // only that there was a page. The mark is this proxy's own, never one that the client sent.
+        delete req.headers[PAGE_HEADER];
+        if (fromPage(req.headers)) req.headers[PAGE_HEADER] = '1';
         for (const name of ['origin', 'sec-fetch-site', 'sec-fetch-mode', 'sec-fetch-dest', 'sec-fetch-user'])
           delete req.headers[name];
         next();

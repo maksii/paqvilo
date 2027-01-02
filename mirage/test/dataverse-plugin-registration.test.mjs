@@ -1799,7 +1799,7 @@ describe('plug-in registration: assembly content and plug-in types', () => {
     const change = { friendlyname: 'Contoso', plugintypeexportkey: 'other-key' };
     await run('plugintype', 'update', change, row);
     assert.equal(Object.hasOwn(change, 'plugintypeexportkey'), false, 'a write does not change the key');
-    // A row that an earlier release saved has no key: the next start adds it.
+    // A row of a data pack has no key: the next start adds it.
     delete row.plugintypeexportkey;
     resyncMessageFilters(api);
     assert.equal(row.plugintypeexportkey, first.keys[row.typename]);

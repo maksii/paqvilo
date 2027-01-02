@@ -6,7 +6,8 @@ import { orderedMap } from '../../lense/async-map.mjs';
 import { createHash } from 'node:crypto';
 import { parseSolutionXml, child, childText, descendants } from './solution-xml.mjs';
 import { inspectFlowDefinition, inspectFlowTrigger } from './flow-runtime.mjs';
-import { operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
+import { unjudged } from './flow-judging.mjs';
+import { CASE_MESSAGES, operationKeyProblem, operationModeProblem, shownOperationKey } from './operation-keys.mjs';
 import { expectedKeys } from './close-matches.mjs';
 import { writesTarget, writesTargets } from './plugin-single-multiple.mjs';
 
@@ -18,6 +19,7 @@ const fail = (message) => {
   throw new DataError(message, 400, 'InvalidOperationConfiguration');
 };
 const definitionOf = (workflow) => workflow?.definition?.properties?.definition ?? workflow?.definition?.definition;
+const referencesOf = (workflow) => workflow?.definition?.properties?.connectionReferences;
 
 const inside = (root, file) => {
   const relative = path.relative(root, file);
@@ -152,15 +154,21 @@ export function withSolutionOperations(portal, supplementary) {
   return { ...portal, serverLogics, cloudFlows: merge('cloudFlows') };
 }
 
+/** A lookup of a child flow by its process id, as childFlowFault (flow-runtime.mjs) asks for it. */
+export const childFlowOf = (workflows) => (id) => {
+  const child = workflows?.get(id);
+  return child && { name: child.name, definition: definitionOf(child), connectionReferences: referencesOf(child) };
+};
 /** `connections` lists every connector call (actions and a Dataverse trigger) with its resolved binding.
  * `principal` is the per-flow override (pack flowIdentities), which takes precedence over a connection principal. */
-function flowContract(workflow, steps = {}, { connectors, principal } = {}) {
+function judgedContract(workflow, steps, { connectors, principal, workflows }) {
   const definition = definitionOf(workflow);
   const triggers = Object.values(definition?.triggers ?? {});
   const contract = inspectFlowDefinition(definition, steps, {
       connectors,
-      connectionReferences: workflow?.definition?.properties?.connectionReferences,
+      connectionReferences: referencesOf(workflow),
       principal,
+      childFlow: childFlowOf(workflows),
     }),
     trigger = inspectFlowTrigger(definition, { connectors });
   return {
@@ -171,6 +179,24 @@ function flowContract(workflow, steps = {}, { connectors, principal } = {}) {
     supported: trigger.supported && contract.supported && (trigger.kind !== 'dataverse' || workflow?.active === true),
     inputSchema: triggers.find((trigger) => trigger.type === 'Request')?.inputs?.schema ?? null,
   };
+}
+
+/** The contract of a flow. One whose definition cannot be judged is unsupported and says why; the others are not touched. */
+function flowContract(name, workflow, steps = {}, { connectors, principal, workflows } = {}) {
+  try {
+    return judgedContract(workflow, steps, { connectors, principal, workflows });
+  } catch (error) {
+    const errors = [unjudged(name, error)];
+    return {
+      supported: false,
+      actions: [],
+      connections: [],
+      errors,
+      inputSchema: null,
+      trigger: { supported: false, kind: 'unknown', errors },
+      activation: workflow?.activation ?? null,
+    };
+  }
 }
 
 /** A name-bound handler cannot tell apart cloud flows that share a display name, so each of them falls back to a placeholder. */
@@ -237,9 +263,10 @@ export function operationCatalogue({
       handlers?.[kind === 'server-logic' ? 'serverLogics' : 'cloudFlows']?.has(record.name.toLowerCase()) ?? false;
     const contract =
       kind === 'cloud-flow'
-        ? flowContract(workflow, overrides[key]?.steps, {
+        ? flowContract(record.name, workflow, overrides[key]?.steps, {
             connectors,
             principal: handlers?.flowIdentities?.get(record.processId),
+            workflows,
           })
         : null;
     // Connector warnings reach the runtime diagnostics once per connector runtime (the catalogue is rebuilt on every store
@@ -583,21 +610,74 @@ function validateFlowSteps(key, steps) {
   }
 }
 
+const CASE_CONDITIONS = ['when', 'targetHas', 'targetLacks', 'message', 'stage'];
+const CASE_FIELDS = [...CASE_CONDITIONS, 'mode', 'status', 'body'];
+const MAX_CASES = 50;
+const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
+
+function validateResponseStatus(status) {
+  if (status !== undefined && (!Number.isInteger(status) || status < 200 || status > 599))
+    fail('Operation response status must be an integer from 200 to 599.');
+}
+
+// The conditions of one case: a filter on the record, columns of the Target, and facts of the registration.
+function validateCaseConditions(entry) {
+  if (!CASE_CONDITIONS.some((name) => entry[name] !== undefined))
+    fail(`A case needs a condition: one or more of ${CASE_CONDITIONS.join(', ')}.`);
+  if (entry.when !== undefined && (typeof entry.when !== 'string' || !entry.when.trim() || entry.when.length > 4000))
+    fail('when must be an OData filter of at most 4000 characters.');
+  for (const name of ['targetHas', 'targetLacks']) {
+    const columns = entry[name];
+    if (columns === undefined) continue;
+    if (
+      !Array.isArray(columns) ||
+      !columns.length ||
+      columns.length > 100 ||
+      columns.some((column) => typeof column !== 'string' || !/^[a-z]\w*$/.test(column))
+    )
+      fail(`${name} must list 1 to 100 logical column names in lower case.`);
+  }
+  if (
+    entry.message !== undefined &&
+    (typeof entry.message !== 'string' || !CASE_MESSAGES.has(entry.message.toLowerCase()))
+  )
+    fail('message must be Create, Update, Delete, CreateMultiple or UpdateMultiple.');
+  if (entry.stage !== undefined && ![10, 20, 40].includes(entry.stage)) fail('stage must be 10, 20 or 40.');
+}
+
+/** The cases of a plug-in step: each has a condition and the mode of the records that meet it. The first match counts. */
+function validateStepCases(key, cases, pluginStep) {
+  if (!Array.isArray(cases) || !cases.length || cases.length > MAX_CASES)
+    fail(`cases must be a list of 1 to ${MAX_CASES} cases.`);
+  for (const [index, entry] of cases.entries())
+    withField(`cases[${index}]`, () => {
+      if (!isObject(entry)) fail('A case must be an object.');
+      const unknown = Object.keys(entry).find((name) => !CASE_FIELDS.includes(name));
+      if (unknown !== undefined) fail(`Unknown case field '${unknown}'${expectedKeys(CASE_FIELDS)}.`);
+      validateCaseConditions(entry);
+      const refused = operationModeProblem(key, entry.mode);
+      if (refused) fail(refused);
+      validateResponseStatus(entry.status);
+      if (entry.body !== undefined) validatePluginMockBody(entry.body, entry.mode === 'mock' ? pluginStep : undefined);
+    });
+}
+
 /* NOSONAR */ function validateOperationOverride(key, value, pluginStep) {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     fail('An operation configuration must be an object.');
   const refused = operationModeProblem(key, value.mode);
   if (refused) fail(refused);
-  const fields = ['mode', 'status', 'body', 'steps', 'activation'];
+  const isStep = key.startsWith('plugin-step:');
+  const fields = ['mode', 'status', 'body', 'steps', 'activation', ...(isStep ? ['cases'] : [])];
   const unknown = Object.keys(value).find((name) => !fields.includes(name));
   if (unknown !== undefined) fail(`Unknown operation configuration field '${unknown}'${expectedKeys(fields)}.`);
   if (value.activation !== undefined && (!key.startsWith('cloud-flow:') || value.activation !== 'local-enabled'))
     fail('Explicit local activation applies only to imported cloud flows.');
   if (value.steps !== undefined) validateFlowSteps(key, value.steps);
-  if (value.status !== undefined && (!Number.isInteger(value.status) || value.status < 200 || value.status > 599))
-    fail('Operation response status must be an integer from 200 to 599.');
+  validateResponseStatus(value.status);
   if (Buffer.byteLength(JSON.stringify(value)) > 1024 * 1024) fail('Operation configuration exceeds 1 MiB.');
-  if (key.startsWith('plugin-step:') && value.body !== undefined)
+  if (value.cases !== undefined) validateStepCases(key, value.cases, pluginStep);
+  if (isStep && value.body !== undefined)
     validatePluginMockBody(value.body, value.mode === 'mock' ? pluginStep : undefined);
 }
 

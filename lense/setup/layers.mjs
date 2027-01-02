@@ -2,7 +2,7 @@
 // so a save that sends a whole list or mapping is checked against what the personal files say at the same place.
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { deepMerge } from '../../mirage/lib/merge-settings.mjs';
+import { mergedSite } from '../../mirage/lib/merge-settings.mjs';
 
 const plain = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 // These keys take one of a few fixed words, so equal words in two files do not show where a value came from.
@@ -14,6 +14,8 @@ const WORDS = new Set([
   'presetConfiguration',
   'solutionOrder',
   'dataModel',
+  'authorizationModel',
+  'bootstrapVersion',
   'scope',
   'channel',
   'mode',
@@ -46,9 +48,9 @@ function reachingSites(personal, root) {
       // These two describe the organization itself and reach no site.
       delete mirage.portals;
       delete mirage.stateFile;
-      value = deepMerge(value, { mirage });
+      value = mergedSite(value, { mirage });
     }
-    sites[id] = deepMerge(value, longEnvironments(personal.sites?.[id] ?? {}));
+    sites[id] = mergedSite(value, longEnvironments(personal.sites?.[id] ?? {}));
   }
   return { ...personal, sites };
 }

@@ -7,8 +7,9 @@ import { decodeContent } from './http-content-encoding.mjs';
 /** The in-process Web API behind Xrm.WebApi.execute/executeMultiple in the model-driven host: the organization's own
  * router (custom APIs, actions, functions, CRUD, $batch change sets) answers as the selected staff principal. The
  * principal comes from the signed staff session, never from a bearer token, so this works with HTTP Dataverse disabled.
- * organization: the runtime or a getter. Returns async ({ method, path, headers, body, principal, host }) → { status, headers, body }. */
-export function createModelDrivenWebApi({ organization }) {
+ * organization: the runtime or a getter. answers(): the observed settings and captured documents that the host also gives its
+ * Dataverse API (organization-host.mjs startApi), so an app and an HTTP client get one answer. Returns async ({ method, path, headers, body, principal, host }) → { status, headers, body }. */
+export function createModelDrivenWebApi({ organization, answers = () => ({}) }) {
   const current = () => (typeof organization === 'function' ? organization() : organization);
   const handlers = new WeakMap();
   const handlerFor = (runtime, hostname) => {
@@ -37,6 +38,7 @@ export function createModelDrivenWebApi({ organization }) {
       byHost.set(
         hostname,
         createDataverseHandler({
+          ...answers(),
           store: runtime.store,
           change: runtime.change,
           settings: runtime.settings,

@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import { launchRuntimeCompanions } from './runtime-companions.mjs';
+import { settleRuntime } from './companion-settle.mjs';
 import { closeOnce, startupStop } from './runtime-shutdown.mjs';
 import { liveDataverseSettings } from './live-dataverse-settings.mjs';
 import { firstSignal, throwIfAborted } from './start-signal.mjs';
@@ -14,9 +15,11 @@ import path from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { watchSources } from './source-watcher.mjs';
 import { stateOutputFilter } from './state-output.mjs';
+import { takeResetNote } from './state-reset.mjs';
 import { localStorageRoots } from './storage-settings.mjs';
 import { createSetupHandler } from '../../lense/setup/server.mjs';
 import { DataStore } from './data.mjs';
+import { datasetApplier } from './dataset-apply.mjs';
 import { runtimeSettings, runtimeCapabilities } from './runtime-config.mjs';
 import { persistentLevel, simulationSettings, simulationReport } from './simulation-settings.mjs';
 import { createSimulationPersistence } from './simulation-persistence.mjs';
@@ -93,9 +96,11 @@ import {
   TOKEN_SIGNING_KEY,
 } from './organization-host.mjs';
 import { providerDescriptors } from './organization-providers.mjs';
-import { observedConfig } from './project-config.mjs';
+import { observedConfig, observedForProfile } from './project-config.mjs';
+import { observedProfilesReport } from './observed-profiles.mjs';
 import { configEvidenceFindings } from './config-evidence.mjs';
 import { observedRedundancies } from './observed-settings.mjs';
+import { correctionFindings, correctionsReport } from './corrections-report.mjs';
 import { deploymentProfilesSummary, withDefinedVariables } from './deployment-profiles.mjs';
 import { createCanvasHandler } from './canvas-http.mjs';
 import { createCanvasRuntime } from './canvas-runtime.mjs';
@@ -103,7 +108,7 @@ import { canvasPcfApps } from './canvas-pcf.mjs';
 import { canvasSourceWatch } from './canvas-source.mjs';
 import { createCodeAppsHandler, authorityTokenIssuer } from './code-apps-http.mjs';
 import { codeAppSettings, loadCodeApps } from './code-apps-config.mjs';
-import { createRequestContext, runWithRequest, correlationOf } from './request-context.mjs';
+import { createRequestContext, fromPage, runWithRequest, correlationOf } from './request-context.mjs';
 import { createMessagingRoutes, routes as MESSAGING_ROUTES } from './sim-messaging-routes.mjs';
 import { createFlowRoutes, routes as FLOW_ROUTES } from './sim-flow-routes.mjs';
 import { createTraceChannel, createTraceRoutes, routes as TRACE_ROUTES } from './sim-trace-routes.mjs';
@@ -118,7 +123,10 @@ import { scenarioSettings } from './capability-report.mjs';
 import { createDashboardRoutes, routes as DASHBOARD_ROUTES } from './sim-dashboard-routes.mjs';
 import { createPackRoutes, routes as PACK_ROUTES } from './sim-pack-routes.mjs';
 import { createPluginRuleRoutes, routes as PLUGIN_RULE_ROUTES } from './plugin-rule-batch.mjs';
-import { createPackState, createPackStateRoutes, routes as PACK_STATE_ROUTES } from './pack-state.mjs';
+import { createPackState, createPackStateRoutes, readPackState, routes as PACK_STATE_ROUTES } from './pack-state.mjs';
+import { savedProfilePin } from './preflight.mjs';
+import { collectDataverseErrorTemplates } from './dataverse-error-templates.mjs';
+import { collectDataverseMetadataDocument } from './dataverse-metadata-document.mjs';
 import {
   createEnvironmentRoutes,
   environmentVariableTable,
@@ -138,7 +146,9 @@ import { operationLayers } from './operation-defaults.mjs';
 import { answerIdentity, createRuntimeIdentity, identityRequest } from './runtime-identity.mjs';
 import { RUNNING, runningSummary } from './running-summary.mjs';
 import { copyReportData, handleMethods, sourceSettlement, traceMethods } from './simulator-handle.mjs';
+import { assertKnownNames } from './known-names.mjs';
 import { assertKnownOptions } from './known-options.mjs';
+import { installRuleSwitches } from './rule-switches.mjs';
 import {
   STANDALONE_ROUTES,
   adminServes,
@@ -343,8 +353,17 @@ function profileDefaultLocation({ setup, project }) {
   // Resource import diagnostics reach the runtime diagnostics once the sink exists (sourceDiagnostic below).
   const early = [];
   let sourceDiagnostic = (entry) => early.push(entry);
+  // The profile with the corrections of the Solutions that `sources` were read with.
+  let sourceProfile = null;
+  const configuredObserved = observedConfig(options.observed, 'observed', {
+    deploymentProfiles: options.deploymentProfiles ?? {},
+  });
+  // This host switches no profile while it runs, so the observed settings of the profile apply from its start.
+  let observed = null;
+  const observedOf = (active) => observedForProfile(configuredObserved, active?.config, active?.profile);
   const readSources = (uninstalled) =>
     loadOrganizationSources({
+      profiles: sourceProfile,
       solutionRoots,
       solutionOrder: options.solutionOrder,
       analysisLimits: options.analysisLimits,
@@ -357,7 +376,22 @@ function profileDefaultLocation({ setup, project }) {
       pluginAssemblyBuilds: options.pluginAssemblyBuilds,
       pluginAssemblySources: options.pluginAssemblySources,
       selectedPluginRoot: options.selectedPluginRoot,
+      observed,
     });
+  const configuredProfile = (pin) =>
+    activeDeploymentProfile({
+      deploymentProfiles: options.deploymentProfiles,
+      corrections: options.corrections,
+      projectRoot,
+      pin,
+      pinStateFile: stateFile ? path.resolve(stateFile) : null,
+    });
+  const startProfile =
+    options.corrections || configuredObserved?.profiles
+      ? await configuredProfile(await savedProfilePin((await readPackState(stateFile)) ?? options.initial ?? null))
+      : null;
+  if (options.corrections) sourceProfile = startProfile;
+  observed = observedOf(startProfile);
   let sources = await readSources();
   assertReadableRoots(sources.scan);
   bootstrapTimings.sourcesMs = Math.round(performance.now() - seedStarted);
@@ -367,6 +401,19 @@ function profileDefaultLocation({ setup, project }) {
   const packs = await discoverPacks({ project: options.project, explicit: options.dataPacks, packs: options.packs });
   enterStartupPackRegistries(packs.registries);
   const scenes = registeredScenes(packs);
+  // All packs are active here, those of different portals too: what two of them register for one place applies to neither.
+  const registered = (collect, none) => {
+    try {
+      return collect(packs);
+    } catch (error) {
+      sourceDiagnostic({ code: 'DATAVERSE_ANSWERS_CONFLICT', severity: 'warning', message: error.message });
+      return none;
+    }
+  };
+  const errorTemplates = registered(collectDataverseErrorTemplates, new Map()),
+    metadataDocument = registered(collectDataverseMetadataDocument, null);
+  // For the Dataverse API and the Web API of the model-driven apps alike.
+  const dataverseAnswers = () => ({ observed, errorTemplates, metadataDocument });
   bootstrapTimings.packsMs = Math.round(performance.now() - seedStarted);
   seedStarted = performance.now();
   startupPhase('preset-library');
@@ -394,17 +441,21 @@ function profileDefaultLocation({ setup, project }) {
   // Host clock/ids/scheduler (runtime-clock.mjs) drive the store, the organization and its backend; defaults are wall time.
   // The time of a clock that the caller did not give is moved by the setting `time` and /_sim/api/time (time-control.mjs).
   const clock = hostClockOf(options.clock);
+  // What `paqvilo mirage reset` kept for the start that makes the state again (state-reset.mjs).
+  const afterReset = await takeResetNote(stateExisted ? null : stateFile);
   const store = new DataStore({
     unpublished: true,
     file: stateFile,
-    state: options.initial
-      ? {
-          ...boot.state,
-          ...options.initial,
-          mappings: { ...boot.state.mappings, ...options.initial.mappings },
-          tables: { ...boot.state.tables, ...options.initial.tables },
-        }
-      : boot.state,
+    state: afterReset(
+      options.initial
+        ? {
+            ...boot.state,
+            ...options.initial,
+            mappings: { ...boot.state.mappings, ...options.initial.mappings },
+            tables: { ...boot.state.tables, ...options.initial.tables },
+          }
+        : boot.state,
+    ),
     presetLibrary: boot.presetLibrary,
     storageAdapter,
     // A reclaimed writer lock is a runtime finding (/_sim/api/diagnostics), reported from startup on.
@@ -415,6 +466,7 @@ function profileDefaultLocation({ setup, project }) {
     clock,
     ...(options.ids ? { ids: options.ids } : {}),
   });
+  installRuleSwitches(store, options.pluginRules);
   const serverTime = createServerTime({
     store,
     value: options.time,
@@ -435,6 +487,7 @@ function profileDefaultLocation({ setup, project }) {
     applying: startupPreset.applied,
     mergesPresets: true,
     stateFile,
+    schema: () => sources.solutionData?.schema,
     refreshRules: options.refreshRules,
     diagnostic: (entry) => sourceDiagnostic(entry),
   });
@@ -448,6 +501,7 @@ function profileDefaultLocation({ setup, project }) {
       .map((entry) => withSeverity(entry)),
     ...loaderFindings(sources.scan).map((entry) => withSeverity(entry)),
     ...(dataverse?.faults.findings() ?? []),
+    ...correctionFindings(correctionsReport(profile)).map((entry) => withSeverity(entry)),
     ...notedDiagnostics(),
   ];
   const startupPresetStatus = () => {
@@ -538,8 +592,12 @@ function profileDefaultLocation({ setup, project }) {
     connections: options.connections,
   }))
     diagnostic(entry);
-  for (const entry of observedRedundancies(observedConfig(options.observed))) diagnostic(entry);
-  const overlay = createSolutionMetadataOverlay({ appsOf: solutionApps, tracker: () => store.stateTracker }),
+  const overlay = createSolutionMetadataOverlay({
+      appsOf: solutionApps,
+      tracker: () => store.stateTracker,
+      definitions: (state) => (state === store.state ? store.definitionsKey() : null),
+      onFullComparison: () => store.whenSettled(metadata),
+    }),
     metadata = () => overlay(sources.metadata, store.state);
   const settings = standaloneDataverseSettings(runtime.kind, options.dataverse, { localeId: lcid });
   const liveSettings = liveDataverseSettings(settings, projectRoot, () => store);
@@ -594,6 +652,7 @@ function profileDefaultLocation({ setup, project }) {
     sourcesKey: () => sources,
     overrides: () => operationModes.effective(store.state.simulator?.operations ?? EMPTY),
     overrideSource: (key) => operationModes.source(key, store.state.simulator?.operations),
+    nameSteps: operationModes.nameSteps,
     workflowOverrides: () => store.state.dataverse?.workflowOverrides ?? {},
     diagnostic,
     timeoutMs: () => (store.state.dataverse?.environment?.pluginTimeoutSeconds ?? settings.pluginTimeoutSeconds) * 1000,
@@ -648,17 +707,17 @@ function profileDefaultLocation({ setup, project }) {
   });
   // Deployment profile (deployment-profiles.mjs): loaded as the Power Pages host does, after state restore (a saved pin wins).
   let profile = null;
+  const profileStatus = () => {
+    const values = observedProfilesReport(configuredObserved, observed, profile.profile);
+    return { ...deploymentProfilesSummary(profile.config, profile), ...(values ? { observed: values } : {}) };
+  };
   // Its EnvironmentVariables are limited to the definitions of the Solution data it applies with (withDefinedVariables).
-  const loadProfile = async (solutionData = sources.solutionData) => {
-    const active = await activeDeploymentProfile({
-      deploymentProfiles: options.deploymentProfiles,
-      projectRoot,
-      pin: store.state.simulator?.deploymentProfilePin ?? null,
-      pinStateFile: stateFile ? path.resolve(stateFile) : null,
-    });
+  const selectedProfile = () => configuredProfile(store.state.simulator?.deploymentProfilePin ?? null);
+  const loadProfile = async (active, solutionData = sources.solutionData) => {
     const loaded = active && options[OWN_ORIGIN] ? await options[OWN_ORIGIN].profile(active) : active;
     return loaded && withDefinedVariables(loaded, solutionData.environmentVariables);
   };
+  const hasProfiles = () => Object.keys(profile?.config.profiles ?? {}).length > 0;
   const configuredVariables = () => ({
     ...profile?.environmentVariables,
     ...options.environmentVariables,
@@ -687,6 +746,7 @@ function profileDefaultLocation({ setup, project }) {
       services: options.companionServices,
       emptySolutionRoots: emptyRoots(sources.scan),
       unsetSecrets: organization?.unsetSecrets(),
+      corrections: correctionsReport(profile),
       time: serverTime.status(),
     });
   // The status route: the status, then what runs and whether the configuration changed. ?summary=1 needs neither.
@@ -786,6 +846,7 @@ function profileDefaultLocation({ setup, project }) {
       simulation,
       scenario,
       strict,
+      corrections: correctionsReport(profile),
       diagnostics: [...(profile?.diagnostics ?? []), ...packState.findings(), ...(organization?.unsetSecrets() ?? [])],
       graph: buildSourceGraph({
         scan: sources.scan,
@@ -830,6 +891,8 @@ function profileDefaultLocation({ setup, project }) {
     const timeStopped = serverTime.close();
     const scenesStopped = sceneController.close();
     startup.stop();
+    // A request that waits for a row of another one is answered now: what it waits for may never end.
+    store.refuseRowWaits();
     releaseProjectCodeFaults?.();
     const packFilesStopped = cleanup(() => releasePackFiles?.());
     sourcesSettlement.close();
@@ -901,9 +964,19 @@ function profileDefaultLocation({ setup, project }) {
       bytes: stateFile ? ((await fs.stat(stateFile).catch(() => null))?.size ?? 0) : 0,
     };
     // The state names the Solution sources that were uninstalled: they are known only now.
-    if (uninstalledSources(store.state).length) sources = await readSources(uninstalledSources(store.state));
+    const selected = await selectedProfile();
+    const isCorrected = selected?.corrections?.solutionKey === sourceProfile?.corrections?.solutionKey;
+    if (isCorrected && selected?.corrections) selected.corrections.solution = sourceProfile.corrections.solution;
+    sourceProfile = selected;
+    const before = observed;
+    observed = observedOf(selected);
+    if (!isCorrected || !isDeepStrictEqual(before, observed) || uninstalledSources(store.state).length)
+      sources = await readSources(uninstalledSources(store.state));
     startupPhase('state-composition');
-    profile = await loadProfile();
+    profile = await loadProfile(selected);
+    // Before the organization is composed: the version of its metadata is read once.
+    store.setObserved(observed);
+    for (const entry of observedRedundancies(observed)) diagnostic(entry);
     await organizationHost.loadCanvas();
     // Keep the existing checkpoint intact if the selected pack disappeared or fails to load.
     await store.initialize(
@@ -962,8 +1035,16 @@ function profileDefaultLocation({ setup, project }) {
       metadataSnapshot: () => metadata().entities,
       reloadSources: (options) => reload(options),
       log: options.log,
+      corrections: () => [profile?.corrections],
     });
-    operationModes.check({ setting: options.operations, operations, error: fail, diagnostic });
+    operationModes.check({ setting: options.operations, operations, error: fail, diagnostic, clock: store.clock });
+    organizationHost.checkRuleSteps({ error: fail });
+    assertKnownNames(options.pluginRules, {
+      at: 'The option pluginRules',
+      kind: 'rule',
+      known: () => (store.state.plugins ?? []).map((rule) => rule.id),
+      error: fail,
+    });
     bootstrapTimings.organizationMs = Math.round(performance.now() - stageAt);
     sourceComponents = createSourceSolutionComponentStorage({
       store,
@@ -1015,6 +1096,7 @@ function profileDefaultLocation({ setup, project }) {
     const canvasCatalog = { controls: new Map(), assets: new Map(), diagnostics: [] };
     const canvasApps = () =>
       canvasPcfApps(organizationHost.canvasApps(), canvasCatalog, {
+        display: observed?.canvasDisplay,
         watch: options.watch !== false,
       });
     // Canvas apps run headlessly as the selected staff user (canvas-runtime.mjs): Dataverse through the engine's data
@@ -1091,7 +1173,7 @@ function profileDefaultLocation({ setup, project }) {
       principal: (req) => sessions.resolve(req),
       traces,
       traceActor: (principal) => staffActor(organization, principal),
-      webApi: createModelDrivenWebApi({ organization: () => organization }),
+      webApi: createModelDrivenWebApi({ organization: () => organization, answers: dataverseAnswers }),
       offlineState: offlineSessionState(store, change),
       clientAssets: () =>
         modelDriven.trustedExtensions
@@ -1201,7 +1283,7 @@ function profileDefaultLocation({ setup, project }) {
           return answer();
         }
         // Each entry is refused as PATCH /_sim/api/operations/<key> refuses it; the checked map is the patch itself.
-        checkOperationOverrides(patch.operations, operations, fail);
+        checkOperationOverrides(patch.operations, operations, fail, { clock: store.clock });
         const overrides = patch.operations ?? {};
         // A step switched to clr gets its CLR runtime prepared before the choice is stored.
         await organizationHost.applyOperationOverrides(operationModes.effective(overrides), () =>
@@ -1319,6 +1401,7 @@ function profileDefaultLocation({ setup, project }) {
       registration: { project: options.project, dataPacks: options.dataPacks, packs: options.packs },
       projectRoot,
       state: () => store.state,
+      schema: () => sources.solutionData?.schema,
       library: () => boot.presetLibrary,
       simulation: policy,
     });
@@ -1352,17 +1435,15 @@ function profileDefaultLocation({ setup, project }) {
       jsonObjectBody: readAdminBody,
       environment: {
         definitions: () => environmentVariableTable(store, { secrets: organization.api?.secrets ?? null }),
-        profiles: () =>
-          profile
-            ? deploymentProfilesSummary(profile.config, profile)
-            : { supported: false, reason: NO_DEPLOYMENT_PROFILES },
+        profiles: () => (hasProfiles() ? profileStatus() : { supported: false, reason: NO_DEPLOYMENT_PROFILES }),
         selectProfileUnsupported: () =>
-          profile
+          hasProfiles()
             ? `The standalone host does not switch deployment profiles while it runs: ${profileDefaultLocation(options)} and restart.`
             : NO_DEPLOYMENT_PROFILES,
         setOverrides,
         extra: () => ({
           solutionRoots,
+          corrections: correctionsReport(profile),
           live: { supported: false, reason: 'The live bridge belongs to the Power Pages host.' },
         }),
       },
@@ -1530,6 +1611,7 @@ function profileDefaultLocation({ setup, project }) {
         correlationId: correlationOf(req.headers['x-ms-correlation-request-id']) ?? undefined,
         traceId: span?.traceId ?? null,
         spanId: span?.spanId ?? null,
+        fromPage: fromPage(req.headers),
       });
       const task = organizationHost
         .run(() => traces.run(span, () => runWithRequest(context, handle)))
@@ -1599,7 +1681,7 @@ function profileDefaultLocation({ setup, project }) {
       }
       dataverse = await organizationHost.startApi({
         host,
-        observed: observedConfig(options.observed),
+        ...dataverseAnswers(),
         tls: dataverseCertificate && { key: dataverseCertificate.key, cert: dataverseCertificate.cert },
         managedIdentities: managedIdentityList,
         managedIdentityMode: settings.managedIdentity?.mode ?? 'appservice',
@@ -1674,9 +1756,10 @@ function profileDefaultLocation({ setup, project }) {
     };
     async function reloadSources() {
       sourcesReadAt = Date.now();
+      sourceProfile = await selectedProfile();
       const next = await readSources(uninstalledSources(store.state));
       assertReloadableScan(sources.scan, next.scan);
-      const nextProfile = await loadProfile(next.solutionData);
+      const nextProfile = await loadProfile(sourceProfile, next.solutionData);
       const apply = async () => {
         const previous = {
           sources,
@@ -1856,6 +1939,10 @@ function profileDefaultLocation({ setup, project }) {
     startupPhase('listener-ready');
     // As on a portal host: a start aborted this late is closed again, so its saved work stays as it was.
     if (!options.signal?.aborted) organizationHost.resume();
+    const datasetChange = async (run) => {
+      if (closing) throw fail('The local runtime is shutting down.', 503, 'HostEnded');
+      return organizationHost.run(() => change(() => serverTime.replacing(run)));
+    };
     // HTTP serializes these fields. Only the in-process handle needs private copies.
     const detachStatus = (payload) => {
       for (const key of ['bootstrap', 'providers', 'docs', 'project']) payload[key] = copyReportData(payload[key]);
@@ -1883,6 +1970,26 @@ function profileDefaultLocation({ setup, project }) {
         return dataverse;
       },
       ...handleMethods({
+        store,
+        applyDataset: datasetApplier({
+          presets: () => [...new Set([...Object.keys(store.state.presets ?? {}), ...Object.keys(boot.presetLibrary)])],
+          replace: (name, body) =>
+            datasetChange(async () => {
+              await store.applyPreset(name, { generatedPresets: { [name]: body }, returnSnapshot: false });
+              await organization.stampSeededRows();
+            }),
+          merge: (run) =>
+            datasetChange(async () => {
+              const state = store.snapshot(undefined, { forkTables: true });
+              const result = run(state, { library: boot.presetLibrary, records: store.recordContext() });
+              if (result.applied) {
+                const publish = () => store.replaceState(state, { returnSnapshot: false, cloneInput: false });
+                await (storageAdapter ? storageAdapter.presetApplication(publish) : publish());
+                await organization.stampSeededRows();
+              }
+              return result;
+            }),
+        }),
         state(options) {
           const report = exposed(options, store.snapshot({ sections: ['simulator'] }).simulator);
           detachStatus(report.status);
@@ -1892,6 +1999,15 @@ function profileDefaultLocation({ setup, project }) {
         preflight: (request) => organizationHost.run(() => preflight(request)),
         reload,
         sourcesSettled: sourcesSettlement.settled,
+        dataverse: () => dataverse,
+        settle: (options) =>
+          organizationHost.run(() =>
+            settleRuntime(options, {
+              settle: organizationHost.settle,
+              pending: organizationHost.pendingWork,
+              companions,
+            }),
+          ),
       }),
       // The server's time and the dates of records (time-control.mjs), as /_sim/api/time and `paqvilo mirage time`.
       time: timeMethods(serverTime),
@@ -1903,7 +2019,6 @@ function profileDefaultLocation({ setup, project }) {
         return detachStatus(status(statusOptions));
       },
       close,
-      settle: () => organizationHost.run(organizationHost.settle),
       // What close() still waits for, by kind.
       pendingWork: () => ({
         requests: requests.size,

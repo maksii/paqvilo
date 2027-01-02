@@ -301,6 +301,10 @@ test('a created project and quick edits use the found exports, a local address a
     quickSteps(state, target, { ready: true }).map((step) => step.status),
     ['done', 'done', 'done', 'done', 'done'],
   );
+  const checked = (finding) =>
+    quickSteps({ ...state, findings: [finding] }, target, { ready: true }).find(({ id }) => id === 'check').done;
+  assert.equal(checked({ code: 'x', message: 'x', severity: 'warning' }), true, 'no step waits for a warning');
+  assert.equal(checked({ code: 'x', message: 'x' }), false);
   assert.deepEqual(
     filesEdits(target, { website: './exports/site', solutions: ['exports/core'] }),
     [],

@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 import { reportResult } from '../lense/cli-contract.mjs';
 import { startedAsProgram, reportCliError } from './cli-output.mjs';
-import { assertReportOutput } from './lib/report-output.mjs';
+import { assertKeepsInputs, assertReportOutput } from './lib/report-output.mjs';
+import { siteInputFiles } from './lib/site-input-files.mjs';
 import { assertProjectOutput } from './lib/project-output.mjs';
 import { assertToolPaths, parseToolArgs, inventoryInputs } from './tool-options.mjs';
 import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
@@ -26,7 +27,14 @@ import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { importPortal } from './lib/importer.mjs';
+import {
+  correctedField,
+  correctedNote,
+  importForInventory,
+  inventoryStateLines,
+  inventoryStateNote,
+  isProfiledField,
+} from './lib/inventory-source.mjs';
 import { createPortalRenderer } from './lib/liquid.mjs';
 import { Block, Variable } from './lib/liquid-engine.mjs';
 import { liquidCodeEnd } from './lib/text-scanning.mjs';
@@ -256,6 +264,19 @@ function localizedValues(value) {
   return [{ lcid: null, text: value }];
 }
 
+/** The texts of a field. YAML layouts (PAC YAML and .powerpages-site) keep them in side files. */
+async function fieldTexts(record, suffix, fieldName) {
+  const file = isProfiledField(record, fieldName) ? null : yamlSourceFile(record, suffix);
+  if (file) {
+    try {
+      return [{ lcid: null, text: await fs.readFile(file, 'utf8'), file }];
+    } catch {
+      /* Keep the authored fallback when optional source evidence is unavailable. */
+    }
+  }
+  return localizedValues(fieldOf(record, fieldName)).map((entry) => ({ ...entry, file: record._file }));
+}
+
 /** Collect Liquid-bearing sources from imported portal records. */
 async function collectSources(portal, { includeInactive = false } = {}) {
   const sources = [];
@@ -266,19 +287,11 @@ async function collectSources(portal, { includeInactive = false } = {}) {
     inactive += Number(!info.isActive);
     const { isActive } = info;
     for (const [kind, suffix, fieldName] of sourceFieldsToCollect(info)) {
-      let values = [];
-      // YAML layouts (PAC YAML and .powerpages-site) keep text fields in side files.
-      const file = yamlSourceFile(record, suffix);
-      if (file) {
-        try {
-          values = [{ lcid: null, text: await fs.readFile(file, 'utf8'), file }];
-        } catch {
-          /* Keep the authored fallback when optional source evidence is unavailable. */
-        }
-      }
-      if (!values.length)
-        values = localizedValues(fieldOf(record, fieldName)).map((entry) => ({ ...entry, file: record._file }));
-      sources.push(...sourcesForValues(values, record, kind, isActive, portal));
+      const values = await fieldTexts(record, suffix, fieldName);
+      const corrected = correctedField(record, fieldName);
+      sources.push(
+        ...sourcesForValues(values, record, kind, isActive, portal).map((source) => ({ ...source, ...corrected })),
+      );
     }
   }
   return { sources, inactive };
@@ -667,6 +680,7 @@ function addInventoryPaths(paths, location, objects, properties) {
 function analyseInventorySource(source, context, includeSources) {
   const { engine, rawTags, tags, filters, objects, properties, includes, definitions, syntaxErrors, byKind } = context;
   byKind[source.kind] = (byKind[source.kind] ?? 0) + 1;
+  const corrected = source.correctedBy === undefined ? {} : { correctedBy: source.correctedBy };
   const lcidSuffix = source.lcid ? `[${source.lcid}]` : '';
   const label = `${source.kind}:${source.name}${lcidSuffix}`;
   const lineStarts = [0];
@@ -674,13 +688,13 @@ function analyseInventorySource(source, context, includeSources) {
   try {
     engine.parse(source.text);
   } catch (error) {
-    syntaxErrors.push({ source: label, file: source.file, message: error.message });
+    syntaxErrors.push({ source: label, file: source.file, message: error.message, ...corrected });
   }
   const tokens = scanTokens(source.text, rawTags);
   let tagCount = 0;
   let outputCount = 0;
   for (const token of tokens) {
-    const location = { source: label, file: source.file, line: lineAt(lineStarts, token.offset) };
+    const location = { source: label, file: source.file, line: lineAt(lineStarts, token.offset), ...corrected };
     if (token.type === 'output') {
       outputCount++;
       analyseOutputToken(token, location, filters, objects, properties);
@@ -690,7 +704,9 @@ function analyseInventorySource(source, context, includeSources) {
     analyseTagToken(token, location, { tags, filters, objects, properties, includes, definitions });
   }
   if (!includeSources) return [];
-  return [{ source: label, file: source.file, active: source.active, tags: tagCount, outputs: outputCount }];
+  return [
+    { source: label, file: source.file, active: source.active, tags: tagCount, outputs: outputCount, ...corrected },
+  ];
 }
 
 function analyseOutputToken(token, location, filters, objects, properties) {
@@ -822,13 +838,18 @@ function inventoryFindings(report) {
 const summarizedInventory = (report) => ({
   portal: report.portal,
   format: report.format,
+  deploymentProfile: report.deploymentProfile,
+  corrections: report.corrections,
   sources: report.sources,
+  note: report.note,
   totals: report.totals,
   findingSummary: findingSummary(inventoryFindings(report)),
 });
 
 const usesText = (entry) => {
-  const places = entry.examples.map((example) => `${example.source}:${example.line}`).join(', ');
+  const places = entry.examples
+    .map((example) => `${example.source}:${example.line}${correctedNote(example)}`)
+    .join(', ');
   return `${entry.name} x${entry.count} (${places})`;
 };
 
@@ -839,7 +860,7 @@ function findingLines(report) {
   for (const error of syntaxErrors.slice(0, PRINTED_SYNTAX_ERRORS)) {
     const message = error.message.replace(/\s+/g, ' ');
     const shown = message.length > 200 ? `${message.slice(0, 200)}...` : message;
-    lines.push(`  ${error.source}: ${shown}`);
+    lines.push(`  ${error.source}${correctedNote(error)}: ${shown}`);
   }
   if (syntaxErrors.length > PRINTED_SYNTAX_ERRORS)
     lines.push(`  ${syntaxErrors.length - PRINTED_SYNTAX_ERRORS} more: see --json`);
@@ -860,7 +881,7 @@ function findingLines(report) {
 function summarize(report) {
   const lines = [];
   const count = (list, status) => list.filter((entry) => entry.status === status).length;
-  lines.push(`Liquid inventory: ${report.portal} (${report.format})`);
+  lines.push(`Liquid inventory: ${report.portal} (${report.format})`, ...inventoryStateLines(report));
   /* NOSONAR: reviewed, a rewrite would not preserve behaviour */ lines.push(
     `Sources: ${report.sources.total} Liquid-bearing (${Object.entries(report.sources.byKind)
       .map(([kind, n]) => `${kind} ${n}`)
@@ -880,6 +901,8 @@ function summarize(report) {
 const summaryText = (summary) =>
   [
     `Liquid inventory: ${summary.portal} (${summary.format}), ${summary.sources.total} Liquid sources`,
+    ...inventoryStateLines(summary),
+    summary.note,
     ...summaryLines(summary.findingSummary),
   ].join('\n');
 
@@ -897,14 +920,25 @@ async function main(argv = process.argv.slice(2)) {
       sourceRoots: [inputs.sourceDir, ...inputs.solutionRoots],
       inputFiles: [inputs.configFile, options.config],
     });
+    const { profiles: deploymentProfiles, corrections } = inputs.state;
+    await assertKeepsInputs(
+      options.out,
+      await siteInputFiles({
+        configFile: inputs.configFile,
+        project: inputs.project,
+        deploymentProfiles,
+        corrections,
+      }),
+    );
     assertProjectOutput(path.resolve(options.out));
   }
-  const portal = await importPortal(inputs.sourceDir);
-  const report = await inventoryPortal(portal, {
+  const { portal, ...state } = await importForInventory(inputs.sourceDir, inputs.state);
+  const inventory = await inventoryPortal(portal, {
     ...options,
     includeInactive: options['include-inactive'],
     includeSources: options.sources,
   });
+  const report = { ...inventory, ...state, note: inventoryStateNote(state) };
   const exitCode = options.strict && report.unsupported.length ? 1 : 0;
   const json = JSON.stringify(reportResult(report, exitCode === 0), null, 2);
   if (options.out) {
@@ -916,7 +950,7 @@ async function main(argv = process.argv.slice(2)) {
     console.log(
       options.json ? JSON.stringify(reportResult(short, exitCode === 0), null, 2) : printableText(summaryText(short)),
     );
-  } else console.log(options.json ? json : printableText(summarize(report)));
+  } else console.log(options.json ? json : printableText(`${summarize(report)}\n${report.note}`));
   return exitCode;
 }
 

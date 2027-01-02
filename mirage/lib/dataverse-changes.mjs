@@ -6,8 +6,9 @@
 // A token's stamp is the log's epoch, so a token from another log (a restart, a reset) is expired, not replayed.
 // ponytail: in-memory ring, so a token outlives the process only as an "expired" answer; persist the log if that matters.
 // ponytail: epochs are whole seconds, made distinct per store; a new store in the same clock second as the old log aliases its tokens.
+import { isDeepStrictEqual } from 'node:util';
 import { batchRecordEdits, pagedRecordsOf, rowVersionFloor } from './record-tables.mjs';
-import { untrackedMember, untrackedValues } from './state-tracking.mjs';
+import { untrackedEntries, untrackedMember, untrackedValues } from './state-tracking.mjs';
 import { DataError } from './data-error.mjs';
 import { isElastic } from './dataverse-elastic.mjs';
 
@@ -24,21 +25,86 @@ export function nextRowVersion(store, previous = 0) {
   return store.state.rowVersion;
 }
 
-export function maxRowVersion(state, names) {
+// The highest version among the rows of one table, and whether a row has none.
+function versionsOf(rows) {
+  const stored = pagedRecordsOf(rows);
+  if (stored) {
+    // ponytail: only a paged table without any version counts as unversioned; its index keeps no note of single rows.
+    const max = stored.maximumVersion();
+    return { max, missing: max === 0 && rows.length > 0 };
+  }
+  let max = 0,
+    missing = false;
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const version = row?.versionnumber;
+    if (version == null) missing ||= Boolean(row);
+    else max = Math.max(max, rowVersionFloor(version));
+  }
+  return { max, missing };
+}
+
+/**
+ * The row that the organization itself adds, with its version. Before the counter starts, versionSeededRows gives it one. An
+ * exhausted counter refuses writes, but no start: a seeded row then has no version.
+ */
+export function withRowVersion(store, row) {
+  const version = rowVersionOf(store);
+  if (version > 0 && version < Number.MAX_SAFE_INTEGER) row.versionnumber ??= nextRowVersion(store);
+  return row;
+}
+
+/** Whether a stored row is the seeded one: the version that the organization gave it is no difference. */
+export function isSeededRow(stored, row) {
+  let others = 0;
+  for (const name of Object.keys(row)) {
+    if (!Object.hasOwn(stored, name)) return false;
+    if (!Object.is(stored[name], row[name]) && !isDeepStrictEqual(stored[name], row[name])) return false;
+    others++;
+  }
+  if (Object.hasOwn(stored, 'versionnumber') && !Object.hasOwn(row, 'versionnumber')) others++;
+  return others === Object.keys(stored).length;
+}
+
+/** Rows that every start derives again, each with the version of the stored row that it equals. */
+export function withStoredVersions(rows, stored, idColumn) {
+  const previous = new Map((stored ?? []).map((row) => [row[idColumn], row]));
+  return rows.map((row) => {
+    const before = previous.get(row[idColumn]);
+    return before && isSeededRow(before, row) ? { ...row, versionnumber: before.versionnumber } : row;
+  });
+}
+
+function maxRowVersion(state, names) {
   let max = 0;
   const tables = names ? names.map((name) => untrackedMember(state.tables, name)) : untrackedValues(state.tables ?? {});
-  for (const rows of tables) {
-    const stored = pagedRecordsOf(rows);
-    if (stored) {
-      max = Math.max(max, stored.maximumVersion());
-      continue;
-    }
-    for (const row of Array.isArray(rows) ? rows : []) {
-      const version = rowVersionFloor(row?.versionnumber);
-      if (version > max) max = version;
-    }
-  }
+  for (const rows of tables) max = Math.max(max, versionsOf(rows).max);
   return max;
+}
+
+/**
+ * Every row of a Dataverse table has a version, so a start gives one to each row that the sources, a data pack or the
+ * organization seeded without. The rows of a virtual table come from its provider and have none. Starts the organization's
+ * counter above every version in the state first. A later start finds no such row and only reads.
+ */
+export async function versionSeededRows(store, { change = (fn) => fn(), isVirtual = () => false } = {}) {
+  const { state } = store;
+  let max = Number(state.rowVersion ?? 0);
+  const unversioned = [];
+  for (const [table, rows] of untrackedEntries(state.tables ?? {})) {
+    const versions = versionsOf(rows);
+    max = Math.max(max, versions.max);
+    if (versions.missing && untrackedMember(state.mappings, table) && !isVirtual(table)) unversioned.push(table);
+  }
+  state.rowVersion = max;
+  const count = unversioned.reduce((sum, table) => sum + untrackedMember(state.tables, table).length, 0);
+  if (!count || !Number.isSafeInteger(max + count)) return;
+  const stamp = () => {
+    for (const table of unversioned) {
+      const rows = store.state.tables[table];
+      stampLastRows(store, rows, rows.length);
+    }
+  };
+  await change(() => store.transact(stamp, { cloneResult: false }));
 }
 
 // A pack bypasses the create pipeline. Stamp only the tables it supplies, leaving other rows (including rows

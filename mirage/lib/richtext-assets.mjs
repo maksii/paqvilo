@@ -2,7 +2,7 @@ import { parse } from 'parse5';
 import { savedText } from '../../lense/local-file.mjs';
 import { validateLivePath } from './live-path.mjs';
 import { officeFontPath } from './asset-cache.mjs';
-import { captureRichTextConfiguration, findRichTextResource } from './richtext-config.mjs';
+import { captureRichTextConfiguration, richTextConfigurationSource } from './richtext-config.mjs';
 import { webFileBytes } from './web-file-source.mjs';
 import { formMetadataApplies, portalField } from './portal-field.mjs';
 import { isRichTextFrameResource } from './managed-controls.mjs';
@@ -405,6 +405,7 @@ export function extractManagedRichTextControls(html) {
   {
     schemas = {},
     portal = {},
+    metadata,
     html = '',
     managedControls = {},
     observedResources = [],
@@ -422,6 +423,7 @@ export function extractManagedRichTextControls(html) {
       complete: false,
       assetsComplete: false,
       nativeReady: false,
+      editorReady: false,
       captured,
       failures,
       diagnostics,
@@ -575,8 +577,12 @@ export function extractManagedRichTextControls(html) {
     if (configUrl) {
       let resource;
       try {
-        resource = findRichTextResource(portal, configUrl);
-        if (resource) {
+        const source = richTextConfigurationSource(portal, metadata, configUrl);
+        resource = source?.resource;
+        // A Solution's own file is what the site deploys, so nothing has to be observed for it.
+        if (source?.kind === 'solution')
+          configuration = JSON.parse(savedText(source.read().toString('utf8'), source.name));
+        else if (resource) {
           if (captureConfigurations) {
             let capturedConfig = configurationBaselines.get(resource.url);
             if (!capturedConfig) {
@@ -638,7 +644,7 @@ export function extractManagedRichTextControls(html) {
     for (const plugin of list(configuration.extraPlugins))
       if (!/^[\w-]+$/.test(plugin))
         failures.push(error('RICHTEXT_CONFIG_UNSUPPORTED', 'Rich text plugin names cannot contain paths or URLs.'));
-      else if (!bundled.has(plugin)) plugins.add(plugin);
+      else if (!bundled.has(plugin) && plugin !== 'uploadfile') plugins.add(plugin); // The hosted control did not load it.
   }
   if (plugins.size > 64)
     failures.push(error('RICHTEXT_CONFIG_UNSUPPORTED', 'Rich text configuration requests more than 64 plugins.'));
@@ -670,6 +676,8 @@ export function extractManagedRichTextControls(html) {
         paths.push('/_pcfwebresource/' + resource.Path);
   }
   await capture(paths);
+  // Fonts come later: without them the editor only lacks an icon.
+  const editorFilesComplete = failures.length === 0;
   const previewReference = managedRichTextPreviewPath.slice(base.length - 1);
   if (
     Object.values(result.managedControls).some((definition) =>
@@ -846,6 +854,10 @@ export function extractManagedRichTextControls(html) {
         typeof fabric.iconBaseUrl === 'string' && available.some((path) => path.startsWith(fabric.iconBaseUrl));
       return frameworks && vendors && (fonts || !officeFontsRequired) && (icons || !officeIconsRequired);
     });
+  // The local form opens CKEditor itself, so its own files are enough to show the real editor.
+  result.editorReady =
+    editorFilesComplete &&
+    (bundledLanguages.size > 0 || available.includes(editor + 'lang/editor-language-resources.js'));
   if (!result.nativeReady)
     diagnostics.push(
       error(

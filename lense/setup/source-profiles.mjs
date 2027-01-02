@@ -34,13 +34,26 @@ function resolved(catalogue, id, env, profile, runtime = {}) {
   return { site, mirage, sourceSelection };
 }
 
+/**
+ * The environment of a started runtime. One that the start took by default is asked for again, as a restart does: another
+ * default is another environment.
+ */
+export const startedEnvironment = (catalogue, id, { env, implicitEnv, implicitSite } = {}) =>
+  sourceEnvironment(id, catalogue.sites[id], catalogue.settings, {
+    site: implicitSite ? undefined : id,
+    env: implicitEnv ? undefined : env,
+  });
+
+const siteSettings = (catalogue, site) =>
+  resolveMirageConfig(site.mirage, {
+    ...catalogueFolders(catalogue),
+    sourceDir: site.sourceDir ?? catalogue.sourceRoot,
+  });
+
 export function runtimeSources(catalogue, id, runtime = {}) {
   const site = catalogue.sites[id];
-  if (!hasSourceProfiles(site)) return { site, mirage: resolveMirageConfig(site.mirage, catalogueFolders(catalogue)) };
-  const environment = sourceEnvironment(id, site, catalogue.settings, {
-    site: runtime.implicitSite ? undefined : id,
-    env: runtime.env,
-  });
+  if (!hasSourceProfiles(site)) return { site, mirage: siteSettings(catalogue, site) };
+  const environment = startedEnvironment(catalogue, id, runtime);
   return resolved(catalogue, id, environment, runtime.explicitSourceProfile, runtime);
 }
 
@@ -74,7 +87,7 @@ function sourceRow(site, personal, shared, environment, active) {
 /** Reference data for one site card. A broken selection stays available for repair and never falls back to another checkout. */
 export async function setupSources(catalogue, id, personal, shared) {
   const site = catalogue.sites[id];
-  const configured = resolveMirageConfig(site.mirage, catalogueFolders(catalogue));
+  const configured = siteSettings(catalogue, site);
   if (!hasSourceProfiles(site)) return { mirage: configured, sourceDir: site.sourceDir };
   const names = Object.keys(site.sourceProfiles ?? {});
   // Start & check invokes Mirage with an explicit --site (preview-runner.mjs).

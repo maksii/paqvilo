@@ -3,17 +3,17 @@
 //
 // A folder is named `<prefix><pid>-xxxxxx` and holds `owner.json`: the PID and start identity of its process (the PID
 // alone may name another process later), `ended` once its run is over and the folder stays for inspection, or `kept`
-// when the user asked to keep it. Earlier versions made `<prefix>xxxxxx` folders without a record.
+// when the user asked to keep it. A process killed before it wrote the record leaves only the PID in the name.
 import fs from 'node:fs';
 import path from 'node:path';
-import { isAlive, listProcesses, processIdentity } from '../lense/process-identity.mjs';
+import { isAlive, processIdentity } from '../lense/process-identity.mjs';
 import { leaseMemberAlive } from './ci-workspace-lease.mjs';
 
 const RECORD = 'owner.json';
 const SIGNAL_EXIT_CODES = { SIGHUP: 129, SIGINT: 130, SIGTERM: 143 };
 const literal = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, String.raw`\$&`);
-/** The names a tool creates for a prefix, with the PID a name carries. */
-const namesOf = (prefix) => new RegExp(String.raw`^${literal(prefix)}(?:(\d+)-)?[A-Za-z0-9]{6}$`);
+/** The names a tool creates for a prefix, with the PID that each one carries. */
+const namesOf = (prefix) => new RegExp(String.raw`^${literal(prefix)}(\d+)-[A-Za-z0-9]{6}$`);
 
 /** Removes a link itself, never what it points to. A directory link or junction is unlinked like a file link. */
 export function removeLink(link) {
@@ -146,22 +146,14 @@ export function releaseOnExit(release, { events = process } = {}) {
 
 /**
  * Why a folder is certainly left over, or null while a run may own it. A record decides alone. Without one, the PID in
- * the name decides when its process has ended; any other folder is left over only when the process listing shows no
- * other process that runs one of the tool's `scripts` or names the folder, and stays when the listing fails.
+ * the name decides: the folder stays while a process has it.
  */
-async function leftoverReason(folder, name, pid, { scripts, alive, running, listed }) {
+function leftoverReason(folder, pid, { alive, running }) {
   const record = readRecord(folder);
   if (record?.kept === true) return null;
   if (record?.ended === true) return 'its run has ended';
   if (Number.isSafeInteger(record?.pid)) return alive(record) ? null : `its process ${record.pid} has ended`;
-  if (pid && !running(Number(pid))) return `its process ${pid} has ended`;
-  const processes = await listed();
-  if (!processes) return null;
-  const used = processes.some(
-    (entry) =>
-      entry.pid !== process.pid && (entry.text.includes(name) || scripts.some((script) => entry.text.includes(script))),
-  );
-  return used ? null : 'it has no owner record and no process runs its tool';
+  return running(pid) ? null : `its process ${pid} has ended`;
 }
 
 /**
@@ -170,11 +162,7 @@ async function leftoverReason(folder, name, pid, { scripts, alive, running, list
  * `parent`. Returns `{ parent, leftovers: [{ name, link, reason }], kept: [name] }` with the real path of `parent`; it
  * reads nothing else and removes nothing.
  */
-export async function leftoverWorkFolders(
-  parent,
-  { prefix, scripts },
-  { alive = leaseMemberAlive, running = isAlive, processes = listProcesses } = {},
-) {
+export function leftoverWorkFolders(parent, { prefix }, { alive = leaseMemberAlive, running = isAlive } = {}) {
   const found = { parent, leftovers: [], kept: [] };
   let physical, entries;
   try {
@@ -185,8 +173,6 @@ export async function leftoverWorkFolders(
   }
   found.parent = physical;
   const names = namesOf(prefix);
-  let listing;
-  const listed = () => (listing ??= Promise.resolve(processes()).catch(() => null));
   for (const entry of entries) {
     const match = names.exec(entry.name);
     if (!match) continue;
@@ -198,7 +184,7 @@ export async function leftoverWorkFolders(
     let reason = null;
     try {
       if (entry.isDirectory() && fs.realpathSync(folder) === folder)
-        reason = await leftoverReason(folder, entry.name, match[1], { scripts, alive, running, listed });
+        reason = leftoverReason(folder, Number(match[1]), { alive, running });
     } catch {
       /* An entry that cannot be read is left alone. */
     }
@@ -211,10 +197,10 @@ export async function leftoverWorkFolders(
 /**
  * Removes what earlier runs of one tool left in `parent` (leftoverWorkFolders): a link as a link, a folder with
  * everything in it. Returns the names it `removed` and those it `kept`, which includes a folder that could not be
- * removed; the next start tries those again. It never rejects.
+ * removed; the next start tries those again. It never throws.
  */
-export async function sweepWorkFolders(parent, tool, { remove = removeTree, report = console.error, ...judge } = {}) {
-  const { parent: physical, leftovers, kept } = await leftoverWorkFolders(parent, tool, judge);
+export function sweepWorkFolders(parent, tool, { remove = removeTree, report = console.error, ...judge } = {}) {
+  const { parent: physical, leftovers, kept } = leftoverWorkFolders(parent, tool, judge);
   const removed = [];
   for (const { name, link } of leftovers) {
     const target = path.join(physical, name);

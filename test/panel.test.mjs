@@ -637,7 +637,23 @@ function fakeMirage(b, { report, status = {}, personas = null, onWrite } = {}) {
   return calls;
 }
 
-// @test-kind contract: panel requests release Playwright responses even on alias fallback, malformed JSON or a write retry.
+// @test-kind contract: the panel reads a Mirage status from the one documented route (mirage/docs/sim-administration.md)
+test('a Mirage that does not answer the status route is asked no other one', async () => {
+  const { b, call } = await setup({}, { origin: 'http://127.0.0.1:8910', mirage: true });
+  const asked = [];
+  b.context.request.get = async (url) => {
+    asked.push(new URL(url).pathname);
+    return { ok: () => false, status: () => 404, json: async () => ({}) };
+  };
+  await call('tweaks');
+  assert.ok(asked.includes('/_sim/api/status'));
+  assert.deepEqual(
+    asked.filter((route) => route.startsWith('/__sim/') || route.endsWith('/state')),
+    [],
+  );
+});
+
+// @test-kind contract: panel requests release Playwright responses even on malformed JSON or a write retry, and each admin read asks one address once.
 test('the local panel releases admin responses while the browser context stays open', async () => {
   const { b, call } = await setup({}, { origin: 'http://127.0.0.1:8910', mirage: true });
   let writes = 0;
@@ -663,7 +679,7 @@ test('the local panel releases admin responses while the browser context stays o
     if (pathname.endsWith('/scenes')) return response(pathname, 200, { scenes: [] });
     if (pathname.endsWith('/personas')) return response(pathname, 200, { enabled: false, contacts: [] });
     if (pathname.endsWith('/session/preview')) return response(pathname, 200);
-    if (pathname === '/__sim/api/session') return response(pathname, 200, { signedIn: true });
+    if (pathname === '/_sim/api/session') return response(pathname, 200, { signedIn: true });
     return response(pathname, 404);
   };
   b.context.request.fetch = async (url) =>
@@ -673,6 +689,11 @@ test('the local panel releases admin responses while the browser context stays o
   const first = await call('tweaks');
   assert.equal(first.session.signedIn, true);
   assert.equal(first.preview, null);
+  const reads = history.map(({ pathname }) => pathname);
+  assert.deepEqual(
+    reads.filter((pathname) => !pathname.startsWith('/_sim/api/')),
+    [],
+  );
   assert.deepEqual((await call('scenes', { refresh: true })).scenes, []);
   assert.equal((await call('permissions', { mode: 'enforce' })).error, 'Configuration changed');
   assert.equal(writes, 2);

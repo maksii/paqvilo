@@ -1,82 +1,57 @@
-/* Local equivalent of the platform PWA chrome styles (pwa-style.bundle-<hash>.css) for the
-   offline notification bar, and of the screen-reader-only class used by the heading
-   announcer, for pages without a captured platform stylesheet. */
-#offlineNotificationBar {
-  padding-top: 10px;
-  padding-bottom: 10px;
-  background: #fff4ce;
-}
-.displayNone {
-  display: none !important;
-}
-#offlineNotificationBar #message {
-  position: relative;
-  font-family:
-    Segoe UI,
-    sans-serif;
-  font-style: normal;
-  font-weight: 600;
-  font-size: 12px;
-  line-height: 133%;
-  color: #323130;
-}
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  border: 0;
-}
-/* Utilities are retained here for the legacy standalone native/platform-chrome.css URL. */
-/* Toolkit-authored structural fallback. Captured styles replace this resource. */
-.crmEntityFormView {
+/* Toolkit-authored structural fallback. Captured styles replace this resource. A rule that stands for one of the platform
+   has at most its weight and sets only what it sets; what the platform leaves to Bootstrap or the browser has no weight
+   (:where around the whole selector), so Bootstrap and any class of a site win over it. */
+:where(.crmEntityFormView, .crmEntityFormView .tab-column, .crmEntityFormView td.cell) {
   box-sizing: border-box;
 }
-.entity-grid {
+/* Before the read-only rules, which take the frame and the glow away again. */
+input.form-control {
+  border: 1px solid #949494;
+}
+.form-control:focus {
+  border-color: #69c;
+  outline: 0;
+  box-shadow:
+    inset 0 1px 1px rgb(0 0 0 / 8%),
+    0 0 8px rgb(102 175 233 / 60%);
+}
+:where(.entity-grid, .entity-grid .view-grid) {
   min-width: 0;
-  max-width: 100%;
 }
 .entity-grid .view-grid {
   position: relative;
-  max-width: 100%;
   overflow-x: auto;
 }
-.crmEntityFormView .tab {
+:where(.crmEntityFormView .tab) {
   display: flow-root;
+}
+.crmEntityFormView .tab {
   width: 100%;
   margin-bottom: 20px;
 }
-.crmEntityFormView table.section {
-  width: 100%;
+:where(.crmEntityFormView table.section) {
   border-collapse: collapse;
+}
+.crmEntityFormView .section {
+  width: 100%;
   table-layout: fixed;
 }
 /* An incomplete colgroup can collapse later cells under fixed layout. */
-.crmEntityFormView table.section.section-auto-layout {
+.crmEntityFormView .section:where(.section-auto-layout) {
   table-layout: auto;
 }
 /* Keep fallback spacing and field presentation below later authored form styles in the cascade. */
 .crmEntityFormView :where(table.section > tbody > tr > td.cell) {
   vertical-align: top;
   padding: 0 28px 20px;
-  box-sizing: border-box;
 }
-:where(.crmEntityFormView .cell) :is(.info, .control):where(:not(.input-group)) {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-}
-:where(.crmEntityFormView .cell) .info {
+/* preform bundle: this space follows every .info, also one that page content places outside a field. */
+.info {
   padding-bottom: 12px;
 }
-:where(.crmEntityFormView .cell) :is(.control, .description.above) {
+.crmEntityFormView .cell div.control,
+.crmEntityFormView div.description.above {
   clear: both;
-}
-:where(.crmEntityFormView .tab) .tab-column {
-  box-sizing: border-box;
 }
 :where(html[dir] .crmEntityFormView .tab) .tab-column:not(:first-child) {
   padding-inline-start: 20px;
@@ -96,6 +71,24 @@
 .crmEntityFormView .actions:empty {
   display: none;
 }
+/* preform bundle: a line and space set the actions row apart from the fields. */
+.crmEntityFormView .actions {
+  margin: 20px 0;
+  padding: 19px 0 0;
+  border-top: 1px solid #e5e5e5;
+}
+html[dir] .crmEntityFormView .actions .btn:first-child {
+  margin-inline-end: 5px;
+}
+/* preform bundle: the sides of the actions row that hold the previous and next buttons; a phone stacks them. */
+@media screen and (min-width: 768px) {
+  .form-action-container-left {
+    float: left;
+  }
+  .form-action-container-right {
+    float: right;
+  }
+}
 /* preform bundle: the actions row clears its floated button column (Bootstrap 3 .col-sm-6), so it has its height. */
 .crmEntityFormView .actions:after {
   content: '.';
@@ -104,12 +97,123 @@
   clear: both;
   visibility: hidden;
 }
-.crmEntityFormView .cell :is(.info, .table-info).required .validators {
+.crmEntityFormView .cell div:is(.info, .table-info).required div.validators {
   display: none;
 }
-.crmEntityFormView .cell.checkbox-cell :is(.info, .table-info) .validators {
+.crmEntityFormView .cell.checkbox-cell div:is(.info, .table-info) div.validators {
   display: none;
   clear: none;
+}
+/* preform bundle, both Bootstrap builds (.info in Bootstrap 3 is .table-info in Bootstrap 5): a check box stands
+   before its label on one line. These rules keep the recorded weight, so a site's rule wins or loses as it does hosted. */
+.crmEntityFormView .cell.checkbox-cell div:is(.info, .table-info) {
+  display: inline-block;
+  float: none;
+  clear: none;
+}
+.crmEntityFormView .cell.checkbox-cell div.control {
+  display: inline;
+  clear: none;
+}
+html[dir] .crmEntityFormView .cell.checkbox-cell div.control,
+html[dir] .crmEntityFormView .cell div.control span.checkbox {
+  float: inline-start;
+}
+html[dir] .crmEntityFormView .cell.checkbox-cell div:is(.info, .table-info) {
+  padding-inline-start: 20px;
+}
+.crmEntityFormView .cell div.control span.checkbox {
+  margin: 0;
+}
+html[dir] .crmEntityFormView .cell div.control span.checkbox input[type='checkbox'] {
+  margin-inline-start: 0;
+}
+.crmEntityFormView .cell.checkbox-cell label {
+  display: inline;
+  float: none !important;
+  clear: none;
+}
+.crmEntityFormView .cell label > label {
+  min-width: 125px;
+  margin-bottom: 0;
+}
+/* preform bundle: radio buttons stand beside their labels in normal weight. */
+.crmEntityFormView .cell.boolean-radio-cell input[type='radio'] {
+  vertical-align: top;
+}
+html[dir] .crmEntityFormView .cell.boolean-radio-cell input[type='radio'] {
+  margin-block: 2px 5px;
+  margin-inline: 10px 5px;
+}
+html[dir] .crmEntityFormView .cell.boolean-radio-cell input[type='radio']:first-child {
+  margin-inline-start: 0;
+}
+html[dir] .crmEntityFormView .cell.boolean-radio-cell .boolean-radio span:nth-child(2) input[type='radio'] {
+  margin-inline-start: 10px;
+}
+.crmEntityFormView .cell.boolean-radio-cell label:where(:not(.field-label)) {
+  display: inline;
+  float: none;
+}
+.crmEntityFormView .boolean-radio label {
+  font-weight: 400;
+}
+html[dir] .crmEntityFormView .cell .picklist input[type='radio'] {
+  margin-block: 2px 5px;
+  margin-inline: 0 5px;
+}
+.crmEntityFormView .cell .picklist label {
+  float: none;
+  font-weight: 400;
+}
+/* preform bundle: the space after each section, also after one that holds only a grid, and below its title. */
+.crmEntityFormView fieldset {
+  margin: 0 0 20px;
+  padding: 0;
+  border: 0 none;
+}
+.crmEntityFormView fieldset:empty {
+  margin: 0;
+}
+.crmEntityFormView .section-title {
+  margin-bottom: 5px;
+  border-bottom-width: 0;
+}
+.crmEntityFormView .section-title.show-bar {
+  padding-bottom: 4px;
+  border-bottom-width: 1px;
+}
+.crmEntityFormView .empty-cell {
+  padding: 0;
+}
+.crmEntityFormView .empty-cell:only-child {
+  display: none;
+}
+.crmEntityFormView :is(.state, .status) {
+  padding: 6px 12px;
+}
+.crmEntityFormView .tab-title {
+  border-bottom: 1px solid #eee;
+  text-rendering: optimizelegibility;
+}
+/* The lookup buttons keep the browser's button size, whatever a framework or site sets. */
+.clearlookupfield,
+.launchentitylookup {
+  font-size: revert !important;
+}
+h3.form-subgrid-heading {
+  font-family: 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.42857;
+}
+/* preform bundle: a validator text that stays laid out, such as a star that page script adds, is red. */
+.crmEntityFormView .cell div:is(.info, .table-info) div.validators {
+  color: red;
+}
+html[dir] .crmEntityFormView .cell div:is(.info, .table-info) div.validators {
+  margin: 0;
+  margin-inline-start: 3px;
 }
 :where(.crmEntityFormView .cell) .field-label {
   display: inline;
@@ -117,10 +221,10 @@
 :where(.crmEntityFormView .cell.checkbox-cell) .field-label {
   float: none;
 }
-:where(.crmEntityFormView) .form-control {
+/* Bootstrap's own control, for a page without Bootstrap. A text area has no height of its own: its rows give it. */
+:where(.crmEntityFormView .form-control) {
   display: block;
   width: 100%;
-  min-height: 34px;
   box-sizing: border-box;
   padding: 6px 12px;
   border: 1px solid #ccc;
@@ -128,22 +232,26 @@
   background: #fff;
   color: #333;
 }
-.crmEntityFormView textarea.form-control:where(:not([rows='1'])) {
-  min-height: 80px;
+:where(.crmEntityFormView .form-control:not(textarea)) {
+  min-height: 34px;
 }
 .modal-form .modal-body iframe {
-  display: block;
   width: 100%;
   border: 0;
   height: 700px;
 }
-.crmEntityFormView iframe.quickform {
+iframe.quickform {
   display: block;
   width: 100%;
   border: 0;
   height: 0;
 }
-:where(.crmEntityFormView) .form-control[readonly] {
+/* A quick view document fills its frame: Bootstrap's container gutters do not apply. */
+.container.quickform {
+  margin: 0;
+  padding: 0;
+}
+:where(.crmEntityFormView .form-control[readonly]) {
   background: #eee;
 }
 /* Bootstrap 3 sizes its 1% button cell through table layout. Keep the flex fallback below framework rules. */
@@ -162,7 +270,7 @@
   display: flex;
   align-items: center;
 }
-.crmEntityFormView .validation-summary {
+:where(.crmEntityFormView .validation-summary) {
   width: 100%;
   box-sizing: border-box;
   padding: 12px;
@@ -172,25 +280,31 @@
 }
 /* Narrow forms (frames) stack the cells; the empty zero cell stays hidden. */
 @media (max-width: 767px) {
-  .crmEntityFormView fieldset {
+  :where(.crmEntityFormView fieldset) {
     min-width: 0;
   }
-  .crmEntityFormView table.section {
-    display: block;
-    table-layout: fixed;
-  }
+  .crmEntityFormView table.section,
   .crmEntityFormView table.section > tbody,
   .crmEntityFormView table.section > tbody > tr,
-  .crmEntityFormView table.section > tbody > tr > td.cell:not(.zero-cell) {
+  .crmEntityFormView table.section > tbody > tr > td {
     display: block;
+  }
+  .crmEntityFormView .cell {
     width: 100%;
   }
   :where(.crmEntityFormView .tab) .tab-column {
-    float: none;
     display: block;
     /* The form writes the exported desktop width inline. */
     width: 100% !important;
     margin-bottom: 15px;
+  }
+  .crmEntityFormView .cell.empty-cell {
+    margin-bottom: 0;
+  }
+  .crmEntityFormView .tab .tab-column:last-child,
+  .crmEntityFormView .tab fieldset:last-child,
+  .crmEntityFormView .tab:last-child {
+    margin-bottom: 0;
   }
   :where(html[dir] .crmEntityFormView .tab) .tab-column:not(:first-child) {
     padding-inline-start: 0;
@@ -210,146 +324,1648 @@
   display: none;
 }
 /* Structural preform affordances. These are replaced with captured preform CSS. */
-.crmEntityFormView .info.required label:after,
-.entity-form .table-info.required label:after {
+/* preform bundle: the label block of a field only, not a subgrid's heading, and not on a read-only form.
+   A form without an exported layout has its fields in .form-group, not in a cell. */
+:where(:is(.crmEntityFormView:not(.readonly) .cell, .entity-form .form-group) > div:is(.info, .table-info).required)
+  label:after {
   content: ' *';
-  color: #a4262c;
+  color: red;
 }
-.entity-form .form-control[readonly]:not(.lookup),
-.form-readonly .form-control[readonly] {
+/* The page shell links Bootstrap before this file and the site's styles after it, so a fallback of the weight of
+   Bootstrap's .form-control[readonly] wins over Bootstrap and yields to a site's rule of two classes. */
+.form-control[readonly]:where(.entity-form :not(.lookup), .form-readonly *) {
   border-color: transparent;
   background: transparent;
   box-shadow: none;
   padding-left: 0;
   cursor: default;
 }
-.entity-grid td[data-th='Select'] [role='checkbox'] {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 1em;
-  height: 1em;
-  min-width: 1em;
-  border: 1px solid currentColor;
-  box-sizing: border-box;
-  vertical-align: middle;
+/* The check box of a grid row, which the icon font ticks. */
+span[role='checkbox'] {
+  display: block;
+  width: 18px;
+  height: 18px;
+  border: 1px solid #000;
+}
+:where(.entity-grid td[data-th='Select'] [role='checkbox']) {
   cursor: pointer;
 }
-.entity-grid td[data-th='Select'] [role='checkbox']:focus-visible {
+:where(.entity-grid td[data-th='Select'] [role='checkbox']:focus-visible) {
   outline: 2px solid #005fcc;
   outline-offset: 3px;
 }
 .entity-grid tr.selected > td {
   background: #d6f0f7;
 }
-.modal-lookup .modal-header,
-.modal-associate .modal-header {
-  position: relative;
+/* Bootstrap 3 marks the selected row with info. */
+.entity-grid .view-grid > table > tbody > tr.info > td {
+  background-color: #edebe9;
+  color: #323130;
+}
+.entity-grid .view-grid > table > tbody > tr.info > td > a {
+  color: #234bc5;
+}
+.entity-grid .view-grid > .table-hover > tbody > tr.info:hover > td {
+  background-color: #f3f2f1;
+  color: #323130;
+}
+/* Lookup and associate dialogs: a compact grid of a fixed height. Their frame has Bootstrap's look. These fallbacks have
+   no weight, so they apply only where the page has no Bootstrap rule. */
+.entity-lookup .view-grid,
+.entity-associate .view-grid {
+  width: 100%;
+  height: 300px;
+  max-height: 300px;
+  overflow: auto;
+  font-size: 85%;
+}
+.entity-associate .view-grid {
+  height: 260px;
+  max-height: 260px;
+}
+.entitylist-search {
+  width: 240px;
+}
+.view-pagination .pagination {
+  margin: 15px 0 0;
+}
+:where(.modal-lookup, .modal-associate) :where(.modal-header) {
   display: block;
-  padding: 16px;
+  padding: 15px;
 }
-.modal-lookup .modal-title,
-.modal-associate .modal-title {
-  font-size: 20px;
-  line-height: 1.4;
+:where(.modal-lookup, .modal-associate) :where(.modal-title) {
   margin: 0;
-  padding-right: 32px;
 }
-.modal-lookup .modal-header .close,
-.modal-associate .modal-header .close,
-.modal-lookup .modal-header .form-close,
-.modal-associate .modal-header .form-close {
-  position: absolute;
-  right: 16px;
-  top: 12px;
-  font-size: 24px;
+/* The close button of a platform dialog. */
+.form-close {
+  color: #666;
+  font-size: 21px;
+  font-weight: 700;
   line-height: 1;
-  padding: 4px;
+}
+button.form-close {
+  appearance: none;
+  padding: 0;
   border: 0;
   background: transparent;
+  cursor: pointer;
 }
-.modal-lookup .view-grid,
-.modal-associate .view-grid {
-  max-height: 300px;
-  overflow-y: auto;
+.form-close:focus,
+.form-close:hover {
+  color: #000;
+  opacity: 0.5;
+}
+html[dir='ltr'] .form-close {
+  float: right;
+  right: 3%;
+}
+html[dir='rtl'] .form-close {
+  float: left;
+  left: 3%;
+}
+/* The lookup and search buttons keep the browser's own button font size, whatever the site sets. */
+.clearlookupfield,
+.launchentitylookup,
+.btn-hg {
+  font-size: revert !important;
+}
+.container .fa {
+  line-height: inherit;
+}
+.modal h1 {
+  font-size: 21px;
 }
 @media (max-width: 600px) {
-  .modal-lookup .modal-dialog,
-  .modal-associate .modal-dialog {
+  :where(.modal-lookup, .modal-associate) :where(.modal-dialog) {
     margin: 8px;
     max-height: calc(100dvh - 16px);
   }
-  .modal-lookup .modal-content,
-  .modal-associate .modal-content {
+  :where(.modal-lookup, .modal-associate) :where(.modal-content) {
     max-height: calc(100dvh - 16px);
     display: flex;
     flex-direction: column;
   }
-  .modal-lookup .modal-body,
-  .modal-associate .modal-body {
+  :where(.modal-lookup, .modal-associate) :where(.modal-body) {
     min-height: 0;
     overflow: auto;
   }
-  .modal-lookup .modal-footer,
-  .modal-associate .modal-footer {
+  :where(.modal-lookup, .modal-associate) :where(.modal-footer) {
     flex-shrink: 0;
     flex-wrap: wrap;
-  }
-  .modal-lookup .view-grid,
-  .modal-associate .view-grid {
-    max-height: 40dvh;
   }
 }
 
 /* Structural form labels and readonly controls also apply inside narrow modal frames. */
-.crmEntityFormView .info label,
-.crmEntityFormView .table-info label {
+:where(.crmEntityFormView) .info label,
+:where(.crmEntityFormView) .table-info label {
   font-weight: 700;
 }
+/* A read-only control has the height that the site gives it; this one counts only without Bootstrap. */
+:where(.crmEntityFormView .form-control.readonly, .form-readonly .form-control):where(:not(textarea)) {
+  height: 34px;
+}
+:where(.crmEntityFormView .form-control:is(.readonly, [readonly][disabled]), .form-readonly .form-control) {
+  min-height: 0;
+}
+.crmEntityFormView .form-control.readonly,
+.crmEntityFormView .form-control[readonly][disabled],
 .form-readonly .form-control {
-  border-color: transparent;
-  background: transparent;
+  border: none;
+  background: 0 0;
   box-shadow: none;
   padding-left: 0;
   padding-right: 0;
-  cursor: default;
+  cursor: auto;
 }
-.form-readonly textarea.form-control {
+.crmEntityFormView .form-control:is(.readonly, [readonly][disabled]):focus,
+.form-readonly .form-control:focus {
+  outline: 5px auto -webkit-focus-ring-color;
+}
+.crmEntityFormView textarea.form-control:is(.readonly, [readonly][disabled]),
+.form-readonly .form-control:where(textarea) {
   resize: none;
 }
-.form-readonly select.form-control {
+.crmEntityFormView select.form-control.readonly,
+.form-readonly .form-control:where(select) {
   appearance: none;
   pointer-events: none;
   user-select: none;
 }
 /* Ordered step indicators are content lists, not the fixed-height Bootstrap progress bar. */
-ol.progress.list-group {
+ol.progress:where(.list-group) {
   height: auto;
-  overflow: visible;
   margin-bottom: 20px;
 }
-ol.progress.list-group .number {
+html[dir] ol.progress li span.number {
   padding-inline-end: 10px;
 }
-ol.progress.list-group.top,
-ol.progress.list-group.bottom {
+ol.progress:where(.list-group.top, .list-group.bottom) {
   display: flex;
   flex-direction: row;
 }
 @media (max-width: 767px) {
-  ol.progress.list-group.top,
-  ol.progress.list-group.bottom {
+  ol.progress:where(.list-group.top, .list-group.bottom) {
     flex-direction: column;
   }
 }
 
 /* Map search controls retain inline layout when Bootstrap no longer defines form-inline. */
-#entity-list-map-options.form-inline .form-control {
-  display: inline-block;
-  width: auto;
-  max-width: 100%;
-  vertical-align: middle;
+@media (min-width: 768px) {
+  :where(#entity-list-map-options).form-inline .form-control {
+    display: inline-block;
+    width: auto;
+    vertical-align: middle;
+  }
 }
 #entity-list-map-options {
   margin-bottom: 10px;
+}
+
+/* The calendar of a date field (datetimepicker-compat.js), with the measures of the platform's calendar: the same on
+   Bootstrap 3 and 5. Bootstrap's .dropdown-menu supplies the frame; the first rule stands in for it. */
+:where(.bootstrap-datetimepicker-widget) {
+  position: absolute;
+  z-index: 1000;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 6px 12px rgba(0, 0, 0, 0.175);
+}
+:where(.input-group.datetimepicker) {
+  position: relative;
+}
+.bootstrap-datetimepicker-widget {
+  list-style: none;
+}
+.bootstrap-datetimepicker-widget.dropdown-menu {
+  display: block;
+  width: 19em;
+  margin: 2px 0;
+  padding: 4px;
+}
+.bootstrap-datetimepicker-widget.wider {
+  width: 21em;
+}
+@media (min-width: 768px) {
+  .bootstrap-datetimepicker-widget.dropdown-menu.timepicker-sbs {
+    width: 38em;
+  }
+}
+/* Days and clock share the calendar: the open part has the class "in" in the platform's picker for Bootstrap 3 and
+ * "show" in the one for Bootstrap 5, the classes of their own collapse. */
+.bootstrap-datetimepicker-widget .collapse {
+  display: none;
+}
+.bootstrap-datetimepicker-widget .collapse:is(.in, .show) {
+  display: block;
+}
+/* The arrow that points at the field: a grey triangle below a white one. */
+.bootstrap-datetimepicker-widget.dropdown-menu:before,
+.bootstrap-datetimepicker-widget.dropdown-menu:after {
+  content: '';
+  position: absolute;
+  display: inline-block;
+  border: solid transparent;
+}
+.bootstrap-datetimepicker-widget.dropdown-menu:before {
+  left: 7px;
+  border-width: 0 7px;
+}
+.bootstrap-datetimepicker-widget.dropdown-menu:after {
+  left: 8px;
+  border-width: 0 6px;
+}
+.bootstrap-datetimepicker-widget.dropdown-menu.bottom:before {
+  top: -7px;
+  border-bottom: 7px solid rgba(0, 0, 0, 0.2);
+}
+.bootstrap-datetimepicker-widget.dropdown-menu.bottom:after {
+  top: -6px;
+  border-bottom: 6px solid #fff;
+}
+.bootstrap-datetimepicker-widget.dropdown-menu.top:before {
+  bottom: -7px;
+  left: 6px;
+  border-top: 7px solid rgba(0, 0, 0, 0.2);
+}
+.bootstrap-datetimepicker-widget.dropdown-menu.top:after {
+  bottom: -6px;
+  left: 7px;
+  border-top: 6px solid #fff;
+}
+.bootstrap-datetimepicker-widget.dropdown-menu.pull-right:before {
+  right: 6px;
+  left: auto;
+}
+.bootstrap-datetimepicker-widget.dropdown-menu.pull-right:after {
+  right: 7px;
+  left: auto;
+}
+.bootstrap-datetimepicker-widget ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+:where(.bootstrap-datetimepicker-widget table) {
+  border-collapse: collapse;
+}
+.bootstrap-datetimepicker-widget table {
+  width: 100%;
+  margin: 0;
+}
+.bootstrap-datetimepicker-widget :is(td, th) {
+  border-radius: 4px;
+  text-align: center;
+}
+/* As Bootstrap 3 has it; the table of a Bootstrap 5 site is a .table-sm with the space that its stylesheet gives. The
+ * rows of the clock stand in the table without a tbody, so neither rule reaches them (recorded 2027-01-01). */
+.bootstrap-datetimepicker-widget .table-condensed > :is(thead, tbody) > tr > :is(td, th) {
+  padding: 5px;
+}
+.bootstrap-datetimepicker-widget table th {
+  width: 20px;
+  height: 20px;
+  line-height: 20px;
+}
+.bootstrap-datetimepicker-widget table th.picker-switch {
+  width: 145px;
+}
+.bootstrap-datetimepicker-widget thead tr:first-child th {
+  cursor: pointer;
+}
+.bootstrap-datetimepicker-widget thead tr:first-child th:hover {
+  background: #eee;
+}
+.bootstrap-datetimepicker-widget table td {
+  width: 54px;
+  height: 54px;
+  line-height: 54px;
+}
+.bootstrap-datetimepicker-widget table td.day {
+  width: 20px;
+  height: 20px;
+  line-height: 20px;
+}
+.bootstrap-datetimepicker-widget table td.cw {
+  height: 20px;
+  color: #777;
+  font-size: 0.8em;
+  line-height: 20px;
+}
+.bootstrap-datetimepicker-widget.usetwentyfour td.hour {
+  height: 27px;
+  line-height: 27px;
+}
+.bootstrap-datetimepicker-widget table td:is(.day, .hour, .minute, .second):hover {
+  background: #eee;
+  cursor: pointer;
+}
+.bootstrap-datetimepicker-widget table td:is(.old, .new) {
+  color: #777;
+}
+.bootstrap-datetimepicker-widget table td.today {
+  position: relative;
+}
+.bootstrap-datetimepicker-widget table td.today:before {
+  content: '';
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: inline-block;
+  border: solid transparent;
+  border-width: 0 0 7px 7px;
+  border-top-color: rgba(0, 0, 0, 0.2);
+  border-bottom-color: #337ab7;
+}
+.bootstrap-datetimepicker-widget table td.active,
+.bootstrap-datetimepicker-widget table td.active:hover,
+.bootstrap-datetimepicker-widget table td span.active {
+  background-color: #337ab7;
+  color: #fff;
+  text-shadow: 0 -1px 0 rgba(0, 0, 0, 0.25);
+}
+.bootstrap-datetimepicker-widget table td.active.today:before {
+  border-bottom-color: #fff;
+}
+.bootstrap-datetimepicker-widget table td span {
+  display: inline-block;
+  width: 54px;
+  height: 54px;
+  margin: 2px 1.5px;
+  border-radius: 4px;
+  line-height: 54px;
+  cursor: pointer;
+}
+.bootstrap-datetimepicker-widget table td span:where(:not(.active)):hover {
+  background: #eee;
+}
+.bootstrap-datetimepicker-widget table :is(td, th).disabled,
+.bootstrap-datetimepicker-widget table :is(td, th).disabled:hover,
+.bootstrap-datetimepicker-widget table td span.disabled,
+.bootstrap-datetimepicker-widget table td span.disabled:hover {
+  background: none;
+  color: #777;
+  cursor: not-allowed;
+}
+.bootstrap-datetimepicker-widget .datepicker-decades .decade {
+  line-height: 1.8em !important;
+}
+.datepicker :is(.prev, .next, .picker-switch) > button,
+.bootstrap-datetimepicker-widget table td :is(.month, .year, .decade) > button {
+  border: 0;
+  background: transparent;
+}
+.datepicker :is(.prev, .next) > button {
+  padding: 0 !important;
+}
+.bootstrap-datetimepicker-widget tr td button {
+  padding: 2px !important;
+  border: 0;
+  background-color: #fff;
+  color: #000;
+}
+.bootstrap-datetimepicker-widget tr td:hover button {
+  background-color: #efefef;
+}
+.bootstrap-datetimepicker-widget tr td.active button,
+.bootstrap-datetimepicker-widget tr td.active:hover button {
+  background: #337ab7;
+  color: #fff;
+  forced-color-adjust: none;
+}
+.bootstrap-datetimepicker-widget tr td:is(.disabled, .disabled:hover) button {
+  background: transparent;
+  color: #777;
+}
+.bootstrap-datetimepicker-widget .picker-switch {
+  text-align: center;
+}
+.bootstrap-datetimepicker-widget .picker-switch td {
+  width: auto;
+  height: auto;
+  margin: 0;
+  padding: 0;
+  line-height: inherit;
+}
+.bootstrap-datetimepicker-widget .picker-switch td span {
+  width: 100%;
+  height: 2.5em;
+  line-height: 2.5;
+}
+.bootstrap-datetimepicker-widget a[data-action] {
+  padding: 16px 0 !important;
+}
+.bootstrap-datetimepicker-widget :is(.timepicker-hour, .timepicker-minute, .timepicker-second) {
+  width: 54px;
+  margin: 0;
+  font-size: 1.2em;
+  font-weight: 700;
+}
+.bootstrap-datetimepicker-widget a:is([data-action^='select'], [data-action^='show']) {
+  color: #000 !important;
+}
+.bootstrap-datetimepicker-widget button[data-action] {
+  padding: 6px;
+}
+/* The calendar symbol in the button of a date field. */
+.iconBorder {
+  border: 0;
+}
+html[dir='ltr'] .iconBorder {
+  padding: 4px 3px 3px 5px;
+}
+html[dir='rtl'] .iconBorder {
+  padding: 4px 5px 3px 3px;
+}
+
+/* The rules below were read from the two recorded preform bundles, which have them alike (audit of 2027-01). Each has the
+   weight it has there. What only one Bootstrap build has is in platform-chrome-bootstrap3.css or -bootstrap5.css. */
+html[dir] li a {
+  margin-inline-start: 3px;
+}
+.btn {
+  white-space: normal;
+}
+.btn-group .btn,
+.input-group-btn .btn {
+  white-space: nowrap;
+}
+select.btn-select,
+.tooltip:is(.left, .right) .tooltip-arrow {
+  display: none;
+}
+td:first-child .tooltip.right {
+  margin-top: 20px;
+  margin-left: -5px;
+}
+td:first-child .tooltip.left {
+  margin-top: 20px;
+  margin-right: -5px;
+}
+/* Text for a screen reader only. */
+.loading-text {
+  position: fixed;
+  top: -9999px;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+html[dir] .loading-text {
+  inset-inline-start: -9999px;
+}
+.hidden-tooltip {
+  position: absolute;
+  top: auto;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+/* Lists and subgrids. A message is hidden until the grid script shows it. */
+.notifications {
+  display: none;
+  margin-top: 20px;
+  margin-bottom: 20px;
+}
+.entity-grid {
+  overflow-y: visible;
+}
+.entity-grid .message {
+  display: none;
+  margin: 20px 0;
+}
+.view-loading {
+  margin: 15px 0;
+}
+html[dir] .entity-grid .action-link {
+  margin-inline-start: 5px;
+}
+html[dir] .entity-grid .action-link:first-child {
+  margin-inline-start: 0;
+}
+.grid-actions {
+  margin-bottom: 9px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid #eee;
+}
+html[dir] .grid-actions :is(a, button).btn.action {
+  margin-inline-start: 10px;
+}
+.crmEntityFormView table.table td {
+  padding: 8px;
+}
+.pagination > li > :is(a, span) {
+  float: none;
+}
+.entitylist-filter-option-group {
+  vertical-align: top;
+}
+.entitylist-filter-option-group ul li[aria-hidden='true'] {
+  display: none;
+}
+.entitylist-filter-option-text {
+  width: 180px;
+}
+.filter-vertical .entitylist-filter-option-text {
+  width: 100%;
+}
+.entitylist-filter-option-group-box-overflow {
+  max-height: 210px;
+  overflow-y: auto;
+}
+#entity-list-map-locations {
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+@media (max-width: 767px) {
+  .pagination {
+    width: 100%;
+    overflow: auto;
+    white-space: nowrap;
+  }
+  .pagination > li > :is(a, span) {
+    display: inline-block;
+  }
+  .entity-grid .view-grid > table {
+    table-layout: auto;
+  }
+  /* A stacked table: each cell is a line that starts with its column's name. */
+  .table-fluid thead {
+    display: none;
+  }
+  .table-fluid :is(tr, td) {
+    display: block;
+    width: 100% !important;
+  }
+  .table-fluid tr {
+    overflow: hidden;
+    border-top: 0.3rem solid #ddd !important;
+  }
+  .table-fluid td {
+    vertical-align: top;
+    word-break: break-all;
+  }
+  html[dir] .table-fluid td {
+    padding-inline-start: 13rem !important;
+  }
+  .table-fluid td:before {
+    content: attr(data-th);
+    float: inline-start;
+    width: 12rem;
+    margin-inline-start: -12rem;
+    padding-inline-end: 1rem;
+    font-weight: 700;
+    word-break: normal;
+  }
+  .table-fluid td:after {
+    content: '';
+    display: table;
+    clear: both;
+  }
+  .table-fluid .dropdown.action > a {
+    width: 10rem;
+  }
+}
+
+.content-panel .list-group-item .list-group-item-text {
+  margin-top: 5px;
+  margin-bottom: 5px;
+}
+.content-panel .list-group-item .list-group-item-text p:last-child {
+  margin-bottom: 0;
+}
+.page-heading {
+  padding-top: 20px;
+}
+
+/* Lookup, associate and form dialogs. */
+.entity-lookup .message {
+  display: none;
+}
+:is(.entity-lookup, .entity-associate) .content-panel {
+  margin-top: 10px;
+  margin-bottom: 0;
+}
+.entity-lookup .view-loading,
+.entity-associate .view-loading,
+.form-loading {
+  position: fixed;
+  top: 35%;
+}
+.entity-lookup .view-loading {
+  top: 45%;
+}
+html[dir] :is(.entity-lookup, .entity-associate) .view-loading,
+html[dir] .form-loading {
+  inset-inline-start: 45%;
+}
+.entity-associate .selected-records {
+  height: 65px;
+  overflow-y: scroll;
+}
+.control .input-group .form-control.lookup {
+  float: none;
+}
+.modal h2 {
+  font-size: 18px;
+}
+.modal-body textarea {
+  float: none !important;
+  height: 150px;
+}
+.modal-add-file .modal-dialog .modal-content :is(.modal-header, .modal-body),
+.modal-add-file .modal-dialog .modal-content > .modal-footer {
+  padding: 21px !important;
+}
+.padding-destinationfile {
+  padding-top: 7px;
+}
+.margin-addfile {
+  margin-top: 15px;
+}
+
+/* Form messages and fields. */
+html[dir] div.message:is(.success, .error) {
+  padding-block: 9px;
+  padding-inline: 14px 39px;
+}
+div.message.success {
+  margin-bottom: 18px;
+}
+div.message.error {
+  margin-bottom: 20px;
+}
+span.crmEntityFormView {
+  display: block;
+}
+.crmEntityFormView .validation-summary h2 {
+  margin: 0 0 1em;
+  padding: 0;
+  font-size: 1.2em;
+}
+.crmEntityFormView .validation-summary ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.crmEntityFormView .validator-text {
+  color: red;
+}
+html[dir] .crmEntityFormView .validator-text {
+  margin: 0;
+  margin-inline-start: 3px;
+}
+.crmEntityFormView div.description {
+  margin-top: -2px;
+  margin-bottom: 2px;
+}
+.crmEntityFormView div.description.below {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+html[dir] .crmEntityFormView div.description.right {
+  float: inline-end;
+}
+.crmEntityFormView textarea[readonly] {
+  display: block !important;
+}
+:is(.crmEntityFormView select.form-control.readonly, .form-readonly select.form-control) option {
+  padding-left: 0;
+  padding-right: 0;
+}
+.crmEntityFormView .money .input-group.readonly > .input-group-addon,
+.form-readonly .money .input-group > .input-group-addon {
+  padding-left: 0;
+  padding-right: 0;
+  border: none;
+  background: none;
+}
+.entity-form .notes-cell .info {
+  display: block;
+  font-size: 15px;
+}
+.form-custom-actions {
+  margin-bottom: 20px;
+}
+.form-custom-actions .btn,
+.gap-between-vertical-element {
+  margin-top: 5px;
+}
+.form-custom-actions .dropdown-menu {
+  margin-top: -3px;
+}
+@media screen and (min-width: 768px) {
+  html[dir='rtl'] :is(#EntityFormPanel, #WebFormPanel) > div.form-custom-actions > .col-sm-6 {
+    float: left !important;
+  }
+}
+.listStyleTypeNone > ul {
+  margin: 0;
+  padding: 0;
+  list-style-type: none;
+}
+/* A line parts the first quick view cell from the next. */
+html[dir] .crmEntityFormView .cell.crmquickform-cell:first-child {
+  border-inline-end: 1px solid #b3b3b3;
+}
+@media (max-width: 767px) {
+  .crmEntityFormView table.section > :is(thead, tfoot),
+  .crmEntityFormView table.section > :is(thead, tfoot) > tr,
+  .crmEntityFormView table.section > :is(thead, tfoot) > tr > :is(th, td),
+  .crmEntityFormView table.section > tbody > tr > th {
+    display: block;
+  }
+}
+/* Choices in a row, and the matrix, rank and sum questions. */
+html[dir] .crmEntityFormView .cell .picklist.horizontal span:not(:first-child) input[type='radio'] {
+  margin-inline-start: 10px;
+}
+html[dir='rtl'] .crmEntityFormView .cell .picklist.horizontal input[type='radio'] {
+  margin-left: 10px;
+  margin-right: 10px;
+}
+html[dir='rtl'] .crmEntityFormView .cell .picklist input[type='radio']:first-child {
+  margin-right: 0;
+}
+.crmEntityFormView .picklist.horizontal.labels-top label {
+  display: block;
+}
+.crmEntityFormView .picklist.horizontal.labels-top td {
+  text-align: center;
+}
+html[dir] .crmEntityFormView .picklist.horizontal.labels-top td {
+  padding-inline-end: 20px;
+}
+.crmEntityFormView .cell.picklist-matrix-cell {
+  padding: 0;
+}
+.crmEntityFormView .picklist-matrix-cell div:is(.info, .table-info) {
+  width: 250px;
+}
+html[dir] .crmEntityFormView .picklist-matrix-cell div:is(.info, .table-info) {
+  float: inline-start;
+}
+html[dir='rtl'] .crmEntityFormView .picklist-matrix-cell div.control {
+  float: right;
+}
+.crmEntityFormView .picklist-matrix-cell div.control .picklist label {
+  display: block;
+  height: 1px;
+  padding-top: 1px;
+  overflow: hidden;
+}
+.crmEntityFormView table.section tr:first-child .picklist-matrix-cell div:is(.info, .table-info) {
+  padding-top: 18px;
+  vertical-align: bottom;
+}
+.crmEntityFormView table.section tr:first-child .picklist-matrix-cell div.control {
+  margin-top: -10px;
+  padding-top: 10px;
+}
+.crmEntityFormView table.section tr:first-child .picklist-matrix-cell div.control .picklist label {
+  height: auto;
+  padding-top: 0;
+}
+.crmEntityFormView .cell:is(.rank-order-cell, .stack-rank-cell) {
+  padding: 0 0 3px;
+}
+.crmEntityFormView .rank-order-cell div:is(.info, .table-info) {
+  width: 150px;
+  padding-top: 3px;
+}
+.crmEntityFormView .stack-rank-cell div:is(.info, .table-info) {
+  width: 150px;
+  margin-top: 9px;
+}
+.crmEntityFormView :is(.rank-order-cell, .stack-rank-cell) div.control {
+  clear: none;
+  width: 100px;
+}
+html[dir] .crmEntityFormView :is(.rank-order-cell, .stack-rank-cell) div.control,
+html[dir] .crmEntityFormView .sr-cell {
+  float: inline-start;
+}
+html[dir] .crmEntityFormView :is(.rank-order-cell, .stack-rank-cell) .validator-text {
+  padding: 0;
+  padding-inline-start: 3px;
+}
+.crmEntityFormView .sr-cell {
+  margin-top: 5px;
+  margin-bottom: 5px;
+  padding: 2px 25px;
+  border: 1px solid #000;
+  line-height: 1.8em;
+}
+.crmEntityFormView .sr-cell:hover {
+  background: #36566b;
+  color: #fff;
+  cursor: pointer;
+}
+.crmEntityFormView .selected-cell {
+  background: #014083;
+  color: #fff;
+}
+
+/* File and image fields. */
+.crmEntityFormView #NewAttachFileLabel,
+.container-filelink-delete,
+.file-control-container,
+.div-for-image-input {
+  display: flex;
+}
+html[dir] :is(.container-file-input, .break-file-name, .btn-for-inputofimage) {
+  margin-inline-end: 10px;
+}
+.btn-for-file-input,
+.btn-for-image-input {
+  padding: 3px 10px !important;
+  font-family: inherit !important;
+  font-size: 14px !important;
+}
+.btnforimage {
+  height: 28px !important;
+  padding: 3px 10px !important;
+  font-size: 14px !important;
+}
+.btn-for-delete {
+  height: 28px !important;
+  padding: 3px 0 !important;
+  font-size: 14px !important;
+}
+html[dir] .iconforimage {
+  margin-inline-end: 6px;
+}
+.crmEntityFormView .image-inline {
+  margin-bottom: 5px;
+}
+.break-file-name {
+  padding-top: 3px;
+  word-break: break-word;
+}
+.break-image-name {
+  padding: 3px 0;
+}
+.file-name-container {
+  max-width: calc(100% - 70px);
+}
+.file-link-and-delete {
+  width: calc(100% - 110px);
+}
+.custom-button {
+  display: inline-flex;
+  justify-content: flex-start;
+  gap: 8px;
+  width: -webkit-fill-available;
+  max-width: 380px;
+  height: 30px;
+  margin-block: 5px;
+  margin-right: 8px;
+  border: none;
+  border-radius: 4px;
+  background-color: #f3f2f1;
+  box-shadow:
+    0 1px 2px 0 #00000024,
+    0 0 2px 0 #0000001f;
+}
+.file-info {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  margin-top: 12px;
+}
+.filename {
+  flex: 1;
+  min-width: 210px;
+  margin-top: 1px;
+  padding-left: 4px;
+  overflow: hidden;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.newdivforfileinfo {
+  padding-top: 10px;
+  padding-bottom: 20px;
+}
+.errordiv {
+  gap: 12px;
+  width: -webkit-fill-available;
+  margin-block: 10px;
+  padding: 5px;
+}
+/* The error dialog of a file field. */
+.errors {
+  overflow-y: hidden !important;
+  background-color: rgba(0, 0, 0, 0.5);
+}
+.error-modal-dialog {
+  position: relative;
+  bottom: 15%;
+  box-sizing: border-box;
+  width: 80%;
+  max-width: 455px;
+  margin-top: 25%;
+  background: #fff;
+}
+.modal-content-new {
+  box-sizing: border-box;
+  margin: 5px;
+  padding: 0 3%;
+  border: none;
+}
+.error-modal-header {
+  box-sizing: border-box;
+  padding: 16px 3%;
+  border: none;
+  background: #fff;
+  color: #323130;
+  font-size: 1.25rem;
+  text-align: left;
+}
+.error-modal-title {
+  margin: 5px;
+  font-weight: 700;
+}
+.error-modal-footer {
+  box-sizing: border-box;
+  height: 48px;
+  padding: 0 3%;
+  border: none;
+}
+
+/* Multistep progress. */
+ol.progress:is(.left, .right) {
+  margin-top: 20px;
+}
+ol.progress li.incomplete {
+  border: 1px solid transparent;
+  background: none;
+}
+div.progress {
+  height: 20px;
+  margin-bottom: 20px;
+  padding: 0;
+  overflow: hidden;
+  border-radius: 4px;
+  background-color: #f5f5f5;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+div.progress .bar.zero {
+  color: #0f0f0f;
+  text-indent: 10px;
+  text-shadow: none;
+}
+div.progress-numeric {
+  margin: 20px 0;
+  padding: 10px;
+  border: 1px solid #f0f0f0;
+  border-radius: 10px;
+  background: #fdfefd;
+  font-weight: 700;
+  list-style: none;
+}
+html[dir='ltr'] div.progress-numeric {
+  box-shadow: 3px 3px 3px 0 #ccc;
+}
+html[dir='rtl'] div.progress-numeric {
+  box-shadow: -3px 3px 3px 0 #ccc;
+}
+div.progress-numeric span.number {
+  display: inline-block;
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background-color: #e0e0e0;
+  color: #fff;
+  font-size: 1.6em;
+  line-height: 40px;
+  text-align: center;
+  vertical-align: middle;
+}
+@media (max-width: 767px) {
+  ol.progress:is(.left, .right) {
+    margin-top: 0;
+  }
+}
+
+/* Notes and timeline. */
+:is(.entity-notes, .entity-timeline) .message {
+  display: none;
+}
+.entity-notes .note {
+  margin-bottom: 20px;
+  padding-top: 19px;
+  border-top: 1px solid #ddd;
+}
+.entity-notes .note:first-child {
+  padding-top: 0;
+  border-top: none;
+}
+html[dir] .entity-notes .note .metadata {
+  text-align: end;
+}
+html[dir] .entity-notes .toolbar {
+  margin-inline-start: 10px;
+}
+html[dir] .entity-notes a.addnote {
+  float: inline-end;
+}
+.entity-notes ul.pagination {
+  margin: 0;
+}
+.entity-notes .attachment .link {
+  overflow: hidden;
+  overflow-wrap: break-word;
+}
+.note .attachment .img {
+  padding: 0;
+}
+html[dir] .note .attachment .img {
+  padding-inline-end: 15px;
+}
+:is(.entity-notes, .note) .attachment .img .thumbnail img {
+  width: auto;
+  height: auto;
+  max-width: 100px;
+  max-height: 100px;
+}
+.note .attachment .img .thumbnail,
+.entity-notes .modal .attachment .thumbnail {
+  margin-bottom: 0;
+}
+.entity-notes .modal .attachment {
+  margin-bottom: 20px;
+}
+.entity-notes .modal .attachment .img {
+  margin-bottom: 10px;
+  padding: 0;
+}
+.entity-notes .modal .attachment .link {
+  width: 100%;
+  padding: 0;
+}
+@media (max-width: 767px) {
+  .entity-notes .note :is(.metadata, .toolbar) {
+    margin-bottom: 20px;
+  }
+  .entity-notes .note .toolbar {
+    float: none;
+  }
+  html[dir] .entity-notes .note .toolbar {
+    margin-inline-start: 0;
+  }
+  html[dir] .entity-notes .note .metadata {
+    text-align: start;
+  }
+  .entity-notes ul.pagination {
+    margin-top: 10px;
+  }
+}
+.entity-timeline .note .row .col-sm-3 {
+  width: 20%;
+}
+html[dir] .entity-timeline .note .row .col-sm-3 {
+  padding-inline-start: 30px;
+}
+.entity-timeline .note .row .header {
+  padding-top: 20px;
+}
+.entity-timeline .note .row .header .metadata :is(.createdby, .modifiedon, .postedon) {
+  padding-bottom: 10px;
+  font-size: 12px;
+}
+.entity-timeline .note .row .content {
+  padding-top: 20px;
+  padding-bottom: 16px;
+}
+.entity-timeline .note .row .content :is(.cc, .from, .requiredattendees, .subject, .description) {
+  font-size: 15px;
+}
+.entity-timeline .note .row .content .subject {
+  padding-top: 16px;
+  padding-bottom: 16px;
+}
+.entity-timeline .note .row .content .description {
+  overflow-wrap: break-word;
+}
+.entity-timeline .message:is(.notes-empty, .notes-error, .notes-access-denied) {
+  padding-top: 50px;
+}
+
+/* The jQuery UI dialog (jqueryui-dialog-compat.js): the theme that the preform bundle includes. */
+.ui-widget {
+  font-family: Verdana, Arial, sans-serif;
+  font-size: 1.1em;
+}
+.ui-widget :is(.ui-widget, button, input, select, textarea) {
+  font-size: 1em;
+}
+.ui-widget :is(button, input, select, textarea) {
+  font-family: Verdana, Arial, sans-serif;
+}
+.ui-widget-content {
+  border: 1px solid #aaa;
+  background: #fff;
+  color: #222;
+}
+.ui-widget-header {
+  border: 1px solid #aaa;
+  color: #222;
+  font-weight: 700;
+}
+.ui-corner-all {
+  border-radius: 4px;
+}
+.ui-helper-clearfix {
+  min-height: 0;
+}
+.ui-helper-clearfix:before,
+.ui-helper-clearfix:after {
+  content: '';
+  display: table;
+  border-collapse: collapse;
+}
+.ui-helper-clearfix:after {
+  clear: both;
+}
+.ui-widget-overlay {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  background: #aaa;
+  opacity: 0.3;
+}
+.ui-button {
+  position: relative;
+  display: inline-block;
+  margin-right: 0.1em;
+  padding: 0;
+  overflow: visible;
+  line-height: normal;
+  text-align: center;
+  text-decoration: none;
+  vertical-align: middle;
+  cursor: pointer;
+}
+.ui-button:is(:hover, :active) {
+  text-decoration: none;
+}
+input.ui-button {
+  padding: 0.4em 1em;
+}
+.ui-front {
+  z-index: 100;
+}
+.ui-helper-reset {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  font-size: 100%;
+  line-height: 1.3;
+  list-style: none;
+  text-decoration: none;
+}
+:is(.ui-widget-content, .ui-widget-header) a {
+  color: #222;
+}
+button.ui-button-icon-only {
+  width: 2.4em;
+}
+.ui-icon {
+  display: block;
+  width: 16px;
+  height: 16px;
+  overflow: hidden;
+  text-indent: -99999px;
+}
+.ui-button-icon-only .ui-icon {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  margin-top: -8px;
+  margin-left: -8px;
+}
+/* The platform's icon is a picture that is not included here. */
+.ui-icon-closethick:before {
+  content: '\00d7';
+  float: left;
+  width: 16px;
+  font-size: 16px;
+  line-height: 16px;
+  text-indent: 0;
+}
+.ui-dialog {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 0.2em;
+  outline: 0;
+}
+.ui-dialog .ui-dialog-titlebar {
+  position: relative;
+  padding: 0.4em 1em;
+}
+/* A long title is cut with an ellipsis. */
+.ui-dialog .ui-dialog-title {
+  float: left;
+  width: 90%;
+  margin: 0.1em 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ui-dialog .ui-dialog-titlebar-close {
+  position: absolute;
+  top: 50%;
+  right: 0.3em;
+  width: 21px;
+  height: 20px;
+  margin: -10px 0 0;
+  padding: 1px;
+}
+.ui-dialog .ui-dialog-content {
+  position: relative;
+  padding: 0.5em 1em;
+  overflow: auto;
+  border: 0;
+  background: none;
+}
+.ui-dialog .ui-dialog-buttonpane {
+  margin-top: 0.5em;
+  padding: 0.3em 1em 0.5em 0.4em;
+  border-width: 1px 0 0;
+  text-align: left;
+}
+.ui-dialog .ui-dialog-buttonpane .ui-dialog-buttonset {
+  float: right;
+}
+.ui-dialog .ui-dialog-buttonpane button {
+  margin: 0.5em 0.4em 0.5em 0;
+}
+
+/* The tabs of jQuery UI (jqueryui-widgets-compat.js). */
+.ui-state-default,
+:is(.ui-widget-content, .ui-widget-header) .ui-state-default {
+  border: 1px solid #d3d3d3;
+  background: #e6e6e6;
+  color: #555;
+  font-weight: 400;
+}
+.ui-state-default a {
+  color: #555;
+  text-decoration: none;
+}
+.ui-state-active,
+:is(.ui-widget-content, .ui-widget-header) .ui-state-active {
+  border: 1px solid #aaa;
+  background: #fff;
+  color: #212121;
+  font-weight: 400;
+}
+.ui-state-active a {
+  color: #212121;
+  text-decoration: none;
+}
+.ui-corner-top {
+  border-top-left-radius: 4px;
+  border-top-right-radius: 4px;
+}
+.ui-corner-bottom {
+  border-bottom-right-radius: 4px;
+  border-bottom-left-radius: 4px;
+}
+.ui-tabs {
+  position: relative;
+  padding: 0.2em;
+  background: linear-gradient(to bottom, #fff, #c8c8c8);
+}
+.ui-tabs .ui-tabs-nav {
+  margin: 0;
+  padding: 0.2em 0.2em 0;
+}
+.ui-tabs .ui-tabs-nav li {
+  position: relative;
+  top: 0;
+  float: left;
+  margin: 1px 0.2em 0 0;
+  padding: 0;
+  border-bottom-width: 0;
+  list-style: none;
+  white-space: nowrap;
+}
+.ui-tabs .ui-tabs-nav li a {
+  float: left;
+  padding: 0.5em 1em;
+  text-decoration: none;
+  cursor: pointer;
+}
+.ui-tabs .ui-tabs-nav li.ui-tabs-active {
+  margin-bottom: -1px;
+  padding-bottom: 1px;
+}
+.ui-tabs .ui-tabs-nav li.ui-tabs-active a {
+  cursor: text;
+}
+.ui-tabs .ui-tabs-panel {
+  display: block;
+  padding: 1em 1.4em;
+  border-width: 0;
+  background: 0 0;
+}
+
+/* The search page: the result list, and the classes that a site's faceted search templates carry. */
+.facets,
+.sortoption {
+  display: block !important;
+}
+.search-results :is(.summary, h2) {
+  margin-bottom: 20px;
+  overflow-wrap: break-word;
+}
+.search-results li > :is(.title, h3) {
+  margin-bottom: 0;
+}
+.search-results ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.search-results li {
+  margin-bottom: 20px;
+}
+.search-results li .fragment {
+  margin: 0;
+}
+.search-results :is(.highlight, .querytext) {
+  font-style: normal;
+}
+.search-results .highlight {
+  background-color: #fffcac;
+}
+.search-results li h3 span {
+  margin-top: 4px;
+  font-size: 16px;
+}
+.search-results .related-article {
+  margin-top: 5px;
+}
+.search-results .page-header {
+  margin-top: 0;
+}
+.search-results .page-header h3 {
+  margin-top: -3px;
+}
+.search-results :is(.rating-result, .star-result) {
+  color: #b76000;
+}
+.search-results .star-result:before {
+  content: '\2606';
+  position: relative;
+  display: inline-block;
+  font-size: 20px;
+  font-weight: 400;
+}
+html[dir] .search-results .star-result:before {
+  padding-inline-end: 2px;
+}
+html[dir] .search-results .rating-result {
+  padding-inline-end: 5px;
+}
+.searchterm:before {
+  content: '“';
+}
+.searchterm:after {
+  content: '”';
+}
+.handlebars-search-container .loader {
+  padding-top: 50px;
+  text-align: center;
+}
+.facet-list-group {
+  margin: 0;
+  padding: 0;
+}
+.facet-view .panel-body {
+  padding-left: 0;
+  padding-right: 0;
+}
+.facet-list-group-item {
+  margin: 0;
+  padding: 2px 15px;
+  border: 1px solid transparent;
+  font-size: 15px;
+  list-style-type: none;
+  cursor: pointer;
+}
+.facet-list-group-item-title {
+  color: #000;
+  font-weight: 400;
+}
+html[dir] .facet-list-group-item-title {
+  padding-inline-start: 3px;
+}
+.facet-list-group-item.active,
+.facet-list-group-item.active .facet-list-group-item-title {
+  font-weight: 700;
+}
+.facet-list-group .facet-list-group-item:hover {
+  background-color: #c0ecfa;
+}
+.facet-list-group .facet-list-group-item:focus {
+  border: 1px solid #c0ecfa;
+}
+.facet-list-group-item-title-container {
+  overflow: hidden;
+}
+.facet-list-group-item-title-container.radio {
+  margin: 0;
+}
+html[dir] .rating-facet-group span.rating-star {
+  float: inline-start;
+}
+html[dir] .facet-clear-all {
+  margin-inline-start: 15px;
+}
+html[dir] .facet-view .btn {
+  margin-inline-start: 12px;
+}
+.facet-view .show-more,
+.facet-view.short-list .show-less,
+.facet-view.short-list .facet-list-group-item:nth-child(n + 6) {
+  display: none;
+}
+.facet-view.short-list .facet-list-group-item:nth-child(n + 6) ~ .show-more {
+  display: inline-block;
+}
+.facet-view.short-list .facet-list-group-item.active {
+  display: block;
+}
+
+/* Colours and sizes that both recorded preform bundles have alike (compared 2027-01-02), each with its weight there. */
+.alert-danger {
+  border-color: #f9f1f1;
+  background-color: #f9f1f1;
+  color: #000;
+}
+a:focus {
+  outline-offset: 0.13em;
+}
+.help-block {
+  color: #323130;
+}
+.help-block.error {
+  color: red;
+}
+.message span {
+  color: #323130 !important;
+}
+div.message:is(.success, .error) {
+  border-radius: 3px;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+div.message.success {
+  border-color: #d6e9c6;
+  background-color: #dff0d8;
+  color: #323130;
+}
+div.message.error {
+  border-color: #eed3d7;
+  background-color: #f2dede;
+  color: #b94a48;
+}
+.pagination > .active > a,
+.pagination > .active > a:is(:hover, :focus) {
+  background-color: #0d6efd !important;
+}
+.entitylist-filter-option-group .h4 {
+  display: block;
+}
+.entitylist-filter-option-date {
+  width: 210px;
+}
+.filter-vertical .entitylist-filter-option-date {
+  width: 100%;
+}
+.entitylist-filter-option-group-box-no-overflow {
+  max-height: 210px;
+}
+.close {
+  cursor: pointer;
+}
+.close:is(:focus, :focus-visible) {
+  outline: 3px solid #000;
+  outline-offset: 2px;
+  opacity: 1;
+}
+.form-close:is(:hover, :focus) {
+  text-decoration: none;
+  cursor: pointer;
+}
+.selected-view.dropdown-toggle:is(:hover, :focus) {
+  outline: 5px auto -webkit-focus-ring-color;
+}
+.validation-summary a {
+  color: #175f96 !important;
+}
+.validation-summary-errors a {
+  color: #175f96;
+}
+html[dir] :is(.entity-associate, .entity-lookup) .modal-footer .btn-primary .fa-spin {
+  margin-inline-end: 5px;
+}
+.input-group.date .input-group-addon,
+.btn-select .dropdown-menu li > a {
+  cursor: pointer;
+}
+.popover input {
+  margin-bottom: 10px;
+}
+.rcCaptchaAudioLink,
+.rcRefreshImage {
+  width: max-content;
+  text-decoration: underline;
+}
+.header-navbar {
+  z-index: auto;
+  margin: 0;
+  border-width: 1px 0;
+}
+.navbar-nav > li > a > img {
+  vertical-align: text-top;
+}
+/* The name that a screen reader adds to the button of the half day. */
+.bootstrap-datetimepicker-widget .btn[data-action='togglePeriod']:after {
+  content: 'Toggle AM/PM';
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  border: 0;
+}
+.bootstrap-datetimepicker-widget table td span.active {
+  forced-color-adjust: none;
+}
+@media (min-width: 768px) and (max-width: 991px) {
+  .header-navbar .username {
+    display: none;
+  }
+}
+.footer-bottom {
+  padding: 40px 0;
+}
+li.note-item {
+  margin: 10px 0;
+  padding: 0;
+}
+.page-metadata .xrm-editable-text {
+  margin-bottom: 40px;
+}
+.page-metadata .xrm-editable-text.no-value {
+  margin-bottom: 0;
+}
+/* The platform's star is a picture that is not included here. */
+.rating-star {
+  display: block;
+  margin: 0;
+  padding: 0;
+  font-size: 0;
+}
+.rating-star-empty,
+.rating-star-filled {
+  width: 16px;
+  height: 16px;
+}
+
+/* The documents of a record (entity-grid-compat.js). */
+.sharepoint-pagination .pagination,
+.sharepoint-breadcrumbs {
+  margin: 0;
+}
+.sharepoint-custom-icon {
+  display: inline-block;
+  max-width: 500px;
+  overflow: hidden;
+  text-decoration: none !important;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sharepoint-custom-underline :hover,
+a:hover span.sharepoint-custom-header {
+  text-decoration: underline !important;
+}
+@media (max-width: 992px) {
+  .sharepoint-custom-icon {
+    max-width: 450px;
+  }
+}
+@media (max-width: 767px) {
+  .sharepoint-custom-icon {
+    max-width: 200px;
+  }
 }

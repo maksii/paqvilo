@@ -225,8 +225,6 @@ async function fixture(
     port: 0,
     watch: false,
     observed: {
-      webTemplateResponseNewline: 'none',
-      pageErrorPresentation: customErrors ? 'generic-error' : 'diagnostic',
       ...(customErrors ? { requestValidation: 'aspnet-query' } : {}),
       evidence: 'invented fixture',
     },
@@ -245,8 +243,8 @@ async function fixture(
 
 test('language pages render their own template and form bindings and enforce their publishing state', async (t) => {
   const { get, dir } = await fixture(t);
-  assert.equal(await (await get('/visible/')).text(), 'english|form-english|wizard-english|list-english');
-  assert.equal(await (await get('/fr-FR/visible/')).text(), 'french|form-french|wizard-french|list-french');
+  assert.equal(await (await get('/visible/')).text(), 'english|form-english|wizard-english|list-english\r\n');
+  assert.equal(await (await get('/fr-FR/visible/')).text(), 'french|form-french|wizard-french|list-french\r\n');
   assert.equal((await get('/restricted/')).status, 200);
   const draft = await get('/fr-FR/restricted/');
   assert.equal(draft.status, 302);
@@ -563,8 +561,8 @@ test('an in-flight localized page is rendered from the sources reloaded during i
   }
   const raced = await inFlight;
   assert.equal(raced.status, 200);
-  assert.equal(await raced.text(), 'later French fixture');
+  assert.equal(await raced.text(), 'later French fixture\r\n');
   const refreshed = await get('/fr-FR/visible/');
   assert.equal(refreshed.status, 200);
-  assert.equal(await refreshed.text(), 'later French fixture');
+  assert.equal(await refreshed.text(), 'later French fixture\r\n');
 });

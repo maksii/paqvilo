@@ -1,9 +1,8 @@
-// @test-kind contract: the finding that names the cause of a failed Liquid query, and the former settings for how a tag runs
+// @test-kind contract: the finding that names the cause of a failed Liquid query
 // The fetchxml tag of a site without `observed` settings.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createPortalRenderer } from '../lib/liquid.mjs';
-import { observedRedundancies } from '../lib/observed-settings.mjs';
 import { createDiagnosticLog } from '../lib/runtime-diagnostics.mjs';
 import { joinedViewSite } from './support/joined-view-site.mjs';
 
@@ -129,23 +128,6 @@ test('a query that runs at its results tells the visitor nothing that the tag ke
   const [rows, total, names, granted] = (await site.get('/denied/')).body.trim().split('|');
   assert.deepEqual([rows, names, granted], ['0', '', 'false']);
   assert.ok(Number(total) <= 0, total);
-});
-
-test('the former settings for a failed query start a site, change nothing and are reported', async (t) => {
-  const source = `[${operator('q', 'x-one')}][${size('q')}]`;
-  for (const observed of [
-    { liquidFetchExecution: 'eager', liquidFetchErrorMessage: 'diagnostic' },
-    { liquidFetchExecution: 'lazy-query-drop', liquidFetchErrorMessage: 'target-invocation' },
-  ]) {
-    const site = await joinedViewSite(t, { observed, liquid: { failed: source } });
-    assert.equal((await site.get('/failed/')).body.trim(), `[][Liquid error: ${HOSTED}]`);
-    const reported = observedRedundancies({ ...observed, evidence: 'x' });
-    assert.deepEqual(
-      reported.map(({ code, setting }) => [code, setting]),
-      Object.keys(observed).map((setting) => ['OBSERVED_VALUE_REDUNDANT', setting]),
-    );
-    for (const { message } of reported) assert.match(message, /changes nothing: .*Delete this setting\.$/);
-  }
 });
 
 test('a host that knows the permissions of a query only from its answer still runs it once', async () => {

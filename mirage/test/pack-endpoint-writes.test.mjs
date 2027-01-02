@@ -9,13 +9,18 @@ import { signInHeaders } from '../testing.mjs';
 
 async function fixture(t, { enhanced = false } = {}) {
   let calls = 0,
-    escaped;
+    escaped,
+    readScope,
+    writeScope;
   const pack = {
     id: 'invented-writes',
     name: 'Invented writes',
     description: 'Invented local transaction fixture',
     matches: () => true,
     presets: () => ({}),
+    expressionOperators: {
+      storeScopeMatches: ({ storeScope }) => storeScope === readScope && storeScope === writeScope,
+    },
     endpoints: [
       {
         id: 'unit',
@@ -25,7 +30,8 @@ async function fixture(t, { enhanced = false } = {}) {
           body.targets ?? [
             { entity: 'x_item', operation: body.remove ? 'delete' : 'update', id: body.id, ifMatch: body.ifMatch },
           ],
-        handle: async ({ body, transaction }) => {
+        handle: async ({ body, transaction, storeScope }) => {
+          writeScope = storeScope;
           calls++;
           const work = transaction(async (records) => {
             escaped = records;
@@ -81,8 +87,10 @@ async function fixture(t, { enhanced = false } = {}) {
         id: 'read',
         methods: ['GET'],
         pattern: /^\/__sim\/invented-read$/,
-        handle: ({ res, transaction, write }) =>
-          res.end(JSON.stringify({ transaction: typeof transaction, write: typeof write })),
+        handle: ({ res, transaction, write, storeScope }) => {
+          readScope = storeScope;
+          res.end(JSON.stringify({ transaction: typeof transaction, write: typeof write }));
+        },
       },
     ],
   };
@@ -150,6 +158,7 @@ async function fixture(t, { enhanced = false } = {}) {
     call,
     calls: () => calls,
     escaped: () => escaped,
+    readScope: () => readScope,
     restart: async () => {
       await sim.close();
       sim = ownedClose(t, await createSimulator(options));
@@ -157,6 +166,26 @@ async function fixture(t, { enhanced = false } = {}) {
     persisted: () => readStateFile(options.stateFile),
   };
 }
+
+// @test-kind contract: a pack can key transient data by store across endpoint handlers and expression operators.
+test('one pack shares an opaque scope across handlers and operators until the store restarts', async (t) => {
+  const runtime = await fixture(t);
+  const visit = async () => {
+    const read = await fetch(runtime.sim.url + '/__sim/invented-read');
+    assert.equal(read.status, 200);
+    await read.text();
+    assert.equal((await runtime.call({ id: 'own', name: 'Updated' })).status, 200);
+    const scope = runtime.readScope();
+    assert.equal(typeof scope, 'object');
+    assert.ok(Object.isFrozen(scope));
+    assert.deepEqual(Reflect.ownKeys(scope), []);
+    assert.equal(runtime.sim.store.evaluate({ op: 'storeScopeMatches' }, {}), true);
+    return scope;
+  };
+  const first = await visit();
+  await runtime.restart();
+  assert.notEqual(await visit(), first);
+});
 
 test('pack writes reject unverified and foreign targets before invoking the handler and GET has no write capability', async (t) => {
   const { sim, call, calls } = await fixture(t);

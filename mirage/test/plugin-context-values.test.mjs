@@ -265,6 +265,56 @@ test('Backend choices writes require exact source type, Int32 values and declare
   assert.deepEqual(service.get('secondary', id).options, []);
 });
 
+// @test-kind contract: the local backend's own refusal of an object in a choice column, with the released code and text
+test('an object in a choice column is never a related row, also when a relationship has the name of the column', () => {
+  const single = { ...choiceField, type: 'picklist' };
+  const store = new DataStore({
+    state: {
+      version: 1,
+      mappings: {
+        widget: {
+          entitySet: 'widgets',
+          idColumn: 'widgetid',
+          fields: { options: choiceField, single },
+          relationships: {
+            options: { entity: 'secondary', from: 'widgetid', to: 'widget', many: true },
+            single: { entity: 'secondary', from: 'single', to: 'secondaryid', many: false },
+            parts: { entity: 'widget', from: 'widgetid', to: 'parent', many: true },
+          },
+        },
+        secondary: { entitySet: 'secondaries', idColumn: 'secondaryid', fields: {} },
+      },
+      tables: { widget: [{ widgetid: id }], secondary: [] },
+      permissions: [],
+      plugins: [],
+      settings: { permissionMode: 'enforce' },
+    },
+  });
+  const operations = ['read', 'create', 'update'];
+  const grants = [{ entity: 'widget', operations }];
+  const service = localOrganizationService(store, { ...profile, grants });
+  const before = store.snapshot();
+  const refused = (values, message) => {
+    for (const write of [
+      () => service.create('widget', values),
+      () => service.update('widget', id, values),
+      () => service.create('widget', { parts: [values] }),
+    ])
+      assert.throws(write, { code: 'LocalOrganizationServiceUnsupported', status: 501, message });
+    assert.deepEqual(store.snapshot(), before);
+  };
+  const released = /^Backend deep writes require an explicit security adapter\./;
+  for (const values of [
+    { options: { value: 1 } },
+    { single: { value: 1 } },
+    { single: [{ value: 1 }] },
+    { single: [1] },
+    { constructor: { value: 1 } },
+  ])
+    refused(values, released);
+  refused({ options: [{ value: 1 }] }, /source-valid Int32/);
+});
+
 test(
   'Original DLL receives stage-correct results and typed Target, images, SDK choices writes and reload',
   { skip: CLR_SKIP },

@@ -144,7 +144,8 @@ test('inspect of a portal site reads the Solutions of --solution-root', async (t
   fs.writeFileSync(file('solution/Entities/x_item1/Entity.xml'), '<Entity><Name>x_item1');
   const [selected, none] = await Promise.all([
     run('mirage', 'inspect', '--site', 'contoso', '--solution-root', './solution'),
-    run('mirage', 'inspect', '--site', 'contoso'),
+    // A declared data model, so that the finding about an undeclared one stays out.
+    run('mirage', 'inspect', '--site', 'contoso', '--data-model', 'standard'),
   ]);
   const report = JSON.parse(selected.stdout);
   assert.deepEqual(report.solutionLayers, ['ContosoGenerated']);

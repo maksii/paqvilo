@@ -22,7 +22,13 @@ export const CALLS = {
   'paqvilo/mirage': {
     'createSimulator(options)': (api, options) => api.createSimulator(options),
     'createMirageContext(options)': (api, options) => api.createMirageContext(options),
+    'checkCorrections(options)': (api, options) => api.checkCorrections(options),
+    'resolveObservedSettings(settings, options)': (api, options) => api.resolveObservedSettings({}, options),
+    'readProfileCorrections(settings, options)': (api, options) => api.readProfileCorrections({}, options),
     'preflight(options)': (api, options) => api.preflight(options),
+    'buildPlugins(options)': (api, options) => api.buildPlugins(options),
+    'buildDotnetProjects(options)': (api, options) => api.buildDotnetProjects(options),
+    'findDotnetSdk(options)': (api, options) => api.findDotnetSdk(options),
     'new DataStore(options)': (api, options) => new api.DataStore(options),
     'initialState(portal, options)': (api, options) => api.initialState({ records: [] }, options),
     'importSolutionData(roots, options)': (api, options) => api.importSolutionData([], options),
@@ -31,6 +37,8 @@ export const CALLS = {
     'discoverSolutionRoots(sourceDir, options)': (api, options, dir) => api.discoverSolutionRoots(dir, options),
     'resolveSolutionRoots(options)': (api, options) => api.resolveSolutionRoots(options),
     'loadSourceGraph(options)': (api, options) => api.loadSourceGraph(options),
+    'modelDrivenInventory(options)': (api, options) => api.modelDrivenInventory(options),
+    'resetState(options)': (api, options) => api.resetState(options),
     'discoverPacks(options)': (api, options) => api.discoverPacks(options),
     'presetLibrary(options)': (api, options) => api.presetLibrary(options),
     'readStateFile(file, options)': (api, options, dir) => api.readStateFile(path.join(dir, 'state.json'), options),
@@ -39,6 +47,7 @@ export const CALLS = {
     'migrateScenarioState(current, options)': (api, options) => api.migrateScenarioState({}, options),
     'loadProjectConfig(configFile, options)': (api, options, dir) =>
       api.loadProjectConfig(path.join(dir, 'mirage.project.yml'), options),
+    'loadCompanionServices(options)': (api, options) => api.loadCompanionServices(options),
   },
   'paqvilo/mirage/packs': {
     'activatePackDeniedRoutes(portal, options)': (api, options) => api.activatePackDeniedRoutes({}, options),
@@ -84,6 +93,8 @@ export const CALLS = {
   },
   'paqvilo/mirage/acceptance': {
     'runAcceptance(options)': (api, options) => api.runAcceptance(options),
+    'waitForRecords(readRows, query)': (api, options) =>
+      api.waitForRecords(() => assert.fail('the call read a table'), options),
     'verifyParity(options)': (api, options) => api.verifyParity(options),
     'compareReferenceContracts(options)': (api, options) => api.compareReferenceContracts(options),
     'observeContextLifecycle(context, options)': (api, options) => api.observeContextLifecycle(untouched, options),
@@ -166,6 +177,20 @@ export const CALLS = {
     'retrieveFetchXml(client, options)': (api, options) => api.retrieveFetchXml(untouched, options),
   },
 };
+/** The calls of both simulator handles that wait for work, make a token, or read or change the running state. */
+const SHARED_CALLS = {
+  'simulator.applyDataset(dataset, options)': [
+    'applyDataset',
+    (simulator, options) => simulator.applyDataset({ tables: {} }, options),
+  ],
+  'simulator.flowRuns(filters)': ['flowRuns', (simulator, options) => simulator.flowRuns(options)],
+  'simulator.settle(options)': ['settle', (simulator, options) => simulator.settle(options)],
+  'simulator.settle(options.companions)': ['settle', (simulator, options) => simulator.settle({ companions: options })],
+  'simulator.applicationToken(appId, options)': [
+    'applicationToken',
+    (simulator, options) => simulator.applicationToken('invented', options),
+  ],
+};
 /**
  * By declared type and call: how to call the methods of a returned object with nothing but `options` left open. `type` is
  * the declared type of the argument, for the type declaration tests; the entries of `Without` take no options object.
@@ -176,6 +201,7 @@ export const HANDLES = {
     'simulator.preflight(request)': ['preflight', (simulator, options) => simulator.preflight(options)],
     'simulator.reload(options)': ['reload', (simulator, options) => simulator.reload(options)],
     'simulator.sourcesSettled(options)': ['sourcesSettled', (simulator, options) => simulator.sourcesSettled(options)],
+    ...SHARED_CALLS,
     'simulator.signIn(contactId, options)': ['signIn', (simulator, options) => simulator.signIn('invented', options)],
   },
   'Mirage.StandaloneSimulator': {
@@ -183,6 +209,7 @@ export const HANDLES = {
     'simulator.preflight(request)': ['preflight', (simulator, options) => simulator.preflight(options)],
     'simulator.reload(options)': ['reload', (simulator, options) => simulator.reload(options)],
     'simulator.sourcesSettled(options)': ['sourcesSettled', (simulator, options) => simulator.sourcesSettled(options)],
+    ...SHARED_CALLS,
     'simulator.status(options)': ['status', (simulator, options) => simulator.status(options)],
   },
   'Mirage.TraceMethods': {
@@ -229,8 +256,11 @@ export const HANDLES = {
     'runtime.audit(filters)': ['audit', (runtime, options) => runtime.audit(options)],
     'runtime.exportAudit(filters)': ['exportAudit', (runtime, options) => runtime.exportAudit(options)],
     'runtime.diagnostics(filters)': ['diagnostics', (runtime, options) => runtime.diagnostics(options)],
+    'runtime.localResources(options)': ['localResources', (runtime, options) => runtime.localResources(options)],
+    'runtime.flowRuns(filters)': ['flowRuns', (runtime, options) => runtime.flowRuns(options)],
     'runtime.logs(options)': ['logs', (runtime, options) => runtime.logs(options)],
     'runtime.exportBundle(filters)': ['exportBundle', (runtime, options) => runtime.exportBundle(options)],
+    'runtime.reset(options)': ['reset', (runtime, options) => runtime.reset(options)],
     'runtime.signIn(context, options)': [
       'signIn',
       (runtime, options) =>

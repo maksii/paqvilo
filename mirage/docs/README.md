@@ -33,7 +33,12 @@ separate project, with evidence under ignored `.paqvilo/`.
   [recognized exports](data-packs.md#recognized-exports),
   [schema-directed datasets](data-packs.md#schema-directed-pack-datasets).
 - [Persona catalogues](persona-catalog.md): grouped personas, sign-in pickers, isolated contexts and scenarios.
-- [Deployment profiles](deployment-profiles.md): exported environment settings and profile selection.
+- [Deployment profiles](deployment-profiles.md): exported environment settings, profile selection and `mirage compare-profiles`.
+- [Comparison with the hosted site](hosted-comparison.md): `mirage capture-configuration` and `mirage compare-hosted`.
+- [Rows from the hosted site](hosted-data.md): content snippets and configuration tables, with `mirage capture-data` and
+  `mirage compare-data`.
+- [Corrections](corrections.md): local repairs of an exported portal, applied in memory and reported everywhere.
+- [Accepted findings](accepted-findings.md): known findings of the strict checks, each with a reason, that may stay.
 - [Configuration experiments](configuration-experiments.md): platform rules, site overrides, configuration presets.
 - [State storage](state-storage.md), [runtime performance](runtime-performance.md): large datasets, journals, concurrent
   writers, startup.
@@ -44,8 +49,9 @@ separate project, with evidence under ignored `.paqvilo/`.
 - [Liquid and portal rendering](liquid-parity.md): Liquid, configuration records, `observed` response settings, search,
   error pages and [golden-liquid conformance](liquid-parity.md#golden-liquid-conformance).
 - [Forms and lists](forms-lists-parity.md): native forms, lists and client behaviour.
-- [Platform resources](platform-resources.md): fallback platform styles, `mirage capture-shell` and single stylesheet or
-  snippet observations.
+- [Platform resources](platform-resources.md): fallback platform styles, `mirage capture-shell`, single stylesheet or
+  snippet observations, `mirage capture-web-files` for web files without content, and `localResources` with
+  `mirage local-resources` for external files.
 - [Content Security Policy](content-security-policy.md): the site's `HTTP/Content-Security-Policy` headers, script
   nonces and the loopback transport adaptation.
 - [HTTP transport and CORS](http-headers.md): the observed HSTS header, CORS for observed authored pages and the hosted
@@ -71,6 +77,7 @@ separate project, with evidence under ignored `.paqvilo/`.
   [Azure Table Storage](azure-tables-connector.md).
 - [Azure Functions](azure-functions.md): run a built .NET isolated-worker project with its HTTP, timer and Service Bus
   triggers.
+- [Builds of companion services](companion-builds.md): build the .NET projects that companion services run before a start.
 - [Messaging and outbox](messaging-and-outbox.md): local queues, dead-letter, email and Teams outbox.
 - [Azure SDK endpoints](azure-sdk-endpoints.md): Blob, Queue, Table and Service Bus on loopback for unmodified clients.
 - [Service fixtures](service-fixtures.md): disabled-by-default services (Power BI, AI Builder, Copilot, Dynamics).

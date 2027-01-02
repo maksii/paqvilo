@@ -986,21 +986,18 @@ function invoke(api, name, c, options) {
   });
 }
 
-function resolveApiInvocation(api, name, c, options, handlers, pluginTypes) {
-  const { store } = api;
-  const row = apiNamed(store, name);
-  if (!row) throw notFound(name);
-  if (c.method !== (row.isfunction ? 'GET' : 'POST'))
-    throw new DataError(`No HTTP resource was found that matches the request URI '${c.url}'.`, 404, 'NotFound', {
-      innerCode: '',
-      route: true,
-    });
-  if (row.executeprivilegename && !api.principals.privileges(c.user).has(row.executeprivilegename))
-    throw api.principals.deniedError(c.user, row.executeprivilegename, row.boundentitylogicalname ?? row.uniquename);
-  const inputs = checkParameters(store, row, c);
-  const properties = propertiesOf(store, row);
-  if (!properties.length && row.isfunction) throw notFound(name);
-  const registration = handlers.get(key(name)) ?? typeRegistration(store, row, pluginTypes);
+const lacksExecutePrivilege = (api, user, row) =>
+  Boolean(row?.executeprivilegename) && !api.principals.privileges(user).has(row.executeprivilegename);
+
+/** The privilege that a custom API asks of a user who lacks it, or null. */
+export function missingExecutePrivilege(api, user, name) {
+  const row = apiNamed(api.store, name);
+  return lacksExecutePrivilege(api, user, row) ? row.executeprivilegename : null;
+}
+
+// What runs the main operation of a custom API: a pack handler, the handler of its plug-in type or its original plug-in.
+function mainOperationOf(store, row, options, handlers, pluginTypes) {
+  const registration = handlers.get(key(row.uniquename)) ?? typeRegistration(store, row, pluginTypes);
   const original = !registration && !fxIdOf(row) ? clrRegistration(store, row, options) : null;
   if (
     row.plugintypeid &&
@@ -1017,6 +1014,24 @@ function resolveApiInvocation(api, name, c, options, handlers, pluginTypes) {
     );
   if (original?.descriptor && !original.step)
     throw new DataError(original.reason, 501, 'LocalPluginMainContextUnavailable');
+  return { registration, original };
+}
+
+function resolveApiInvocation(api, name, c, options, handlers, pluginTypes) {
+  const { store } = api;
+  const row = apiNamed(store, name);
+  if (!row) throw notFound(name);
+  if (c.method !== (row.isfunction ? 'GET' : 'POST'))
+    throw new DataError(`No HTTP resource was found that matches the request URI '${c.url}'.`, 404, 'NotFound', {
+      innerCode: '',
+      route: true,
+    });
+  if (lacksExecutePrivilege(api, c.user, row))
+    throw api.principals.deniedError(c.user, row.executeprivilegename, row.boundentitylogicalname ?? row.uniquename);
+  const inputs = checkParameters(store, row, c);
+  const properties = propertiesOf(store, row);
+  if (!properties.length && row.isfunction) throw notFound(name);
+  const { registration, original } = mainOperationOf(store, row, options, handlers, pluginTypes);
   return { row, inputs, properties, registration, original };
 }
 
@@ -1847,7 +1862,7 @@ function automatedOf(store) {
 function runAutomated(api, reported, c, mapping, { operation, data, existing }) {
   let message = operation;
   if (operation === 'upsert') message = existing ? 'update' : 'create';
-  if (!AUTOMATED.has(message) || !api.store.tableRows('fxexpression').length) return undefined;
+  if (!AUTOMATED.has(message) || !api.store.tableRows('fxexpression', { readOnly: true }).length) return undefined;
   const steps = automatedOf(api.store)
     .filter((row) => key(row.messagename) === message && key(row.entitylogicalname) === key(mapping.logicalName))
     .filter((row) => !pluginStepBypassed(fxLogic(api.store, row), c, api.diagnostic))
@@ -2086,7 +2101,10 @@ function operationOf(api, row, options) {
     // A bound function, like a bound action, runs with the reference of a row that does not exist (live cov3-operations-defs
     // 1797639826792 r3-temp-custom-api-bound-function-on-probe.missing-row: 200, Reply null).
     acceptsTargetReference: row.bindingtype === 1,
-    handle: (c) => invoke(api, name, c, options),
+    handle: (c) => {
+      api.store.noteOutsideEffect?.({ projectCode: true });
+      return invoke(api, name, c, options);
+    },
     // Resolves and validates the request (name, method, privilege, parameters) before it is queued in the background, so
     // a refused request is refused at once with no background operation (live cov11-cross 1797705353232
     // cross.respond-async-invalid-parameters: each invalid body answers as its twin without Prefer: respond-async).
@@ -2142,16 +2160,39 @@ function unknownMessage(store, message) {
   return error;
 }
 
+// The registered operation of a message: an action, else a function of the name.
+const registeredMessage = ({ registry }, { name, binding, entity }) =>
+  registry.find({ name, kind: 'action', binding, entity }) ??
+  registry.find({ name, kind: 'function', binding, entity });
+
+/**
+ * The error of a message that nothing handles, as its run fails with it, or null: no operation has the name (404), or the
+ * custom API has no local implementation (501). `entity` is the table of a bound action.
+ */
+export function unhandledMessage(api, { name, entity }) {
+  const { store } = api;
+  if (!registeredMessage(api, { name, binding: entity ? 'entity' : 'unbound', entity }))
+    return unknownMessage(store, name);
+  const row = apiNamed(store, name);
+  const options = executionConfigurations.get(store);
+  if (!row || !options) return null;
+  try {
+    mainOperationOf(store, row, options, options.handlers, options.pluginTypes);
+    return null;
+  } catch (error) {
+    if (error instanceof DataError) return error;
+    throw error;
+  }
+}
+
 function internalMessageContext(api, { principal, name, target = null, parameters = {} } = {}) {
   validateServiceProfile(principal);
   authorizeMessage(principal, name);
   // The registry holds bare names.
   const message = messageName(name);
-  const { store, registry } = api;
+  const { store } = api;
   const { binding, entity, row, mapping } = resolveInternalMessageTarget(store, principal, target);
-  const op =
-    registry.find({ name: message, kind: 'action', binding, entity }) ??
-    registry.find({ name: message, kind: 'function', binding, entity });
+  const op = registeredMessage(api, { name: message, binding, entity });
   if (!op) throw unknownMessage(store, message);
   const user = api.principals?.byId?.(principal.userId) ?? null;
   if (!user)

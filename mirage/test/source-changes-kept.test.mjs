@@ -145,15 +145,19 @@ test(
   },
 );
 
-test('a deleted row of a source stays deleted, and a change of an earlier version stays until the next change of the source', async (t) => {
+test('a deleted row of a source stays deleted, and a changed row that was there before its source stays until the next change of the source', async (t) => {
   const root = await directory(t, FILES);
   let org = await start(t, root);
   await org.call('DELETE', `savedqueries(${VIEW})`, undefined, 204);
   await org.call('PATCH', `systemforms(${FORM})`, { name: 'Own form' }, 204);
   await org.publish();
-  // A state of an earlier version has no note of what the source said.
+  // As a row that was there before its source, such as one of a data pack.
   await org.sim.store.transact((state) => {
-    delete (state ?? org.sim.store.state).dataverse.sourceSolutionComponents.overlays[`systemform/${FORM}`].from;
+    const notes = (state ?? org.sim.store.state).dataverse.sourceSolutionComponents;
+    for (const name of ['baseline', 'overlays']) {
+      notes[name] = { ...notes[name] };
+      delete notes[name][`systemform/${FORM}`];
+    }
   });
   const restart = async (from, to) => {
     await org.sim.close();

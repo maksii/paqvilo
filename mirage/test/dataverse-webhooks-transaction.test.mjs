@@ -149,7 +149,18 @@ async function hookedItems(t, answer) {
   const one = async (n) => (await (await f.request('GET', `/x_items(${ITEMS[n]})?$select=x_name`)).json()).x_name;
   const all = async () =>
     (await (await f.request('GET', '/x_items?$select=x_name&$orderby=x_itemid')).json()).value.map((row) => row.x_name);
-  return { ...f, rename, one, all };
+  const batch = (...items) =>
+    f.request('POST', '/$batch', {
+      requests: items.map(([n, x_name], index) => ({
+        id: String(index + 1),
+        method: 'PATCH',
+        url: `x_items(${ITEMS[n]})`,
+        headers: { 'content-type': 'application/json' },
+        body: { x_name },
+        atomicityGroup: 'g',
+      })),
+    });
+  return { ...f, rename, one, all, batch };
 }
 const nameOf = ({ InputParameters }) =>
   InputParameters.find(({ key }) => key === 'Target').value.Attributes.find(({ key }) => key === 'x_name').value;
@@ -197,4 +208,103 @@ test('a web hook reads and writes the organization before it answers', { timeout
   assert.equal(await site.rename(2, 'conflict'), 409);
   assert.deepEqual(seen, [200]);
   assert.deepEqual(await site.all(), ['outer', 'inner', 'first']);
+});
+
+/** `begun` resolves once a request waits for a row, with the end of that wait; `held()` tells whether one did. */
+function rowWait(t, store) {
+  const { claimRow } = store,
+    waits = Promise.withResolvers();
+  let held = false;
+  t.mock.method(store, 'claimRow', function (...row) {
+    const wait = claimRow.apply(this, row);
+    if (wait) {
+      held = true;
+      waits.resolve({
+        end: wait.then(
+          () => 'goes on',
+          (error) => error.code,
+        ),
+      });
+    }
+    return wait;
+  });
+  return { begun: waits.promise, held: () => held };
+}
+
+// @test-kind contract: a change set that a web hook sends back, and the hook of a write that a hook made, are answered at once as well (mirage/docs/dataverse-plugins.md)
+test(
+  'a change set of a web hook, and a hook behind a hook, never wait for the writer',
+  { timeout: 20_000 },
+  async (t) => {
+    const seen = [];
+    const site = await hookedItems(t, async (body, res) => {
+      const name = nameOf(body);
+      if (name === 'set')
+        seen.push((await (await site.batch([1, 'of the set'], [0, 'of the set'])).text()).includes('204'));
+      if (name === 'first') seen.push(['second', await site.rename(1, 'second')]);
+      if (name === 'second') seen.push(['third', await site.rename(2, 'third')]);
+      res.writeHead(200);
+      res.end();
+    });
+    const wait = rowWait(t, site.store);
+    assert.equal(await site.rename(0, 'set'), 409);
+    assert.deepEqual(seen.splice(0), [true]);
+    assert.deepEqual(await site.all(), ['of the set', 'of the set', 'old']);
+    // The hook of the second write changes the row of the first writer.
+    assert.equal(await site.rename(2, 'first'), 409);
+    assert.deepEqual(seen, [
+      ['third', 200],
+      ['second', 200],
+    ]);
+    assert.deepEqual(await site.all(), ['of the set', 'second', 'third']);
+    assert.equal(wait.held(), false);
+  },
+);
+
+// @test-kind contract: a page in a browser is no service that calls back, so its change of the row waits for the web hook and both are kept (mirage/docs/dataverse-plugins.md)
+test('a change that a page sends while a web hook is asked waits for it', { timeout: 20_000 }, async (t) => {
+  const asked = Promise.withResolvers(),
+    answers = Promise.withResolvers();
+  const site = await hookedItems(t, async (body, res) => {
+    if (nameOf(body) === 'first') {
+      asked.resolve();
+      await answers.promise;
+    }
+    res.writeHead(200);
+    res.end();
+  });
+  const wait = rowWait(t, site.store);
+  const first = site.rename(0, 'first');
+  await asked.promise;
+  const page = site.request('PATCH', `/x_items(${ITEMS[0]})`, { x_name: 'page' }, { origin: site.server.origin });
+  await wait.begun;
+  answers.resolve();
+  assert.deepEqual([await first, (await page).status], [200, 200]);
+  assert.deepEqual(await site.all(), ['page', 'old', 'old']);
+});
+
+// @test-kind contract: a request that waits for a row ends with the listener it came in by, and writes nothing later
+test('closing the service ends a request that waits for a row', { timeout: 20_000 }, async (t) => {
+  const asked = Promise.withResolvers(),
+    answers = Promise.withResolvers();
+  const site = await hookedItems(t, async (body, res) => {
+    asked.resolve();
+    await answers.promise;
+    res.writeHead(200);
+    res.end();
+  });
+  const wait = rowWait(t, site.store);
+  const first = site.rename(0, 'first').catch(() => 'closed');
+  await asked.promise;
+  const page = site
+    .request('PATCH', `/x_items(${ITEMS[0]})`, { x_name: 'page' }, { origin: site.server.origin })
+    .catch(() => 'closed');
+  const { end } = await wait.begun;
+  await site.server.close();
+  await Promise.all([first, page]);
+  // The web hook has not answered yet.
+  assert.equal(await end, 'HostEnded');
+  answers.resolve();
+  await site.store.transact(() => {});
+  assert.equal(site.store.tableRows('x_item')[0].x_name, 'first');
 });

@@ -496,12 +496,6 @@
     }
     return element.disabled === true;
   }
-  // The picker exposes a typed DateOnly as a calendar day. Both form transports send the
-  // round-trip control format to DateFormatValidator. Preserve direct script edits verbatim.
-  function postedDate(element) {
-    const value = element?.value;
-    return value && value === element.__simTypedDay ? value + 'T00:00:00.0000000' : value || null;
-  }
   function controlValue(field) {
     const element = document.getElementById(field.id);
     switch (field.control) {
@@ -522,7 +516,7 @@
       case 'number':
         return numberControlValue(element, field.decimalSeparator);
       case 'datetime':
-        return postedDate(element);
+        return element?.value || null;
       case 'richtext':
         return richTextControlValue(field, element);
       case 'pcf':
@@ -840,16 +834,6 @@
     // A form with the attach-file control keeps its multipart encoding (the files post with the page).
     if (outer.enctype !== 'multipart/form-data') outer.enctype = 'application/x-www-form-urlencoded';
     outer.action = target.href;
-    outer.addEventListener(
-      'formdata',
-      ({ formData }) => {
-        for (const input of outer.elements) {
-          if (!input.__simTypedDay || formData.get(input.name) !== input.__simTypedDay) continue;
-          if (formData.getAll(input.name).length === 1) formData.set(input.name, postedDate(input));
-        }
-      },
-      { once: true },
-    );
     HTMLFormElement.prototype.submit.call(outer);
   }
   /* NOSONAR */ function appendSubmittedField(config, field, values) {
@@ -917,6 +901,8 @@
     if (target.href === location.href) location.reload();
     else location.assign(target.href);
   }
+  // A later insert step holds the empty GUID: no record yet.
+  const savedRecordId = (input) => (/[1-9a-f]/i.test(input?.value ?? '') ? input.value : null);
   function completeNativeSubmission(form, config, result) {
     const outcome = result.outcome ?? {};
     const idInput = form.querySelector("input[type=hidden][id$='_EntityID']");
@@ -1004,7 +990,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', __RequestVerificationToken: tokenValue },
         body: JSON.stringify({
-          recordId: form.querySelector("input[type=hidden][id$='_EntityID']")?.value || null,
+          recordId: savedRecordId(form.querySelector("input[type=hidden][id$='_EntityID']")),
           stepId: config.stepId ?? null,
           action,
           ...(button?.dataset?.ppActionIndex != null ? { actionIndex: Number(button.dataset.ppActionIndex) } : {}),
@@ -1099,7 +1085,7 @@
       return;
     }
     const idInput = form.querySelector("input[type=hidden][id$='_EntityID']");
-    if (idInput && state.id && !idInput.value) idInput.value = state.id;
+    if (idInput && state.id && !savedRecordId(idInput)) idInput.value = state.id;
   }
   function postNativeSuccess(state) {
     const lookup =

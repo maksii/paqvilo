@@ -27,7 +27,10 @@ const RUNTIME_OPTIONS = [
   'additionalPortals',
   'deploymentProfile',
   'deploymentProfiles',
+  'corrections',
   'dataModel',
+  'authorizationModel',
+  'bootstrapVersion',
   'analysisLimits',
   'requirePortalSource',
   'importedSources',
@@ -49,6 +52,8 @@ const RUNTIME_OPTIONS = [
   'origin',
   'liveBridge',
   'allowLiveWrites',
+  'localOnly',
+  'enforcePermissions',
   'watch',
   'sourceWatcher',
   'sourceMaps',
@@ -79,6 +84,8 @@ const RUNTIME_OPTIONS = [
   'secrets',
   'localServices',
   'companionServices',
+  'companionOverrides',
+  'pluginRules',
   'canvas',
   'codeApps',
   'connectorScripts',
@@ -113,6 +120,7 @@ export const PORTAL_ENTRY_OPTIONS = Object.freeze([
   'setup',
   'configuredSettings',
   'startupProfile',
+  'companionOverrides',
   'personaContexts',
   'identityProvider',
   'liveBridge',
@@ -122,7 +130,10 @@ export const PORTAL_ENTRY_OPTIONS = Object.freeze([
   'head',
   'deploymentProfile',
   'deploymentProfiles',
+  'corrections',
   'dataModel',
+  'authorizationModel',
+  'bootstrapVersion',
   'publicOrigins',
   'observed',
   'operations',
@@ -139,7 +150,14 @@ export const PORTAL_ENTRY_OPTIONS = Object.freeze([
 export const SIMULATOR_OPTIONS = Object.freeze([...SELECTION_OPTIONS, ...RUNTIME_OPTIONS]);
 
 /** preflight takes the options of the runtime it reports on, and its own. */
-export const PREFLIGHT_OPTIONS = Object.freeze([...SIMULATOR_OPTIONS, 'scenario', 'strict', 'loadedPacks', 'lcid']);
+export const PREFLIGHT_OPTIONS = Object.freeze([
+  ...SIMULATOR_OPTIONS,
+  'selectedProfile',
+  'scenario',
+  'strict',
+  'loadedPacks',
+  'lcid',
+]);
 
 /** Refuses a name that has no effect in an entry of `additionalPortals`, as `options` itself is checked. */
 export function assertPortalEntries(call, options) {

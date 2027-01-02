@@ -207,14 +207,14 @@ test('an action that takes a Secret parameter as input journals its outputs and 
 test('a connector action in a loop journals one entry per occurrence and the run resumes after the loop', async (t) => {
   const definition = definitionOf();
   definition.actions.Pick = { type: 'Foreach', runAfter: {}, foreach: [1, 2], actions: { CallA: op('OpA') } };
-  definition.actions.Reply.inputs.body = { mode: "@parameters('mode')", last: "@body('CallA')" };
+  definition.actions.Reply.inputs.body = { mode: "@parameters('mode')", turns: "@body('CallA')" };
   const { runs, calls, start } = await setup(t, { definition });
   const first = await start();
   assert.deepEqual(Object.keys(runs.get(first.runId).journal).sort(), ['Pick/CallA', 'Pick/CallA#2']);
   assert.equal(runs.get(first.runId).notResumable, null);
   assert.deepEqual(await runs.resumeRun(first.runId, { status: 'Succeeded', outputs: {} }), {
     status: 200,
-    body: { mode: 'a', last: 'A' },
+    body: { mode: 'a', turns: ['A', 'A'] },
   });
   assert.deepEqual(calls, ['OpA', 'OpA'], 'both iterations replayed from the journal');
   assert.equal(runs.get(first.runId).status, 'Succeeded');

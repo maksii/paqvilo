@@ -110,20 +110,13 @@ test('a version 2 Dataverse identity stays bound across reseed and simulator reg
   );
 });
 
-test('a persisted simulator mapping updates its previous choice label and retires a prior tenant seed', () => {
+test('the seeded row of another tenant is retired', () => {
   const store = { state: emptyState() };
   const identities = [{ clientId: CLIENT, displayName: 'Fixture' }];
   const [before] = seedManagedIdentityRows(store, { tenantId: ADMIN, identities });
-  delete store.state.dataverse.seededManagedIdentityIds;
-  const field = store.state.mappings.managedidentity.fields.subjectscope;
-  field.options[1].label = 'EnvironmentScope';
   const rows = seedManagedIdentityRows(store, { tenantId: PACKAGE, identities });
-  assert.equal(field.options[1].label, 'EnviornmentScope');
   assert.equal(rows.length, 1);
   assert.notEqual(rows[0].managedidentityid, before.managedidentityid);
-  field.options[1].label = 'Custom scope';
-  seedManagedIdentityRows(store, { tenantId: PACKAGE, identities });
-  assert.equal(field.options[1].label, 'Custom scope');
 });
 
 test('a retired simulator id can be reused by an independently created Dataverse record', () => {

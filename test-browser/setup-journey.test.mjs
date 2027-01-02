@@ -249,6 +249,42 @@ async function openSetup(t, directory, server, viewport) {
 }
 const stageLink = (page, name) => page.getByRole('navigation', { name: 'Setup stages' }).getByRole('link', { name });
 
+test('All settings saves both Bootstrap versions as numbers and clears the setting again', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-bootstrap-'));
+  const file = path.join(directory, 'paqvilo.config.yml');
+  await fs.writeFile(file, YAML.stringify({ sites: { invented: { mirage: { runtime: { kind: 'power-pages' } } } } }));
+  const owner = ownedFixture(t);
+  owner.remove(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const server = await startSetupServer({ directory, processEnv: {} });
+  owner.add(() => server.close());
+  const page = await ownedSetupPage(owner, server.url);
+  await allSettings(page);
+  await page.goto(server.url + '#settings');
+  const form = page.locator('form[data-form=setting][data-key=bootstrapVersion]');
+  await form.waitFor({ state: 'attached' });
+  for (const [option, value] of [
+    ['5', 5],
+    ['3', 3],
+    ['', undefined],
+  ]) {
+    await form.evaluate((element) => {
+      for (let parent = element.closest('details'); parent; parent = parent.parentElement.closest('details'))
+        parent.open = true;
+    });
+    await form.locator('[name=value]').selectOption(option);
+    const saved = page.waitForResponse(
+      (response) => response.url().endsWith('/_setup/api/config') && response.request().method() === 'POST',
+    );
+    await form.getByRole('button', { name: 'Save setting bootstrapVersion', exact: true }).click();
+    const response = await saved;
+    assert.equal(response.ok(), true, await response.text());
+    await setupNotice(page, /^Saved\./);
+    const { mirage } = YAML.parse(await fs.readFile(file, 'utf8')).sites.invented;
+    assert.equal(mirage.bootstrapVersion, value);
+    assert.equal(await form.locator('[name=value]').inputValue(), option);
+  }
+});
+
 test('setup journey: template, stage rail, packs, setting editor, restart command and planned-to-live system map', async (t) => {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-journey-'));
   const server = await journeyServer(directory);
@@ -627,6 +663,51 @@ test('a delayed picker close leaves focus on Remove and cannot cancel a newly op
   assert.deepEqual(errors, []);
 });
 
+test('Exported files keeps the expected branch of untouched and renamed deployment profiles', async (t) => {
+  const dev = { pages: 'dev.yml', expectedBranch: 'main' };
+  const testProfile = { pages: 'test.yml', expectedBranch: { '*': 'release/*', scripts: ['main', 'stable'] } };
+  const deploymentProfiles = { default: 'dev', profiles: { dev, test: testProfile } };
+  const config = { sourceRoot: '.', sites: { demo: { source: 'site', mirage: { deploymentProfiles } } } };
+  const { page, form, read, errors } = await editFiles(t, config, false);
+  await form.locator('[name=profile-id]').last().fill('staging');
+  await form.locator('[name=profile-pages]').last().fill('staging.yml');
+  await saved(page, () => form.locator('[type=submit]').click());
+  assert.deepEqual((await read()).sites.demo.mirage.deploymentProfiles, {
+    default: 'dev',
+    profiles: { dev, staging: { ...testProfile, pages: 'staging.yml' } },
+  });
+  assert.deepEqual(errors, []);
+});
+
+test('a profile that extends another is a locked row, is kept by a save and fits a 320 px screen', async (t) => {
+  const inherited = 'contoso-acceptance-environment';
+  const deploymentProfiles = {
+    profiles: {
+      'contoso-development-environment': { pages: 'dev.deployment.yml' },
+      [inherited]: { extends: 'contoso-development-environment', environmentVariables: 'acceptance.json' },
+    },
+    default: inherited,
+  };
+  const config = { sourceRoot: '.', sites: { demo: { source: 'site', mirage: { deploymentProfiles } } } };
+  const { page, form, read, errors } = await editFiles(t, config, false);
+  const locked = form.locator(`[data-profile-locked="${inherited}"]`);
+  await locked.scrollIntoViewIfNeeded();
+  assert.equal(
+    (await locked.locator('p').innerText()).trim(),
+    `${inherited} extends contoso-development-environment; change it in the Settings file.`,
+  );
+  // Nothing of the row can be edited or removed here; it can still be the default.
+  assert.equal(await locked.locator('input[type=text], [data-remove-profile], [data-pick-file]').count(), 0);
+  assert.equal(await locked.getByRole('radio', { name: 'Use by default' }).isChecked(), true);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
+  await form.locator('[name=profile-pages]').fill('changed.deployment.yml');
+  await form.locator('[type=submit]').press('Enter');
+  await setupNotice(page, /saved/i);
+  deploymentProfiles.profiles['contoso-development-environment'].pages = 'changed.deployment.yml';
+  assert.deepEqual((await read()).sites.demo.mirage.deploymentProfiles, deploymentProfiles);
+  assert.deepEqual(errors, []);
+});
+
 test('catalogue profiles keep locked defaults, reject accidental deletion and restore discovered suggestions', async (t) => {
   const deploymentProfiles = {
     profiles: {
@@ -914,6 +995,28 @@ test('Quick Solution removal focuses the next entry or picker and keeps unsaved 
   assert.equal(await form.evaluate((n) => n.classList.contains('is-changed')), true);
   assert.deepEqual(await read(), config);
   assert.deepEqual(errors, []);
+});
+
+test('the data model choices of a new project fit a 320 px screen, for one website export and for two', async (t) => {
+  for (const names of [['first'], ['first', 'second']]) {
+    const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-narrow-'));
+    for (const name of names)
+      await fs.cp(path.join(root, 'examples/project/portal'), path.join(directory, name), { recursive: true });
+    const server = await startSetupServer({ directory, processEnv: {} });
+    const { page, errors } = await openSetup(t, directory, server, { width: 320, height: 568 });
+    await page.addInitScript(() => localStorage.setItem('paqvilo-setup-view', 'quick'));
+    await page.goto(server.url);
+    const choices = page.locator('[data-form=quick-create] select[name^=data-model]');
+    await choices.last().waitFor();
+    assert.equal(await choices.count(), names.length);
+    // The longest option must not set the width of the page.
+    await choices.evaluateAll((nodes) => {
+      for (const node of nodes)
+        node.add(new Option('A choice with a text that is longer than a narrow screen is wide'));
+    });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320, names.join(', '));
+    assert.deepEqual(errors, []);
+  }
 });
 
 test('settings document preserves inherited and shared paths when only personal script folders change', async (t) => {

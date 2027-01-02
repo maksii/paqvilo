@@ -83,6 +83,14 @@ export async function webFileSourcePaths(sourceDir, file, pathname, { realpath =
 }
 
 /**
+ * When the file of a web file was last changed (ms), the local equivalent of the modifiedon of the note that holds the
+ * content online: an export names the note (annotationid) without its dates. Null without a file: the bytes that a profile
+ * holds can be computed from other files, so no file tells their date.
+ */
+export const webFileModified = async (asset) =>
+  asset.file ? ((await fs.stat(asset.file).catch(() => null))?.mtimeMs ?? null) : null;
+
+/**
  * The bytes of a web file's source for a response. The reader refuses the bytes of a file that was replaced or
  * rewritten under it (a save, a checkout), so that read is made again; a file that keeps changing fails as before.
  * A file that is gone answers 404 (see webFileSourcePaths).

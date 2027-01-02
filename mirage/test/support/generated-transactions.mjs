@@ -22,6 +22,57 @@ export const seedState = () => {
   }
   return state;
 };
+// The same state with members in every part that holds no rows: single ones, lists and stores of entries.
+export const seedSections = () => {
+  const state = seedState();
+  state.dataverse = { ...state.dataverse, invented: { first: { value: 1 }, second: { value: 2 } } };
+  state.dataverse.diagnostics = [{ code: 'A' }, { code: 'B' }];
+  state.dataverse.files = { one: { blocks: [1] }, two: { blocks: [2] } };
+  state.dataverse.auditDetails = { one: { note: 1 }, two: { note: 2 } };
+  state.simulator = {
+    ...state.simulator,
+    invented: { value: 1 },
+    flowRuns: { one: { journal: { step: 1 } }, two: { journal: { step: 2 } } },
+  };
+  state.permissions = [
+    { id: 'one', entity: 't0' },
+    { id: 'two', entity: 't1' },
+  ];
+  return state;
+};
+// Where `sectionSteps` change something: the members of a container, by a path from the state.
+const SECTION_PATHS = [
+  [],
+  ['dataverse'],
+  ['simulator'],
+  ['dataverse', 'files'],
+  ['dataverse', 'auditDetails'],
+  ['dataverse', 'invented'],
+  ['simulator', 'flowRuns'],
+];
+// A change of one member below one of these containers: edited where it is, replaced, removed, added or read.
+function sectionStep(next) {
+  const pick = (list) => list[Math.floor(next() * list.length)],
+    path = pick(SECTION_PATHS),
+    kind = pick(['edit', 'edit', 'replace', 'remove', 'add', 'read']),
+    value = Math.floor(next() * 1000),
+    position = next();
+  // The parts that every state has are changed below, never removed or replaced.
+  const fixed = new Set(['tables', 'mappings', 'dataverse', 'simulator', 'version', 'settings']);
+  const apply = ({ state }) => {
+    const container = path.reduce((part, name) => part?.[name], state);
+    if (!container) return;
+    const names = Object.keys(container).filter((name) => !fixed.has(name) && typeof container[name] === 'object'),
+      name = names[Math.floor(position * names.length)];
+    if (kind === 'add') container['added' + (value % 3)] = { value };
+    else if (name === undefined || container[name] === null) return;
+    else if (kind === 'edit' && Array.isArray(container[name])) container[name].push({ value });
+    else if (kind === 'edit') container[name]['k' + (value % 3)] = { value };
+    else if (kind === 'replace') container[name] = Array.isArray(container[name]) ? [{ value }] : { value };
+    else if (kind === 'remove') delete container[name];
+  };
+  return { kind: `section-${kind}`, table: path.join('.') || 'state', apply };
+}
 
 // One generated step: a function that applies the same change to a target, { state, rowApi }. The store target reads
 // the state through the store on every step (the tracked contract); the model target is a plain object.
@@ -113,13 +164,14 @@ const modelTarget = (model) => ({
 });
 
 // One generated transaction: outer steps, SDK calls (savepoints) that commit or fail, then a commit or a failure.
-export function generateTransaction(next, { journaled }) {
+export function generateTransaction(next, { journaled, sections = false }) {
+  const step = (options) => (sections && next() < 0.6 ? sectionStep(next) : generateStep(next, options));
   const parts = [];
   for (let count = 1 + Math.floor(next() * 6); count > 0; count--) {
     if (next() < 0.3) {
-      const steps = Array.from({ length: 1 + Math.floor(next() * 3) }, () => generateStep(next, { rowApiOnly: true }));
+      const steps = Array.from({ length: 1 + Math.floor(next() * 3) }, () => step({ rowApiOnly: true }));
       parts.push({ sdk: steps, fails: next() < 0.4 });
-    } else parts.push({ step: generateStep(next, { rowApiOnly: journaled }) });
+    } else parts.push({ step: step({ rowApiOnly: journaled }) });
   }
   return { parts, fails: next() < 0.4 };
 }

@@ -23,7 +23,11 @@ const start = (t, options) =>
           { x_amount: { dataverseType: 'int' }, x_regionref: { dataverseType: 'lookup', targets: ['x_region'] } },
           { x_regionref: { entity: 'x_region', from: 'x_regionref', to: 'x_regionid', many: false } },
         ),
-        x_region: table('x_region'),
+        x_region: table(
+          'x_region',
+          {},
+          { x_region_orders: { entity: 'x_order', from: 'x_regionid', to: 'x_regionref', many: true } },
+        ),
       },
       tables: {
         x_order: [
@@ -48,6 +52,46 @@ test('a write that asks for the row or a version check says once which header th
     findings.map((finding) => [finding.severity, finding.table, finding.headers]),
     [['warning', 'x_order', ['If-Match', 'Prefer: return=representation']]],
   );
+});
+
+test('an object that is sent as a JSON string is refused, and one finding for each address names the setting', async (t) => {
+  const site = await start(t);
+  const reference = { '@odata.id': `/_api/x_regions(${REGION})` };
+  const link = `${order}/x_regionref/$ref`;
+  for (const body of [{ x_name: 'secret-1' }, { x_name: 'secret-2' }])
+    assert.equal((await site.portal('PATCH', order, JSON.stringify(body))).status, 400);
+  assert.equal((await site.portal('PUT', link, JSON.stringify(reference))).status, 400);
+  assert.equal(site.rows('x_order')[0].x_name, 'O1');
+  // A hosted site refuses these strings too, so there is nothing to say about the setting.
+  for (const text of ['text', '[]', '17']) assert.equal((await site.portal('PATCH', order, text)).status, 400);
+  const findings = await site.findings('WEBAPI_STRING_BODY_REFUSED');
+  assert.deepEqual(
+    findings.map((finding) => [finding.severity, finding.table, finding.path, finding.setting, finding.count]),
+    [
+      ['warning', 'x_order', '/_api/x_orders(<id>)', 'webApiRequestBody', 2],
+      ['warning', 'x_order', '/_api/x_orders(<id>)/x_regionref/$ref', 'webApiRequestBody', 1],
+    ],
+  );
+  assert.match(findings[0].message, /set observed\.webApiRequestBody to portal-classic/);
+  assert.doesNotMatch(JSON.stringify(findings), /secret-/);
+});
+
+test('a string body of a create through a navigation property names the table of the new row', async (t) => {
+  const site = await start(t);
+  const created = await site.portal('POST', `x_regions(${REGION})/x_region_orders`, JSON.stringify({ x_name: 'O3' }));
+  assert.equal(created.status, 400);
+  const [finding] = await site.findings('WEBAPI_STRING_BODY_REFUSED');
+  assert.equal(finding.table, 'x_order');
+  assert.match(finding.message, /Webapi\/x_order\/fields/);
+});
+
+test('with webApiRequestBody portal-classic the string is read, also for a $ref, without the finding', async (t) => {
+  const site = await start(t, { observed: { webApiRequestBody: 'portal-classic' } });
+  const reference = JSON.stringify({ '@odata.id': `/_api/x_regions(${REGION})` });
+  assert.equal((await site.portal('PATCH', order, JSON.stringify({ x_name: 'A' }))).status, 204);
+  assert.equal((await site.portal('PUT', `${order}/x_regionref/$ref`, reference)).status, 204);
+  assert.equal(site.rows('x_order')[0].x_name, 'A');
+  assert.deepEqual(await site.findings('WEBAPI_STRING_BODY_REFUSED'), []);
 });
 
 test('an $apply whose values the portal drops says so once and names the query that sends them', async (t) => {

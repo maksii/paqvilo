@@ -1401,6 +1401,63 @@ test('document management infers both SharePoint relationships with the recorded
   assert.equal(schema.documentRelationships, 1);
 });
 
+// @test-kind compatibility: Microsoft Learn, connection table reference (Dataverse and Dynamics 365), Many-to-One relationships: names, navigations and cascade; EntityMetadata.IsConnectionsEnabled says that a table has them
+test('tables with connections get both connection relationships where the connection table is in the sources', async (t) => {
+  const table = (name, enabled) => [
+    `Entities/${name}/Entity.xml`,
+    entityXml(name, {
+      set: `${name}s`,
+      full: true,
+      extra: `<IsConnectionsEnabled>${enabled}</IsConnectionsEnabled>`,
+    }),
+  ];
+  const files = {
+    ...Object.fromEntries([table('sample_linked', 1), table('sample_alone', 0), table('Goal', 0)]),
+    'Entities/sample_unsaid/Entity.xml': entityXml('sample_unsaid', { set: 'sample_unsaids', full: true }),
+    // Standard tables whose exported parts do not say whether connections are enabled.
+    ...Object.fromEntries(
+      ['Account', 'Incident', 'Position', 'SystemUser'].map((name) => [
+        `Entities/${name}/Entity.xml`,
+        entityXml(name, { attributes: attribute('sample_Other', 'nvarchar') }),
+      ]),
+    ),
+  };
+  const connection = {
+    'Entities/Connection/Entity.xml':
+      '<Entity><EntityInfo><entity Name="Connection" unmodified="1" /></EntityInfo></Entity>',
+  };
+  const connections = async (sources) => {
+    const { relationships } = buildSolutionSchema(await scanSolutionSources([await tree(t, sources)]));
+    return Object.values(relationships).filter((relationship) => relationship.referencingEntity === 'connection');
+  };
+  assert.deepEqual(await connections(files), []);
+  const found = await connections({ ...files, ...connection });
+  assert.deepEqual(
+    found
+      .map((r) => [r.schemaName, r.referencedEntity, r.referencingAttribute, r.referencingNavigation].join(' '))
+      .sort((a, b) => a.localeCompare(b, 'en')),
+    [
+      'account_connections1 account record1id record1id_account',
+      'account_connections2 account record2id record2id_account',
+      'incident_connections1 incident record1id record1id_incident',
+      'incident_connections2 incident record2id record2id_incident',
+      'position_connection1 position record1id record1id_position',
+      'position_connection2 position record2id record2id_position',
+      'sample_linked_connections1 sample_linked record1id record1id_sample_linked',
+      'sample_linked_connections2 sample_linked record2id record2id_sample_linked',
+      'systemuser_connections1 systemuser record1id record1id_systemuser',
+      'systemuser_connections2 systemuser record2id record2id_systemuser',
+    ],
+  );
+  const cascading = (name) => {
+    const { cascade } = found.find((relationship) => relationship.schemaName === name);
+    return Object.keys(cascade).filter((action) => cascade[action] === 'Cascade');
+  };
+  assert.deepEqual(cascading('account_connections1'), ['delete', 'merge']);
+  assert.deepEqual(cascading('sample_linked_connections2'), ['delete']);
+  assert.deepEqual(cascading('systemuser_connections1'), []);
+});
+
 test('a shared form parse keeps its table context separate from standalone XML', async (t) => {
   settleFileTimes(t);
   const relative = 'Entities/sample_item/FormXml/main/item.xml';
@@ -1745,9 +1802,9 @@ test('fixture indexes from Solutions and mappings check lookup targets and text 
     const lines = formatViolations(violations);
     assert.match(lines[0], /sample_item.sample_name.*101.*100.*e.g. a/);
     assert.match(lines[1], /sample_item.sample_parent.*contact.*sample_parent.*e.g. a/);
-    delete saved.tables.sample_item.constraints;
-    assert.deepEqual(schemaViolations(rows, saved), []);
     assert.equal(schemaViolations({ sample_item: [{ sample_unknown: 2 }] }, saved)[0].kind, 'unknown-column');
+    delete saved.version;
+    assert.throws(() => schemaViolations(rows, saved), /Build the index again/);
   }
 });
 

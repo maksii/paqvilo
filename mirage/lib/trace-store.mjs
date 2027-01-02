@@ -15,7 +15,6 @@ import { mergeTraceSettings, traceSettings } from './trace-settings.mjs';
 const REDACTED = '[redacted]';
 /** Every span status (D-R3-29): `running` until the span ends, then one of the other four. */
 export const SPAN_STATUSES = Object.freeze(['ok', 'error', 'denied', 'cancelled', 'running']);
-const DELIVERY_KINDS = new Set(['servicebus', 'eventhub', 'eventgrid']);
 /** The span kinds of the span model; the `kind` filter refuses any other value (docs/design/tracing.md). */
 export const SPAN_KINDS = Object.freeze([
   'http',
@@ -35,8 +34,9 @@ export const SPAN_KINDS = Object.freeze([
   'custom-api',
   'secret',
   'http-out',
-  ...DELIVERY_KINDS,
-  'webhook',
+  'servicebus',
+  'eventhub',
+  'eventgrid',
   'job',
   'workflow',
   'server-logic',
@@ -724,19 +724,10 @@ export function checkTraceFilters(filters = {}) {
   parseFilters(filters);
 }
 
-// Before 1.0.1 every messaging send was labelled webhook/webhooks. Keep saved filters working
-// in both stored queries and trace watch without double-counting sends in the statistics.
-export function traceValueMatches(key, value, filter) {
-  const actual = lower(value);
-  if (actual === filter) return true;
-  if (key === 'kind' && filter === 'webhook') return DELIVERY_KINDS.has(actual);
-  return key === 'module' && filter === 'webhooks' && actual === 'messaging';
-}
-
 function spanMatches(record, f, searchOf = searchText) {
   return (
-    (!f.kind || traceValueMatches('kind', record.kind, f.kind)) &&
-    (!f.module || traceValueMatches('module', record.module, f.module)) &&
+    (!f.kind || lower(record.kind) === f.kind) &&
+    (!f.module || lower(record.module) === f.module) &&
     (!f.operation || lower(record.operation) === f.operation) &&
     (!f.entity || f.entity.has(lower(record.entity))) &&
     (!f.recordId || (record.recordId !== null && idMatches(actorKey(record.recordId), f.recordId))) &&
@@ -1535,6 +1526,27 @@ export function createTraceStore({
       for (let span = spans.get(spanId); span; span = spans.get(recordOf(span).parentSpanId))
         chain.unshift(copy(recordOf(span)));
       return chain;
+    },
+    /**
+     * What runs below the span `spanId` now: for each innermost running span the chain `{ kind, name }` down to it.
+     * Asynchronous work is left out, because nothing waits for it.
+     */
+    running(spanId) {
+      const top = spans.get(spanId);
+      if (!top) return [];
+      const open = traceOf(top)
+        .spans.map(recordOf)
+        .filter(({ status }) => status === 'running');
+      const byId = new Map(open.map((record) => [record.spanId, record]));
+      const parents = new Set(open.map(({ parentSpanId }) => parentSpanId));
+      return open.flatMap((record) => {
+        if (parents.has(record.spanId)) return [];
+        const chain = [];
+        let at = record;
+        for (; at && at.spanId !== spanId && !at.async; at = byId.get(at.parentSpanId))
+          chain.unshift({ kind: at.kind, name: at.name });
+        return chain.length && at?.spanId === spanId ? [chain] : [];
+      });
     },
     /** Duration percentiles and counts by kind, module, entity, operation, actor and status, a timeline and the slowest and failed spans. */
     stats(filters = {}) {

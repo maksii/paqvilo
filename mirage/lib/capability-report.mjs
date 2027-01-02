@@ -3,6 +3,9 @@
 import { globMatcher } from './capability-registry.mjs';
 import { pluginBuildFindings, pluginReadinessRequirements } from './plugin-readiness.mjs';
 import { expectedKeys } from './close-matches.mjs';
+import { correctionRequirements } from './corrections-report.mjs';
+import { platformFactsReport } from './portal-facts.mjs';
+import { casesText, possibleModes } from './operation-keys.mjs';
 
 const PREFLIGHT_STATUSES = Object.freeze(['satisfied', 'missing', 'placeholder', 'unsupported', 'disabled', 'secret']);
 const LEVELS = ['inventory', 'contract', 'behaviour', 'native-qualified'];
@@ -31,9 +34,10 @@ export function scenarioSettings(value, label = 'scenario') {
 
 /** The preflight status of one operation catalogue item. */
 export function operationStatus(item) {
-  if (item.enabled === false || item.mode === 'disabled') return 'disabled';
+  if (item.enabled === false || possibleModes(item).every((mode) => mode === 'disabled')) return 'disabled';
   if (item.unsupported) return 'unsupported';
-  if (item.mode === 'placeholder' || item.mode === 'mock') return 'placeholder';
+  // A step with cases runs for some records; its message names them.
+  if (possibleModes(item).every((mode) => ['placeholder', 'mock', 'disabled'].includes(mode))) return 'placeholder';
   return 'satisfied';
 }
 
@@ -71,12 +75,17 @@ const modeSource = (item) => {
 function placeholderMessage(item, status) {
   if (status !== 'placeholder') return null;
   const reason = item.reason ? ` ${item.reason}` : '';
+  if (item.cases) return 'The plugin-step runs for no record.';
   return `The ${item.kind} answers through its ${item.mode}; it does not run.${reason}`;
 }
 
 /** Why an operation does not run as exported, or null. */
 export const operationMessage = (item, status = operationStatus(item)) =>
-  item.unsupported ? String(item.unsupported) : placeholderMessage(item, status);
+  item.unsupported
+    ? String(item.unsupported)
+    : [placeholderMessage(item, status), item.cases && `Its mode depends on the record: ${casesText(item)}.`]
+        .filter(Boolean)
+        .join(' ') || null;
 
 function addOperationRequirements(operations, push) {
   for (const item of operations) {
@@ -130,8 +139,9 @@ function addProbeRequirements(localServices, providers, push) {
 
 // A saved state that the loaded packs refuse stops the start, whatever the scope.
 function addStateRequirement(diagnostics, push) {
-  const refused = diagnostics.find((entry) => entry.code === 'STATE_RULE_UNLOADABLE');
-  if (refused)
+  for (const refused of diagnostics.filter(
+    ({ code, severity }) => severity === 'error' && code === 'STATE_RULE_UNLOADABLE',
+  ))
     push({
       id: 'state:pack-rules',
       kind: 'state',
@@ -245,6 +255,7 @@ export function buildPreflightReport({
   portal = null,
   scenario = null,
   strict = false,
+  corrections = null,
   diagnostics = [],
 } = {}) {
   const selected = scenarioSettings(scenario);
@@ -285,6 +296,7 @@ export function buildPreflightReport({
     dependents.set(row.id, requiredBy);
   }
   addStateRequirement(diagnostics, push);
+  for (const row of correctionRequirements(corrections)) push(row);
   // Scenario patterns that match no source requirement are answered by the source graph's components, then by the
   // capability registry, else reported missing.
   // An inventory record takes the level and reason its source-graph node carries: the graph raises what a host serves
@@ -363,10 +375,12 @@ export function buildPreflightReport({
             sourceDir: portal.sourceDir ?? null,
             layout: portal.source?.dialect ?? null,
             dataModel: portal.dataModel ?? null,
+            platformFacts: platformFactsReport(portal),
           }
         : null,
       layers,
     },
+    ...(corrections?.configured ? { corrections } : {}),
     modules: capabilities,
     requirements,
     summary,

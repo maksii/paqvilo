@@ -29,6 +29,7 @@ import { createSimulator } from '../../../server.mjs';
 import { signInHeaders } from '../../../testing/session.mjs';
 import { makeTemporaryDirectory, removeFixtureDirectory } from '../../../testing/owned-fixture.mjs';
 import { openUpstreamReplay } from '../upstream-replay.mjs';
+import { replaySettings } from '../../support/recorded-settings.mjs';
 
 const id = (n) => `a1a1a1a1-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const SITE = id(9001),
@@ -343,7 +344,7 @@ export async function open(context) {
     app = await createSimulator({
       sourceDir: directory,
       initial,
-      observed: wanted,
+      observed: replaySettings(wanted),
       watch: false,
       port: 0,
       packs: [

@@ -93,7 +93,7 @@ async function companion(t, { service = {}, dataverse = {}, ...settings } = {}) 
       companionServices: [
         {
           name: 'functions',
-          command: [process.execPath, cli, 'mirage', 'functions-host', '--app', app],
+          command: ['${paqviloNode}', '${paqviloCli}', 'mirage', 'functions-host', '--app', app],
           port: 0,
           admin: false,
           captureStderr: true,

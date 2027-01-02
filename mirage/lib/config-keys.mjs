@@ -12,6 +12,8 @@ import {
   operationMap,
   operationGroups,
   expandOperationGroups,
+  hostedDataSettings,
+  hostedDatasets,
   inheritProfile,
   mergeProviders,
   PROVIDER_SETTINGS,
@@ -22,12 +24,21 @@ import { simulationSettings, timeSettings } from './simulation-settings.mjs';
 import { dataverseSettings, originList } from './dataverse-settings.mjs';
 import { modelDrivenSettings } from './model-driven-settings.mjs';
 import { platformConfig } from './platform-config.mjs';
-import { keepReplacing, withoutConfigEvidence } from './merge-settings.mjs';
+import { declaredFacts, platformFact } from './platform-facts.mjs';
+import { copyObserved, mergedByName, withoutConfigEvidence } from './merge-settings.mjs';
+import { withPluginSourceRoots } from './observed-profiles.mjs';
 import { renderSettings } from './render-settings.mjs';
 import { traceSettings } from './trace-settings.mjs';
 import { personaContextSettings } from './persona-context-settings.mjs';
 import { identityProviderSettings } from './identity-provider-settings.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
+import {
+  correctionSwitch,
+  plainValueNames,
+  resolveAcceptedFindings,
+  resolveCorrectionFiles,
+  withCorrectionSwitch,
+} from './corrections-settings.mjs';
 import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { validateLocalOverrides } from './local-override-settings.mjs';
 import { localResourceSettings } from './local-resource-settings.mjs';
@@ -35,7 +46,15 @@ import { pcfSettings } from './pcf-sources.mjs';
 import { isForbiddenAddress, isLoopbackUrl } from './loopback-url.mjs';
 import { destinationAtOrigin } from './runtime-origin.mjs';
 import { implicitGrantSettings } from './implicit-grant-settings.mjs';
-import { nodeHeapSetting, preStartSetting, startupTimeoutSetting } from './launch-settings.mjs';
+import {
+  buildSteps,
+  builtResult,
+  dotnetBuildSettings,
+  nodeHeapSetting,
+  preStartSetting,
+  startupTimeoutSetting,
+  withCompanionBuilds,
+} from './launch-settings.mjs';
 import { projectBrowserSettings } from '../../lense/browser-settings.mjs';
 import { settingParsers as parsers } from './setting-parser-registry.mjs';
 
@@ -296,7 +315,8 @@ export const solutionRootPath = (entry) =>
  * - option: the createSimulator option it feeds (dotted for a member of an object option), or null.
  * - from: the precedence runtimeOptions applies (default portal > project > catalogue).
  * - resolve(value, where): catalogue resolution (paths, defaults) when it differs from parse; fallback when absent.
- * - identity: decides whether a running runtime can be reused; redact: hashed in runtimeIdentity().
+ * - identity: has a field of its own in runtimeIdentity(); redact: hashed there. A start compares the other rows with an
+ *   option too, through portalSettings().
  * - doc: one line of purpose; contract: the document of a contract-level key.
  */
 export const MIRAGE_SETTINGS = Object.freeze({
@@ -424,7 +444,7 @@ export const MIRAGE_SETTINGS = Object.freeze({
   preStart: {
     scopes: ['catalogue', 'project'],
     option: null,
-    doc: 'Trusted commands (argument lists) that mirage start and dev run first; a failure stops the start.',
+    doc: 'Trusted commands that mirage start and dev run first, each a list of arguments or an object with command, inputs, outputs, passEnv and plainEnv; an input { sourceRoot: path } follows the checkout; a failure stops the start.',
     parse: preStartSetting,
   },
   nodeHeapMb: {
@@ -432,6 +452,15 @@ export const MIRAGE_SETTINGS = Object.freeze({
     option: null,
     doc: "Heap limit of the runtime's Node process in MB (256 to 1048576).",
     parse: nodeHeapSetting,
+  },
+  dotnetBuilds: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    contract: 'mirage/docs/companion-builds.md',
+    doc: '.NET projects that companion services run ({ project, root, configuration, framework, output, inputs } by name). mirage start and dev build those that the services name in builds.',
+    parse: (value, label, base) => dotnetBuildSettings(value, label, base),
+    resolve: (value, { configDir, sourceRoot }) =>
+      dotnetBuildSettings(value, 'mirage.dotnetBuilds', configDir, sourceRoot),
   },
   companionServices: {
     scopes: ['catalogue', 'project'],
@@ -527,43 +556,29 @@ export const MIRAGE_SETTINGS = Object.freeze({
         throw new Error(`${label} must be an object such as { loginPath: /SignIn }`);
       return value;
     },
-    resolve: (value, { sourceRoot }) =>
-      isPlainObject(value)
-        ? keepReplacing(
-            {
-              ...structuredClone(value),
-              ...(isPlainObject(value.pluginSources)
-                ? {
-                    pluginSources: Object.fromEntries(
-                      Object.entries(value.pluginSources).map(([name, source]) => [
-                        name,
-                        isPlainObject(source)
-                          ? {
-                              ...structuredClone(source),
-                              // In catalogue settings a relative root resolves against the catalogue's sourceRoot (the
-                              // portal checkout root, like `source`), not the catalogue folder; an absent root is
-                              // sourceRoot. A project file resolves a relative root against its own folder instead.
-                              root:
-                                typeof source.root === 'string' && source.root.trim()
-                                  ? path.resolve(sourceRoot, source.root)
-                                  : (source.root ?? sourceRoot),
-                            }
-                          : source,
-                      ]),
-                    ),
-                  }
-                : {}),
-            },
-            value,
-          )
-        : null,
+    // resolveCatalogueSettings() adds the roots of the plug-in sources: they depend on the deployment profiles.
+    resolve: (value) => (isPlainObject(value) ? copyObserved(value) : null),
     fallback: null,
   },
   dataModel: {
     scopes: ['catalogue', 'portal'],
     option: 'dataModel',
     doc: 'The Power Pages data model of the website export (standard or enhanced), only when the export does not record it. Unrelated to deployment profiles that share these names.',
-    parse: choice(['standard', 'enhanced'], 'must be standard or enhanced'),
+    parse: (value, label) => platformFact('dataModel', value, label),
+    resolve: (value) => value || undefined,
+  },
+  authorizationModel: {
+    scopes: ['catalogue', 'portal'],
+    option: 'authorizationModel',
+    doc: 'How the site checks table permissions (standard, or enhanced for enhanced authorization), only when the export does not record it.',
+    parse: (value, label) => platformFact('authorizationModel', value, label),
+    resolve: (value) => value || undefined,
+  },
+  bootstrapVersion: {
+    scopes: ['catalogue', 'portal'],
+    option: 'bootstrapVersion',
+    doc: 'The Bootstrap version of the site (3 or 5), only when the export has no site setting Site/BootstrapV5Enabled.',
+    parse: (value, label) => platformFact('bootstrapVersion', value, label),
     resolve: (value) => value || undefined,
   },
   compat: {
@@ -589,14 +604,12 @@ export const MIRAGE_SETTINGS = Object.freeze({
     doc: 'Liquid render limits.',
     parse: (value) => renderSettings(value),
   },
-  // No identity: the level and caps change at run time (`_sim` trace settings), so a running runtime is reused.
   trace: {
     scopes: ['catalogue', 'project'],
     option: 'trace',
     doc: 'Local request tracing: level (off, summary or full), retained traces, spans per trace, payload bytes, persist.',
     parse: (value, label) => traceSettings(value, label),
   },
-  // No identity: the server time changes at run time (/_sim/api/time), so a running runtime is reused.
   time: {
     scopes: ['catalogue', 'project'],
     option: 'time',
@@ -606,7 +619,6 @@ export const MIRAGE_SETTINGS = Object.freeze({
       return value;
     },
   },
-  // No identity: the history size never changes what a runtime serves.
   logs: {
     scopes: ['catalogue', 'project'],
     option: 'logs',
@@ -644,6 +656,37 @@ export const MIRAGE_SETTINGS = Object.freeze({
     parse: (value, label, base) => resolveDeploymentProfiles(value, base),
     resolve: (value, { configDir, sourceRoot, sourceDir }) =>
       resolveDeploymentProfiles(value, configDir, { sourceRoot, sourceDir }),
+  },
+  corrections: {
+    scopes: ['catalogue', 'project', 'portal'],
+    option: 'corrections',
+    from: ['catalogue', 'portal', 'project'],
+    identity: true,
+    doc: 'Files with local corrections of the exported portal, applied in memory after the deployment profile.',
+    parse: (value, label, base) => resolveCorrectionFiles(value, base, label),
+    resolve: (value, { configDir }) => resolveCorrectionFiles(value, configDir, 'mirage.corrections'),
+  },
+  // Read by the checks (doctor, analyze, preflight, inspect); a runtime never uses it.
+  acceptedFindings: {
+    scopes: ['catalogue', 'project', 'portal'],
+    option: null,
+    doc: 'Files that list known findings of the checks, each with a reason. A listed finding does not fail a check.',
+    parse: (value, label, base) => resolveAcceptedFindings(value, base, label),
+    resolve: (value, { configDir }) => resolveAcceptedFindings(value, configDir),
+  },
+  // Read by capture-configuration, compare-hosted and doctor; a runtime never uses it.
+  plainValues: {
+    scopes: ['catalogue', 'project'],
+    option: null,
+    doc: 'Names of environment variables and site settings that a person reviewed: their values are no secrets, so a capture of the hosted site may keep them as text.',
+    parse: plainValueNames,
+  },
+  // Read by capture-data and compare-data. A start sees only the files that exist, as datasets (withHostedDatasets).
+  hostedData: {
+    scopes: ['catalogue'],
+    option: null,
+    doc: 'Rows that capture-data may read from the hosted environment, by dataset: tables with their columns, and the file a start takes the rows from.',
+    parse: hostedDataSettings,
   },
   platform: {
     scopes: ['catalogue', 'project', 'portal'],
@@ -737,9 +780,12 @@ export const MIRAGE_SETTINGS = Object.freeze({
     parse: (value, label, base) => modelDrivenSettings(value, label, base),
   },
   environmentVariables: {
-    scopes: ['project'],
+    scopes: ['catalogue', 'project'],
     option: 'environmentVariables',
-    doc: 'Local environment-variable values by schema name.',
+    identity: true,
+    redact: true,
+    addsUp: true,
+    doc: 'Local environment-variable values by schema name, over every value of a Solution, a deployment profile and a correction.',
     parse: launchEnvironment,
   },
   // Paths only: the key files are read where tokens are signed (auth-token.mjs), never copied into options or state.
@@ -855,7 +901,22 @@ export function resolveCatalogueSettings(value, where) {
     else resolved = row.parse(value[key], `mirage.${key}`, where.configDir);
     if (resolved !== undefined) result[key] = resolved;
   }
-  return expandOperationGroups(result, 'mirage');
+  // In catalogue settings a relative plug-in source root resolves against the catalogue's sourceRoot (the portal
+  // checkout root, like `source`), not the catalogue folder; an absent root is sourceRoot. A project file resolves a
+  // relative root against its own folder instead.
+  result.observed = withPluginSourceRoots(result.observed, where.sourceRoot, result.deploymentProfiles);
+  return withCompanionBuilds(withHostedDatasets(expandOperationGroups(result, 'mirage')), 'mirage');
+}
+
+/** Resolved settings whose startup profiles also have the datasets of `hostedData`. */
+function withHostedDatasets(settings) {
+  const { hostedData, profiles } = settings;
+  if (!hostedData || !profiles) return settings;
+  const filled = Object.entries(profiles).map(([name, profile]) => [
+    name,
+    { ...profile, datasets: hostedDatasets(hostedData, profile.datasets) },
+  ]);
+  return { ...settings, profiles: Object.fromEntries(filled) };
 }
 
 const lookup = (source, row, key) => source?.[row.resolved ?? key];
@@ -868,7 +929,8 @@ function assign(options, option, value) {
 /**
  * createSimulator options of every registered key. Each argument is a resolved shape: `project` from
  * resolveProjectConfig, `portal` one of its `portals`, `catalogue` from resolveMirageConfig. The first
- * set value (not null/undefined) wins in the row's precedence, by default portal > project > catalogue.
+ * set value (not null/undefined) wins in the row's precedence, by default portal > project > catalogue. A row that
+ * `addsUp` takes the environment variables of all of them, and the first one that has a variable decides about it.
  */
 export function runtimeOptions({ project = null, portal = null, catalogue = null, args = {} } = {}) {
   const options = {};
@@ -879,14 +941,20 @@ export function runtimeOptions({ project = null, portal = null, catalogue = null
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS)) {
     if (!row.option) continue;
     const order = (row.from ?? ['portal', 'project', 'catalogue']).filter((scope) => row.scopes.includes(scope));
-    for (const scope of order) {
-      const value = lookup(sources[scope], row, key);
-      if (value == null) continue;
-      assign(options, row.option, value);
-      break;
-    }
+    const values = order.map((scope) => lookup(sources[scope], row, key)).filter((value) => value != null);
+    if (values.length) assign(options, row.option, row.addsUp ? mergedByName(...values.toReversed()) : values[0]);
   }
-  return applyStartupOptions(options, args, selectedProfile(args, catalogue));
+  const profile = selectedProfile(args, catalogue);
+  applyStartupOptions(options, args, profile);
+  if (!profile && catalogue?.hostedData) assignHostedDatasets(options, args, catalogue.hostedData);
+  return options;
+}
+
+/** A start without a profile applies the datasets of `hostedData` too. */
+function assignHostedDatasets(options, args, hostedData) {
+  const datasets = hostedDatasets(hostedData);
+  const kind = args.runtime ?? options.runtime?.kind ?? 'power-pages';
+  if (datasets.length && kind === 'power-pages') options.startupProfile = { ...options.startupProfile, datasets };
 }
 
 function assignPortalCompanions(options, args, profile) {
@@ -933,14 +1001,21 @@ function applyProfile(options, profile) {
   if (profile.providers != null)
     options.providers = profileProviders(options.providers, profile, `mirage.profiles.${profile.name}.providers`);
   if (profile.environmentVariables)
-    options.environmentVariables = { ...options.environmentVariables, ...profile.environmentVariables };
+    options.environmentVariables = mergedByName(options.environmentVariables, profile.environmentVariables);
   if (profile.deploymentProfile)
     options.deploymentProfiles = { ...options.deploymentProfiles, default: profile.deploymentProfile };
+  if (profile.corrections && options.corrections)
+    options.corrections = { ...options.corrections, default: profile.corrections };
 }
 
 function applyStartupOptions(options, args, profile) {
   assignPortalCompanions(options, args, profile);
   if (profile) applyProfile(options, profile);
+  if (args.corrections !== undefined)
+    options.corrections = withCorrectionSwitch(
+      options.corrections,
+      correctionSwitch(args.corrections, '--corrections'),
+    );
   const port = args['dataverse-port'];
   if (port !== undefined && (!/^\d+$/.test(port) || Number(port) > 65535))
     throw new Error('--dataverse-port must be an integer from 0 to 65535.');
@@ -999,7 +1074,8 @@ export function settingOptions(options = {}, { exclude = [] } = {}) {
   );
 }
 
-const stable = (value) => {
+/** `value` with the keys of every mapping in one order. */
+export const stable = (value) => {
   if (Array.isArray(value)) return value.map(stable);
   if (isPlainObject(value))
     return Object.fromEntries(
@@ -1010,8 +1086,20 @@ const stable = (value) => {
   return value;
 };
 
+const servicesOf = (options) => [
+  ...(options.companionServices ?? []),
+  ...(options.startupProfile?.companionServices ?? []),
+];
+
+// A service keeps running the files it was started from, so another build needs a fresh process.
+function companionBuildIdentity(options) {
+  const builds = servicesOf(options).flatMap((service) => service.builds ?? []);
+  if (!builds.length) return {};
+  return { companionBuilds: Object.fromEntries(builds.map((build) => [build.output, builtResult(build)])) };
+}
+
 function companionEnvironmentIdentity(options) {
-  const services = [...(options.companionServices ?? []), ...(options.startupProfile?.companionServices ?? [])];
+  const services = servicesOf(options);
   const selected = services.filter((service) => service.passEnv?.length);
   const clients = new Set(services.map((service) => service.clientId?.toLowerCase()));
   const applications = (options.dataverse?.applications ?? []).filter(
@@ -1026,17 +1114,20 @@ function companionEnvironmentIdentity(options) {
   return { companionEnvironment: 'sha256:' + createHash('sha256').update(JSON.stringify(values)).digest('hex') };
 }
 
-/** The options that decide whether a running runtime can be reused; secret-bearing ones are hashed. */
+/**
+ * The `identity` rows of the options; secret-bearing ones are hashed. Whether a running runtime can be reused also depends
+ * on portalSettings(). Pass both the effectiveSettings() (effective-settings.mjs), so that inherited values count.
+ */
 export function runtimeIdentity(options = {}) {
-  const identity = companionEnvironmentIdentity(options);
-  // A running process keeps its original environment. Keep default identities compatible with older sessions.
-  if (process.platform === 'win32' && process.env.PAQVILO_CLR_RUNTIME === 'dotnet') identity.clrRuntime = 'dotnet';
+  const identity = { ...companionEnvironmentIdentity(options), ...companionBuildIdentity(options) };
+  // A running process keeps its original environment. An invalid choice is refused where the CLR host starts.
+  identity.clrRuntime =
+    process.platform === 'win32' && process.env.PAQVILO_CLR_RUNTIME !== 'dotnet' ? 'netfx' : 'dotnet';
   if (options.analysisLimits) identity.analysisLimits = stable(options.analysisLimits);
   // Record false too. Earlier portal runtimes always held load and recorded no setting.
   if ((options.runtime?.kind ?? 'power-pages') === 'power-pages')
     identity.jqueryReadyBeforeLoad = options.localOverrides?.compat?.jqueryReadyBeforeLoad === true;
-  // Only the query behavior affects reuse.
-  if (options.observed?.dataverseExpandLimit !== 'root') identity.dataverseExpandLimit = 'joined';
+  identity.platformFacts = declaredFacts(options);
   // An `evidence` text changes nothing, so it is no reason for a new process and stays out of the session record.
   const applied = withoutConfigEvidence(options);
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS)) {
@@ -1058,6 +1149,25 @@ export function runtimeIdentity(options = {}) {
   return identity;
 }
 
+const OUTSIDE_IDENTITY = Object.values(MIRAGE_SETTINGS)
+  .filter((row) => row.option && !row.identity)
+  .map((row) => row.option.split('.')[0]);
+/**
+ * The settings of one portal that runtimeIdentity() leaves out, such as `observed` and `compat`. A start compares them
+ * too, in a shared organization for each of its portals.
+ */
+export function portalSettings(options) {
+  const applied = withoutConfigEvidence(options);
+  return stable(Object.fromEntries(OUTSIDE_IDENTITY.map((name) => [name, applied[name] ?? null])));
+}
+
+/** The companion services that a start with these settings launches (assignPortalCompanions). */
+function launchedServices(args, { project, catalogue, profile }) {
+  const kind = args.runtime ?? project?.runtime?.kind ?? catalogue?.runtime?.kind ?? 'power-pages';
+  if (profile && kind === 'power-pages') return profile.companionServices;
+  return project?.companionServices ?? catalogue?.companionServices;
+}
+
 /**
  * The launch settings of one site: the startup profile, else the project file, else the catalogue site. A command-line
  * option replaces them where the command reads it.
@@ -1069,7 +1179,7 @@ export function launchChoices(args = {}, { project = null, catalogue = null } = 
   return {
     startupTimeout: choice('startupTimeout'),
     nodeHeapMb: choice('nodeHeapMb'),
-    preStart: choice('preStart') ?? [],
+    preStart: [...(choice('preStart') ?? []), ...buildSteps(launchedServices(args, { project, catalogue, profile }))],
   };
 }
 

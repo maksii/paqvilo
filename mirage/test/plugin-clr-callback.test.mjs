@@ -732,14 +732,28 @@ test(
   },
 );
 
+/** Resolves once a request commits this note on the widget that the waiting step holds. */
+function committedNote(store, note) {
+  const { promise, resolve } = Promise.withResolvers();
+  store.addCommittedEvents((batch) => {
+    if (batch.some(({ entity, row }) => entity === 'fx_widget' && row.fx_note === note)) resolve();
+  });
+  return promise;
+}
+
+// As in Dataverse, where the transaction of the step holds the row until it ends: the service waits for the step and the
+// step for the service, until the step's own HTTP client gives up.
 test(
-  'a conflicting Web API update wins over the suspended writer and its target rolls back',
+  'a Web API update of a row that the step holds waits until the step fails, and then commits',
   { skip: CLR_SKIP },
   async (t) => {
     const { app, post, observations } = await callbackFixture(t, 0);
+    const written = committedNote(app.store, '/conflict');
     const response = await post('conflict');
-    assert.equal(response.status, 409, await response.text());
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /HttpClient\.Timeout of 10 seconds|A task was canceled/);
     assert.equal(observations[0].committed, true);
+    await written;
     assert.deepEqual(
       app.store.tableRows('fx_widget').map((row) => row.fx_note),
       ['/conflict'],
@@ -870,20 +884,96 @@ test(
 );
 
 test(
-  'a changeset that writes a row of the waiting step conflicts with it and is kept',
+  'a changeset that writes a row of the waiting step waits until the step fails, and is kept',
   { skip: CLR_SKIP },
   async (t) => {
-    const { app, post, observations } = await callbackFixture(t, 0, {
+    const answered = Promise.withResolvers();
+    const { app, post } = await callbackFixture(t, 0, {
       answer: async ({ app, token }) =>
-        changeset(app, await token(), [['PATCH', `fx_widgets(${pluginId(88)})`, { fx_note: 'from the batch' }]]),
+        answered.resolve(
+          await changeset(app, await token(), [
+            ['PATCH', `fx_widgets(${pluginId(88)})`, { fx_note: 'from the batch' }],
+          ]),
+        ),
     });
     const response = await post('conflict');
-    assert.equal(response.status, 409, await response.text());
-    assert.deepEqual(observations, [[204]]);
+    assert.equal(response.status, 400);
+    assert.match(await response.text(), /HttpClient\.Timeout of 10 seconds|A task was canceled/);
+    assert.deepEqual(await answered.promise, [204]);
     assert.deepEqual(
       app.store.tableRows('fx_widget').map((row) => row.fx_note),
       ['from the batch'],
     );
+  },
+);
+
+test(
+  'an update with the correlation id of the step that holds the row is answered at once and kept',
+  { skip: CLR_SKIP },
+  async (t) => {
+    let correlationId = null;
+    const { app, post, observations } = await callbackFixture(t, 0, {
+      answer: async ({ call }) => {
+        const headers = { 'x-ms-correlation-request-id': correlationId };
+        const note = { fx_note: 'of the service' };
+        return (await call('PATCH', `fx_widgets(${pluginId(88)})`, note, headers)).status;
+      },
+    });
+    // What the plug-in has as CorrelationId in its context, and can give to the service.
+    const { isolatePluginTransaction } = app.store;
+    t.mock.method(app.store, 'isolatePluginTransaction', function (facts) {
+      ({ correlationId } = facts);
+      return isolatePluginTransaction.call(this, facts);
+    });
+    const response = await post('conflict');
+    assert.equal(response.status, 409, await response.text());
+    assert.deepEqual(observations, [204]);
+    assert.deepEqual(
+      app.store.tableRows('fx_widget').map((row) => row.fx_note),
+      ['of the service'],
+    );
+  },
+);
+
+test(
+  'a changeset that waits for a row of a CLR step keeps a write that was queued before the step ended',
+  { skip: CLR_SKIP },
+  async (t) => {
+    let batch, queued;
+    const { app, call, post } = await callbackFixture(t, 0, {
+      answer: async ({ app, token }) => {
+        const { store } = app,
+          { claimRow } = store,
+          waits = Promise.withResolvers();
+        t.mock.method(store, 'claimRow', function (...row) {
+          const held = claimRow.apply(this, row);
+          if (held) waits.resolve();
+          return held;
+        });
+        const contact = store.tableRows('contact').find((row) => row.contactid === CONTACT);
+        assert.equal(contact.lastname, 'Assigned');
+        // Background work: it has its turn once the transaction of the step has ended.
+        queued = store.transact(
+          () => store.updateRecordAsync('contact', CONTACT, { lastname: 'Queued' }, { admin: true }),
+          { incremental: true },
+        );
+        batch = changeset(app, await token(), [
+          ['PATCH', `contacts(${CONTACT})`, { firstname: 'Batch' }],
+          ['PATCH', `fx_widgets(${pluginId(88)})`, { fx_note: 'from the batch' }],
+        ]);
+        await waits.promise;
+      },
+    });
+    const contact = await call('POST', 'contacts', { contactid: CONTACT, lastname: 'Assigned' });
+    assert.equal(contact.status, 204, await contact.text());
+    const response = await post('conflict');
+    assert.equal(response.status, 204, await response.text());
+    assert.deepEqual(await batch, [204, 204]);
+    await queued;
+    const row = app.store.tableRows('contact').find((item) => item.contactid === CONTACT);
+    assert.deepEqual([row.firstname, row.lastname], ['Batch', 'Queued']);
+    assert.equal(app.store.tableRows('fx_widget')[0].fx_note, 'from the batch');
+    assert.equal(app.store.isolatedCount, 0);
   },
 );
 

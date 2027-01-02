@@ -9,7 +9,7 @@ const comment = (schema) => ` yaml-language-server: $schema=${schema}`;
 export const newCatalogueSchemaComment = () => comment(`./${PACKAGED}catalogue.schema.json`);
 
 /**
- * The comment for a `catalogue` or `project` file in `folder`; null when no folder from there up has the toolkit
+ * The comment for a `catalogue`, `project` or `corrections` file in `folder`; null when no folder from there up has the toolkit
  * installed, because an editor reports a schema that it cannot read.
  */
 export function installedSchemaComment(kind, folder) {

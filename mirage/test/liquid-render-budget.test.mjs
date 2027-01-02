@@ -345,10 +345,14 @@ test('runtime answers status after a render has begun and before a long Liquid l
     initial: fixture(),
     watch: false,
     render: { timeLimitMs: 5 },
-    observed: { pageErrorPresentation: 'diagnostic' },
   });
   ownedFixture(t).add(() => limited.close());
   const failed = await fetch(limited.url);
   assert.equal(failed.status, 500);
-  assert.match(await failed.text(), /local render time limit of 5 ms exceeded/);
+  assert.match(await failed.text(), /Error ID # \[/);
+  // The error page names no reason; the finding does.
+  assert.ok(
+    limited.state().diagnostics.some(({ message }) => /local render time limit of 5 ms exceeded/.test(message)),
+    JSON.stringify(limited.state().diagnostics),
+  );
 });

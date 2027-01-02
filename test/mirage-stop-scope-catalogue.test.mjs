@@ -8,6 +8,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
+import http from 'node:http';
 import path from 'node:path';
 import { miragePaths } from '../lense/commands/mirage.mjs';
 import { listenerPort } from '../lense/stop-command.mjs';
@@ -69,7 +70,8 @@ test('catalogue site/portal ID collisions never broaden project stop', async (t)
     '--port',
     listenerPort(second.url),
   ]);
-  assert.equal(wrongSite.status, 0, wrongSite.stdout + wrongSite.stderr);
+  assert.equal(wrongSite.status, 2, wrongSite.stdout + wrongSite.stderr);
+  assert.equal(JSON.parse(wrongSite.stdout).errors[0].code, 'MIRAGE_STOP_PORT_IN_USE');
   assert.deepEqual(
     JSON.parse(wrongSite.stdout).stopped,
     [],
@@ -213,7 +215,8 @@ test('standalone catalogue scope survives inferred/explicit runtime dispatch ind
       [...stop, '--state', second.stateFile, '--port', listenerPort(second.url)],
       ownershipCwd,
     );
-    assert.equal(wrong.status, 0, wrong.stdout + wrong.stderr);
+    assert.equal(wrong.status, 2, wrong.stdout + wrong.stderr);
+    assert.equal(JSON.parse(wrong.stdout).errors[0].code, 'MIRAGE_STOP_PORT_IN_USE');
     assert.deepEqual(JSON.parse(wrong.stdout).stopped, []);
     await alive(first);
     await alive(second);
@@ -260,7 +263,12 @@ test('a removed catalogue still stops the runtime recorded for it, as status lis
     JSON.parse(listed.stdout).sessions.map(({ pid }) => pid),
     [started.pid],
   );
-  // The printed command's own --state and --port narrow the selection: another listener port selects nothing.
+  // The printed command's own --state and --port narrow the selection: another listener port selects nothing. The port is
+  // held by a server that is no Mirage: a number that is only assumed free can be the runtime of another test, which the
+  // stop names with MIRAGE_STOP_PORT_IN_USE.
+  const holder = http.createServer((_req, res) => res.writeHead(404).end());
+  t.after(() => holder.close());
+  await new Promise((resolve) => holder.listen(0, '127.0.0.1', resolve));
   const other = await work.run([
     'mirage',
     'stop',
@@ -269,7 +277,7 @@ test('a removed catalogue still stops the runtime recorded for it, as status lis
     '--site',
     'first',
     '--port',
-    String(Number(listenerPort(started.url)) + 1),
+    String(holder.address().port),
     '--json',
   ]);
   assert.equal(other.status, 0, other.stdout + other.stderr);

@@ -379,7 +379,8 @@ function parseXmlAttributes(attributeText, elementName, source, start) {
 
 /**
  * The whitespace written between an element's children: `before` each child and `after` the last one (an element's
- * NodeXml quotes it, live cov8-fetchxml indented-document.refusal.*). Kept beside the node, so the node itself is unchanged.
+ * NodeXml quotes it, live cov8-fetchxml indented-document.refusal.*). Keep the offsets of the fetch opening tag and entity
+ * content so paging and OData options can be inserted without rewriting the document. The node itself is unchanged.
  */
 export const xmlSpacing = new WeakMap();
 const spacingOf = (node) => {
@@ -390,15 +391,16 @@ const spacingOf = (node) => {
 const CDATA_START = '<![CDATA[';
 const CDATA_END = ']]>';
 // A closing tag ends the element it names, which keeps the spacing after its last child.
-function closeXmlElement(token, stack) {
+function closeXmlElement(token, stack, start) {
   const name = token.slice(2, -1).trim();
   if (stack.length === 1 || stack.at(-1).name !== name) fail('Malformed FetchXML closing tag', 400, 'InvalidRequest');
   const closed = stack.pop();
+  if (name === 'entity') spacingOf(closed).contentEnd = start;
   if (closed.children.length) spacingOf(closed).after = spacingOf(closed).pending;
 }
 function appendXmlToken(token, stack, maxDepth, source, start) {
   if (token.startsWith('</')) {
-    closeXmlElement(token, stack);
+    closeXmlElement(token, stack, start);
     return;
   }
   // A CDATA section is text taken as written.
@@ -423,6 +425,8 @@ function appendXmlToken(token, stack, maxDepth, source, start) {
   const node = { name: match[1], attrs, children: [], text: '' };
   const parent = spacingOf(stack.at(-1));
   spacingOf(node).before = parent.pending;
+  if (node.name === 'fetch') spacingOf(node).start = start;
+  if (node.name === 'entity' || node.name === 'fetch') spacingOf(node).contentStart = start + token.length;
   parent.pending = '';
   stack.at(-1).children.push(node);
   if (selfClosing) return;
@@ -1309,7 +1313,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export function executeFetch(plan, ctx) {
   const settings = ctx.settings ?? {};
   if (
-    settings.fetchAllWithoutFilter === 'sql-error' &&
+    !ctx.noBackendAdmission &&
     plan.links.some((link) => link.attrs['link-type'] === 'all' && !children(link, 'filter').length)
   )
     fail('Generic SQL error while evaluating an unfiltered ALL link.', 500, 'FetchXmlExecutionFailure', {
@@ -1526,9 +1530,13 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     const lm = mappingOf.get(link);
     let rows;
     if (isLanguageJoin(link)) {
+      // Tag casing varies between the portal and Dataverse. Use the portal spelling in the private join so the
+      // ordinary condition also matches under a case-sensitive collation.
+      const code = ctx.platformLanguageCode;
+      const selected = code.toLowerCase();
       rows = (ctx.tableRows(lm.logicalName) ?? [])
-        .filter((row) => row.code === ctx.platformLanguageCode)
-        .map((row) => ({ languagelocaleid: row.languagelocaleid, code: row.code }));
+        .filter((row) => typeof row.code === 'string' && row.code.toLowerCase() === selected)
+        .map((row) => ({ languagelocaleid: row.languagelocaleid, code }));
     } else if (ctx.permissionLink?.(link)) {
       // Only a compiler-owned sidecar can identify these links. Alias/name text
       // from an authored query must never enable a backend permission bypass.
@@ -1851,10 +1859,32 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
     return index.get(key) ?? [];
   };
   const withLink = (row, alias, candidate) => ({ base: row.base, aliases: { ...row.aliases, [alias]: candidate } });
+  // The values that lead over a link of a table permission to a row that meets the permission, found once from the end of the
+  // path upwards. The answer is yes or no for each value, so the path joins no row and none counts for FetchJoinRowLimit,
+  // which bounds what a read holds in memory. null when only joined rows can tell (another join type, a filter on another link).
+  const reached = new Map();
+  function permissionKeys(link) {
+    if (reached.has(link)) return reached.get(link);
+    let keys = null;
+    if (ctx.permissionLink?.(link) && ['inner', 'any'].includes(link.attrs['link-type'] ?? 'inner')) {
+      const { index, filter } = linkPlan(link);
+      const below = joinedLinks(link).map((child) => ({ to: child.attrs.to, keys: permissionKeys(child) }));
+      const leads = (row) => below.every((child) => child.keys.has(joinKey(fieldValue(row, child.to))));
+      if (!filter && below.every((child) => child.keys))
+        keys = new Set([...index].filter(([, rows]) => rows.some(leads)).map(([key]) => key));
+    }
+    reached.set(link, keys);
+    return keys;
+  }
   const semiJoinTest = (link, ownerAlias) => {
     const type = link.attrs['link-type'] ?? 'inner';
     // Existence needs one candidate that survives the link's predicates and its descendant joins.
     const exists = (row, unfiltered = false) => {
+      const keys = unfiltered ? null : permissionKeys(link);
+      if (keys) {
+        const parent = ownerAlias == null ? row.base : row.aliases[ownerAlias];
+        return parent != null && keys.has(joinKey(fieldValue(parent, link.attrs.to)));
+      }
       const { alias, filter } = linkPlan(link);
       return candidatesOf(row, link, ownerAlias, unfiltered).some((candidate) => {
         const item = withLink(row, alias, candidate);
@@ -2742,6 +2772,7 @@ const NULL_MATCHING_OPERATORS = new Set(['ne', 'neq', 'not-in', 'not-like', 'not
       distinct: plan.distinct,
       allAttributes: rootAll,
       page: plan.page,
+      pageSize: plan.pageSize,
       columns: columns.map(({ definition: _definition, read: _read, ...column }) => column),
       aliases: Object.fromEntries(plan.links.map((link) => [plan.aliasOf.get(link), mappingOf.get(link).logicalName])),
       allAttributeAliases,

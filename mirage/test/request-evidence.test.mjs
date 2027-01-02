@@ -413,6 +413,14 @@ test("Without a proven shared host clock the server's monotonic reading is ignor
   f.audit.items[0].startedAt = '2026-10-07T11:59:58.510Z';
   assert.equal(reconcile(f), null, 'a stepped wall clock refuses, as without the reading');
 });
+test('A credential in the query is compared as the audit keeps it, without its value', () => {
+  const f = fixture();
+  f.request.path = f.cdpRecords[0].path = '/_api/examples?$top=5&code=invented-code';
+  f.audit.items[0].query = { $top: '5', code: '[redacted]' };
+  assert.equal(reconcile(f)?.serverAuditId, 'server');
+  f.audit.items[0].query.$top = '6';
+  assert.equal(reconcile(f), null, 'another value of a parameter that is kept');
+});
 test('Observed server trace disambiguates identical reads without relaxing identity or query matching', () => {
   const f = fixture();
   f.cdpRecords[0].serverTraceId = 'server';

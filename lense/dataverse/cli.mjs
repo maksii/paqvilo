@@ -12,6 +12,7 @@ endOnLostReader();
 // Operational modules load only once help is ruled out, so help reads no file and contacts nothing.
 let fileIdentity, sameFile, readInputJson, loadConnection, environmentOrigin, publicConnection, registerApplication;
 let connectExistingApplication, privateJson, existingPathError, connectedClient, readManifest, planManifest;
+let manifestXmlFiles, assertKeepsInputs;
 let applyManifest, publishManifest, checkKeys, exportSolution, completeLookupAuditing, scopeSolutionRoots;
 let readCatalogue, planData, applyData, compareData, runDataQueries;
 async function loadOperations() {
@@ -21,7 +22,8 @@ async function loadOperations() {
     await import('./connection.mjs'));
   ({ connectedClient } = await import('./client.mjs'));
   ({ connectExistingApplication } = await import('./connect.mjs'));
-  ({ readManifest } = await import('./manifest.mjs'));
+  ({ readManifest, manifestXmlFiles } = await import('./manifest.mjs'));
+  ({ assertKeepsInputs } = await import('../../mirage/lib/report-output.mjs'));
   ({
     planManifest,
     applyManifest,
@@ -98,6 +100,7 @@ async function validateFileSelections(command, values) {
   // These commands create --out exclusively; refuse an existing file before contacting Dataverse.
   if (output.stat && ['apply', 'scope-solutions', 'export', 'data-apply'].includes(command))
     throw existingPathError(values.out);
+  if (command === 'plan' && output.stat) await assertKeepsInputs(values.out, await manifestXmlFiles(values.manifest));
 }
 
 /** Refuses every option the command's help does not list, in one line that says where the supported ones are. */

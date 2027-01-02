@@ -30,7 +30,7 @@ const storedRowById = (store, mapping, id, partitionId) => {
   const reference = (logicalName, id, suppliedName, partitionId, key) => {
     let target;
     try {
-      target = store.resolveMapping(logicalName);
+      target = store.resolveMapping(logicalName, { readOnly: true });
     } catch (error) {
       if (error.code !== 'UnknownEntity') throw error;
     }

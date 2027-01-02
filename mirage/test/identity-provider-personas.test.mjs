@@ -1,11 +1,11 @@
 // @test-kind contract: the local identity provider's persona chooser, registration modes and presentation settings are Paqvilo's design.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parse } from 'parse5';
+import { parse, serializeOuter } from 'parse5';
 import { startIdentityProvider } from '../lib/identity-provider.mjs';
 import { identityProviderSettings, newUserPolicy } from '../lib/identity-provider-settings.mjs';
 
-import { identityChooserFixture } from './fixtures/identity-chooser.mjs';
+import { groupedChooserFixture, identityChooserFixture } from './fixtures/identity-chooser.mjs';
 import { personaFixture } from './fixtures/persona-catalog.mjs';
 import fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -314,4 +314,122 @@ test('persona authorize requests reuse an ordered index and invalidate changed c
     direct.slice(0, 3).map((entry) => entry.persona.label),
     ['Person 1', 'Person 10', 'Person 100'],
   );
+});
+
+const groupsOf = (html) =>
+  Object.fromEntries(
+    nodes(html)
+      .filter((node) => attr(node, 'class') === 'chooser-group')
+      .map((group) => {
+        const inside = nodes(serializeOuter(group)),
+          textOf = (node) => node.value ?? (node.childNodes ?? []).map(textOf).join(''),
+          summary = inside.find((node) => node.tagName === 'summary'),
+          link = inside.find((node) => attr(node, 'data-chooser-group-link') !== undefined);
+        assert.equal(
+          nodes(serializeOuter(summary)).some((node) => node.tagName === 'a'),
+          false,
+          'a summary holds no link of its own',
+        );
+        assert.equal(
+          inside.some((node) => node.tagName === 'ul' && !node.childNodes.length),
+          false,
+          'no group holds an empty list',
+        );
+        return [
+          attr(group, 'data-chooser-group'),
+          {
+            count: textOf(inside.find((node) => node.tagName === 'span')),
+            cards: inside
+              .filter((node) => attr(node, 'data-chooser-key'))
+              .map((node) => attr(node, 'data-chooser-key')),
+            open: attr(group, 'open') !== undefined,
+            link: link && { text: textOf(link), href: new URL(attr(link, 'href'), 'http://localhost') },
+          },
+        ];
+      }),
+  );
+
+test('a chooser page never offers an empty group and says which part of a cut group it lists', () => {
+  const { report } = groupedChooserFixture();
+  const page = (query) => groupsOf(chooserResults(report, new URLSearchParams(query), '/authorize'));
+  const facts = (groups) =>
+    Object.entries(groups).map(([id, group]) => [id, group.count, group.cards.length, group.open, group.link?.text]);
+  assert.deepEqual(facts(page({ q: '', state: 'kept' })), [
+    ['alpha', '34', 34, false, undefined],
+    ['beta', '16 of 26', 16, false, 'Show all 26 in Beta'],
+    ['gamma', '6', 0, false, 'Show all 6 in Gamma'],
+    ['delta', '5', 0, false, 'Show all 5 in Delta'],
+  ]);
+  const second = page({ offset: '50', state: 'kept' });
+  assert.deepEqual(facts(second), [
+    ['alpha', '34', 0, false, 'Show all 34 in Alpha'],
+    ['beta', '10 of 26', 10, false, 'Show all 26 in Beta'],
+    ['gamma', '6', 6, true, undefined],
+    ['delta', '5', 5, true, undefined],
+  ]);
+  const { searchParams } = second.beta.link.href;
+  assert.deepEqual(
+    [...searchParams],
+    [
+      ['state', 'kept'],
+      ['group', 'beta'],
+    ],
+  );
+  assert.deepEqual(facts(page(searchParams)), [['beta', '26', 26, true, undefined]]);
+});
+
+test('a chooser group counts its personas without the ones shown above it', () => {
+  const { report } = groupedChooserFixture();
+  report.groups.push({ id: 'solo', label: 'Solo' });
+  report.personas.push({ key: 'solo-01', contactId: 'solo', subject: 'solo', group: 'solo', default: true });
+  const first = chooserResults(report, new URLSearchParams(), '/authorize');
+  assert.match(first, /<h2>Default<\/h2><ul class="chooser-list"><li [^>]*data-chooser-key="solo-01"/);
+  assert.equal(groupsOf(first).solo, undefined, 'its only persona is the default above');
+  const second = groupsOf(chooserResults(report, new URLSearchParams({ offset: '50' }), '/authorize'));
+  assert.deepEqual(second.solo.cards, ['solo-01'], 'a later page has no Default section');
+  const pinned = groupsOf(
+    chooserResults(report, new URLSearchParams({ view: 'picker', pin: 'gamma-01', recent: 'delta-01' }), '/authorize'),
+  );
+  assert.equal(pinned.gamma.count, '5');
+  assert.equal(pinned.gamma.link.text, 'Show all 5 in Gamma');
+  assert.equal(pinned.delta.count, '4');
+});
+
+test('the chooser answers one group of a page, without the personas that page shows above it', () => {
+  const { report } = groupedChooserFixture();
+  report.personas.find((persona) => persona.key === 'beta-02').default = true;
+  const section = (query) =>
+    groupsOf(chooserResults(report, new URLSearchParams({ view: 'picker', ...query }), '/authorize'));
+  const first = section({ personaSection: 'beta', pin: 'beta-01' });
+  assert.deepEqual(Object.keys(first), ['beta']);
+  assert.equal(first.beta.count, '24');
+  assert.deepEqual(first.beta.cards.slice(0, 2), ['beta-03', 'beta-04']);
+  assert.equal(first.beta.link, undefined);
+  assert.equal(section({ personaSection: 'beta', offset: '50' }).beta.cards.length, 26);
+  assert.deepEqual(section({ personaSection: 'unknown' }), {});
+  assert.deepEqual(
+    Object.keys(groupsOf(chooserResults(report, new URLSearchParams({ personaSection: 'beta' }), '/authorize'))),
+    ['alpha', 'beta', 'gamma', 'delta'],
+    'a whole page always lists every group',
+  );
+});
+
+test('a chooser group longer than a page keeps the link to its own pages, and those pages do not link to themselves', () => {
+  const { report } = groupedChooserFixture();
+  for (let index = 0; index < 60; index++)
+    report.personas.push({
+      key: `more-${index}`,
+      contactId: `more-${index}`,
+      subject: `more-${index}`,
+      group: 'delta',
+    });
+  const section = groupsOf(
+    chooserResults(report, new URLSearchParams({ view: 'picker', personaSection: 'delta' }), '/authorize'),
+  ).delta;
+  assert.equal(section.count, '50 of 65');
+  assert.equal(section.link.text, 'Show all 65 in Delta');
+  const own = chooserResults(report, section.link.href.searchParams, '/authorize');
+  assert.equal(groupsOf(own).delta.count, '50 of 65');
+  assert.equal(groupsOf(own).delta.link, undefined);
+  assert.match(own, /data-chooser-more [^>]*>Show more</);
 });

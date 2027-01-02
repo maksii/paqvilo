@@ -44,9 +44,7 @@ for (const [suite, casesHash, expectedHash] of [
       port: 0,
       watch: false,
       observed: {
-        liquidHtmlVoidSerialization: 'html',
-        liquidPathAndQueryFragment: 'query',
-        ...(suite === 'language' ? { liquidRuntimeCompatibility: 'observed', liquidFilterErrors: 'observed' } : {}),
+        ...(suite === 'language' ? { liquidRuntimeCompatibility: 'observed' } : {}),
         evidence: 'Repeated native source-bound include captures on 2026-11-08; frontend-parity-evidence.md.',
       },
     });

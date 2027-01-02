@@ -426,21 +426,44 @@ for (const [pipeline, observed] of Object.entries(PIPELINES))
     assert.equal((await liquid('own')).rows, 'I1;');
   });
 
-for (const [pipeline, observed] of Object.entries(PIPELINES))
-  // @test-kind security+unproven: the open join to a table without a permission and the open any-link were recorded for a signed-in contact only
-  test(`a visitor who is not signed in gets no row or value through a join or an any-link without a permission (${pipeline})`, async (t) => {
-    const state = initial();
-    for (const permission of state.permissions)
-      if (permission.entity === 'x_item') permission.roles = ['Member', 'Anonymous Users'];
-    const queries = { joined: named(link('x_none', 'inner')), tested: inFilter('x_case', 'any', isNamed('X3')) };
-    const { api, liquid, findings } = await site(t, queries, { state, anonymous: true, observed });
+/** The state with Global Read on x_item for a visitor who is not signed in too. */
+function itemsForEveryone() {
+  const state = initial();
+  for (const permission of state.permissions)
+    if (permission.entity === 'x_item') permission.roles = ['Member', 'Anonymous Users'];
+  return state;
+}
+for (const [pipeline, observed] of Object.entries(PIPELINES)) {
+  // @test-kind security+observation: recorded 2026-12-31 on a Power Pages site with the enhanced data model and standard authorization, two runs, not signed in: child rows without any permission joined to a listed table with Global Read; replay cases deep:rootchild_i and deep:rootchild_o of portal-dataverse-query/upstream-deeper-joins, in Liquid and in the portal Web API
+  test(`without a sign-in Liquid shows child rows without a permission and the Web API refuses them (${pipeline})`, async (t) => {
+    const queries = { inner: named(link('x_none', 'inner')), outer: named(link('x_none', 'outer')) };
+    const { api, liquid, findings } = await site(t, queries, { state: itemsForEveryone(), anonymous: true, observed });
+    const expected = { inner: 'I1/X1;I1/X2;I1/X3;I2/X4;I3/X5;', outer: 'I1/X1;I1/X2;I1/X3;I2/X4;I3/X5;I4;' };
     for (const [key, xml] of Object.entries(queries)) {
-      assert.doesNotMatch((await liquid(key)).rows, /X\d|^I1;$/, key);
-      assert.equal((await api(xml)).status, 403, key);
+      const { rows, xml: sent } = await liquid(key);
+      assert.equal(rows, expected[key], key);
+      assert.doesNotMatch(sent, /<filter/, key);
+      assert.deepEqual(namesOf(await api(xml)), unreadable('x_none'), key);
     }
+    // The developer is told for each page.
+    const told = await findings('PERMISSION_JOIN_WITHOUT_READ');
+    assert.deepEqual(told.map((entry) => `${entry.path} ${entry.table}`).toSorted(), [
+      '/inner/ x_none',
+      '/outer/ x_none',
+    ]);
+    assert.deepEqual(await findings('PERMISSION_JOIN_NOT_RECORDED'), []);
+  });
+
+  // @test-kind security+unproven: the open any-link by a lookup was recorded for a signed-in contact only
+  test(`a visitor who is not signed in gets no row through an any-link without a permission (${pipeline})`, async (t) => {
+    const queries = { tested: inFilter('x_case', 'any', isNamed('X3')) };
+    const { api, liquid, findings } = await site(t, queries, { state: itemsForEveryone(), anonymous: true, observed });
+    assert.doesNotMatch((await liquid('tested')).rows, /X\d|^I1;$/);
+    assert.equal((await api(queries.tested)).status, 403);
     for (const code of ['PERMISSION_JOIN_WITHOUT_READ', 'PERMISSION_ANY_LINK_UNCHECKED'])
       assert.deepEqual(await findings(code), [], code);
   });
+}
 
 /**
  * The state for a visitor who is not signed in: Global Read on x_item and x_ref. x_none holds rows with the names I1, X2 and
@@ -482,7 +505,6 @@ const nested = `<link-entity name="x_case" from="x_name" to="x_name" link-type="
 const CLOSED_WITHOUT_SIGN_IN = {
   inner: [named(byName('inner')), ''],
   exists: [named(byName('exists', '')), ''],
-  children: [named(link('x_none', 'outer')), 'I1;I2;I3;I4;'],
   'lookup-any': [refs(`<filter>${byLookup('any').replace(NAME, '').replace(' alias="j"', '')}</filter>`), ''],
   'any-lookup': [inFilter('x_none', 'any', FILLED), ''],
   nested: [named(nested), 'I1;I2;I3;I4;'],
@@ -503,7 +525,7 @@ for (const [pipeline, observed] of Object.entries(PIPELINES)) {
     }
   });
 
-  // @test-kind security+unproven: an inner join by a name, an any-link by a lookup, a join of the rows that name the listed one, a link inside another link, and a Contact permission on the listed table are not recorded for this visitor
+  // @test-kind security+unproven: an inner join by a name, an any-link by a lookup and a link by a name inside another one are not recorded for this visitor
   test(`without a sign-in every other Liquid join to a table without a permission shows no value (${pipeline})`, async (t) => {
     const forms = await site(t, queriesOf(CLOSED_WITHOUT_SIGN_IN), {
       observed,

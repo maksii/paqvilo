@@ -169,16 +169,10 @@ test('Update admission requires a known mode', () => {
     /webApiUpdatePermissionQuery/,
   );
 });
-test('Update and Delete denial text has the native Unicode and table terminology, also with the former setting', () => {
+test('Update and Delete denial text has the native Unicode and table terminology', () => {
   for (const operation of ['update', 'delete']) {
     const e = new DataError('denied', 403, 'PermissionDenied', { operation, table: 'widget' }),
       response = webApiErrorResponse(e);
     assert.equal(response.body.error.message, `You don’t have permission to ${operation} widget table.`);
   }
-  assert.doesNotThrow(() => observedConfig({ webApiMutationPermissionText: 'table' }));
-  assert.equal(
-    observedConfig({ webApiMutationPermissionText: 'table', evidence: 'Invented denial text receipt' })
-      .webApiMutationPermissionText,
-    'table',
-  );
 });

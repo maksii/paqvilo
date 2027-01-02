@@ -2,8 +2,15 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { auditText } from './audit-log.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { debugMarkup, debugScript, exportFieldFile, sourceDebuggingOfNow } from './source-debug.mjs';
+import {
+  debugMarkup,
+  debugScript,
+  exportFieldFile,
+  sourceDebuggingOfNow,
+  strayDebugComments,
+} from './source-debug.mjs';
 import { renderSettings } from './render-settings.mjs';
+import { showsContent } from './rendered-content.mjs';
 import { fetchErrorFinding, renderedNode, sourcePlace } from './liquid-fetch-finding.mjs';
 import { FetchRenderCache } from './fetch-render-cache.mjs';
 //
@@ -17,7 +24,12 @@ import { FetchRenderCache } from './fetch-render-cache.mjs';
 import { parseFragment } from 'parse5';
 import { normalizePortalPath } from './portal-path.mjs';
 import { portalField } from './portal-field.mjs';
-import { metaFilterOptionGroups } from './metafilters.mjs';
+import {
+  isDynamicGroup,
+  metaFilterDefinitionEntity,
+  metaFilterGroups,
+  metaFilterOptionGroups,
+} from './metafilters.mjs';
 import { DataError } from './data-error.mjs';
 import {
   exceedsPermissionLimit,
@@ -48,6 +60,7 @@ import { editableMetadataAttributes } from './liquid-editable-metadata.mjs';
 import { injectRuntimeCompatibility, isHtmlDocument, runtimeCompatibilityEdits } from './source-dependencies.mjs';
 import {
   OFFLINE_NOTIFICATION_BAR,
+  pageGlobalsScript,
   PRIVATE_MODE_BANNER,
   antiForgeryHolder,
   nativePageRegions,
@@ -59,7 +72,7 @@ import {
   platformBootstrapPath,
   pwaShellMarkup,
   breadcrumbTitleScript,
-  SEARCH_PAGE_CONTENT,
+  searchPageContent,
 } from './platform-manifest.mjs';
 import { calendarResources, CALENDAR_MARKER } from './list-views.mjs';
 import { cachedRequestReads } from '../../lense/analysis/output-cache-rules.mjs';
@@ -84,7 +97,7 @@ import {
   LIQUID_HIDDEN,
   isInfrastructureError,
 } from './liquid-engine.mjs';
-import { createFilterSignatures, createFilters } from './liquid-filters.mjs';
+import { FILTER_SIGNATURES, createFilters } from './liquid-filters.mjs';
 import {
   ISO_DATETIME,
   parseNetDate,
@@ -188,6 +201,7 @@ const SHELL_PART_NAMES = {
   'runtime-script': 'Platform runtime script',
   'runtime-style': 'Platform runtime stylesheet',
   'offline-bar': 'Offline notification bar',
+  'page-globals': 'Platform page globals',
   'private-mode-banner': 'Private mode banner',
   antiforgery: 'Anti-forgery token holder',
   'native-controls-root': 'Native controls root',
@@ -448,6 +462,17 @@ export function platformDocumentTags({ portal, index = null, part, sourceRefIds 
     );
     return loads ? resource(tag) : own(tag);
   };
+}
+/** What a source rendered, without the debugger comments that its output moved out of their script elements. */
+function renderedSource(buffer) {
+  const fragment = renderFragment(buffer);
+  const stray = strayDebugComments(fragment.text);
+  return stray.length
+    ? applyRenderEdits(
+        fragment,
+        stray.map((range) => ({ ...range, text: '' })),
+      )
+    : fragment;
 }
 function debugTemplate(source, sourceRef, target) {
   if (['customjavascript', 'customcss', '$content'].includes(sourceRef?.fieldPath?.at(-1)))
@@ -894,6 +919,17 @@ const knowledgeFunctions = {
     Array.isArray(rows)
       ? (rows.find((r) => String(r.categorynumber ?? r.number ?? r.id) === String(number)) ?? null)
       : rows,
+  related(rows, categoryId, count) {
+    if (!Array.isArray(rows)) return rows;
+    if (!categoryId) return [];
+    const key = categoryId.toLowerCase();
+    return rows
+      .filter((row) => {
+        const parent = row.parentcategoryid ?? row.parent;
+        return String(parent?.id ?? parent ?? '').toLowerCase() === key;
+      })
+      .slice(0, count > 0 ? count : undefined);
+  },
   topLevel: (rows, count) =>
     Array.isArray(rows) ? rows.filter((r) => !r.parentcategoryid && !r.parent).slice(0, count || undefined) : rows,
 };
@@ -1605,7 +1641,7 @@ class ServerLogicTag extends Tag {
         return;
       }
     }
-    const fallback = serverLogicFallback(context.engine.portalHost.portal, name, context.engine.portalHost.observed);
+    const fallback = serverLogicFallback(context.engine.portalHost.portal, name);
     const outputState = output ? `${output}.success is false` : 'the tag names no output';
     context.diagnostic(
       fallback.diagnosticCode,
@@ -1955,9 +1991,9 @@ const metafilterDefinition = (source) => {
   return portalField(record ?? {}, 'filter_definition', '') || '';
 };
 /** metafilters(entityList, query): the list's filter groups (metafilters.mjs), the options the mf query selects checked. */
-export function metafilterGroupsFor(source, query) {
+export function metafilterGroupsFor(source, query, dynamicOptions) {
   try {
-    return metaFilterOptionGroups(metafilterDefinition(source), query);
+    return metaFilterOptionGroups(metafilterDefinition(source), query, dynamicOptions);
   } catch (error) {
     // Only a malformed definition is an invalid filter; any other error is a programming error and keeps its own type.
     if (!(error instanceof DataError)) throw error;
@@ -1966,6 +2002,18 @@ export function metafilterGroupsFor(source, query) {
       { cause: error },
     );
   }
+}
+
+/** The same with the choices or records of the dynamic groups, which the host reads (options.listFilterOptions). */
+async function metafilterGroupsWithChoices(source, query, context, listFilterOptions) {
+  const groups = metafilterGroupsFor(source, query);
+  if (!listFilterOptions) return groups;
+  const definition = metafilterDefinition(source);
+  const table = metaFilterDefinitionEntity(definition);
+  const dynamicOptions = new Map();
+  for (const group of metaFilterGroups(definition))
+    if (isDynamicGroup(group)) dynamicOptions.set(group.id, await listFilterOptions(group, table, context.snapshot()));
+  return dynamicOptions.size ? metafilterGroupsFor(source, query, dynamicOptions) : groups;
 }
 
 const emptyBootstrapFinding = (file) => ({
@@ -1977,6 +2025,7 @@ const emptyBootstrapFinding = (file) => ({
 // ---- Renderer
 // Header and footer output cache lifetime from the render that filled the copy (hosted session F3: 5:00 to 5:23).
 const OUTPUT_CACHE_MS = 5 * 60 * 1000;
+const roleKey = (value) => String(value).replace(/[{}]/g, '').toLowerCase();
 // A visitor's role ids in code-unit order (the order Array#sort gives strings without a comparator).
 const compareCodeUnits = (a, b) => {
   if (a < b) return -1;
@@ -2017,6 +2066,7 @@ export function createPortalRenderer(
     'entityMembers',
     'fetchXml',
     'knowledgeArticleAccess',
+    'listFilterOptions',
     'metadata',
     'observationOrigin',
     'observed',
@@ -2151,17 +2201,10 @@ export function createPortalRenderer(
     clock,
     baseCurrency: options.baseCurrency,
     moneyFormat,
-    decimalStringMultiply: observedValue(options.observed ?? portal.observed, 'liquidDecimalStringMultiply'),
-    timesDispatch: observedValue(options.observed ?? portal.observed, 'liquidTimesDispatch'),
-    filterErrors: observedValue(options.observed ?? portal.observed, 'liquidFilterErrors'),
-    filterRegistration: observedValue(options.observed ?? portal.observed, 'liquidFilterRegistration'),
     escapeOnce: (options.observed ?? portal.observed)?.liquidEscapeOnce,
     stripHtmlScriptText: (options.observed ?? portal.observed)?.liquidStripHtmlScriptText,
     runtimeCompatibility: (options.observed ?? portal.observed)?.liquidRuntimeCompatibility,
-    htmlVoidSerialization: observedValue(options.observed ?? portal.observed, 'liquidHtmlVoidSerialization'),
     htmlSafeInput: (options.observed ?? portal.observed)?.liquidHtmlSafeInput,
-    pathAndQueryFragment: observedValue(options.observed ?? portal.observed, 'liquidPathAndQueryFragment'),
-    relativeQueryResolution: observedValue(options.observed ?? portal.observed, 'liquidRelativeQueryResolution'),
     renderLiquid: async (source, context) => {
       const origin = liquidFilterOrigin(source, context);
       if (!origin) {
@@ -2214,7 +2257,8 @@ export function createPortalRenderer(
       const page = context.environments[0].get('page');
       return !page?.breadcrumbs || [...page.breadcrumbs, page].some((node) => sameUrl(node.url, url));
     },
-    metafilters: (entityList, query) => metafilterGroupsFor(entityList, query),
+    metafilters: (entityList, query, _entityView, context) =>
+      metafilterGroupsWithChoices(entityList, query, context, options.listFilterOptions),
     localizeRecordType: (logicalName) => logicalName,
   };
   // On unless the setting is false. A page asks this for each of its templates, so names of another length are passed over.
@@ -2232,7 +2276,7 @@ export function createPortalRenderer(
   const engine = new LiquidEngine({
     timeoutMs: renderSettings(options.render).timeLimitMs,
     filters: createFilters(filterHost),
-    filterSignatures: createFilterSignatures(filterHost),
+    filterSignatures: FILTER_SIGNATURES,
     runtimeCompatibility: (options.observed ?? portal.observed)?.liquidRuntimeCompatibility,
     loadTemplateSource,
     encodesRequestText,
@@ -2266,6 +2310,7 @@ export function createPortalRenderer(
   engine.registerTag('mirage_poll_placement', communityPlacementTag(portal, 'polls'));
   engine.registerTag('mirage_ad_placement', communityPlacementTag(portal, 'ads'));
   engine.registerTag('mirage_site_map_path', siteMapPathTag(portal));
+  engine.registerTag('mirage_search_results', componentTag('mirage_search_results'));
   engine.requestOrigin = (context) => {
     const request = context.environments[0].get('request');
     try {
@@ -2836,7 +2881,8 @@ export function createPortalRenderer(
       // powerpagecomponent_mspp_webrole_contact over powerpagecomponent rows).
       const relationship =
         portal.format === 'enhanced' ? 'powerpagecomponent_mspp_webrole_contact' : 'adx_webrole_contact';
-      if (!Object.hasOwn(context.user, relationship)) context.user[relationship] = webRoleRecords(context.user.roles);
+      if (!Object.hasOwn(context.user, relationship))
+        context.user[relationship] = webRoleRecords(user, context.user.roles);
     }
     context.request = request;
     // Power Pages exposes the request parameters again as the top-level params object.
@@ -3161,9 +3207,9 @@ export function createPortalRenderer(
       await template.renderInto(liquidContext, buffer);
     } catch (error) {
       if (!error?.liquidHalt) throw error;
-      return haltedFragment(renderFragment(buffer), error);
+      return haltedFragment(renderedSource(buffer), error);
     }
-    return renderFragment(buffer);
+    return renderedSource(buffer);
   }
   async function renderSource(source, context, sourceRef = null, slot = null) {
     return (await renderSourceFragment(source, context, sourceRef, slot)).text;
@@ -3251,6 +3297,10 @@ export function createPortalRenderer(
           'contact',
           String(user.id ?? user.contactid ?? '').toLowerCase(),
           [...(user.roles ?? [])].map(String).sort(compareCodeUnits),
+          // Two web roles can have one name.
+          [...((Object.hasOwn(extra, 'user') ? extra.user : options.user)?.roleIds ?? [])]
+            .map(roleKey)
+            .sort(compareCodeUnits),
         ]
       : ['anonymous'];
     // The links of a copy name the origin of its request, so each name of the site (publicOrigins) has a copy of its own.
@@ -3377,14 +3427,17 @@ export function createPortalRenderer(
         });
       // Legacy ASPX page templates render their WebForms layout with the page's attached
       // advanced form, basic form and list (lib/platform-manifest.mjs).
-      const searchLayout = rewriteSelected && portal.format === 'enhanced' && rewriteName === 'pages/search.aspx';
-      // Search.aspx renders the header and footer around its own content region as hosted session F3 captured it
-      // (SEARCH_PAGE_CONTENT): no page heading, page copy or server form.
+      // Search.aspx with the search summary control renders the header and footer around its own content region as
+      // hosted session F3 captured it: no page heading, page copy or server form.
+      const searchLayout =
+        rewriteSelected && rewriteName === 'pages/search.aspx'
+          ? searchPageContent(portal, options.observed ?? portal.observed)
+          : null;
       let rewriteLayout = null;
       if (!template)
         rewriteLayout = searchLayout
-          ? { source: SEARCH_PAGE_CONTENT, serverFormId: null, contentRegion: true }
-          : rewritePageLayout(page, pageTemplate);
+          ? { source: searchLayout, serverFormId: null, contentRegion: true }
+          : rewritePageLayout(page, pageTemplate, portal);
       if (rewriteSelected && physicalRewrite && !rewriteLayout)
         diagnostics.push({
           code: 'REWRITE_LAYOUT_UNSUPPORTED',
@@ -3402,14 +3455,15 @@ export function createPortalRenderer(
       const layoutContext = layoutTrace.platformContext;
       if (layoutRef) layoutTrace.platformContext = layoutRef.id;
       let bodyFragment;
+      // What the layout writes before the document type (the keyword search page).
+      let leadFragment = { text: '', intervals: [] };
       // A code site's application route (extra.codeSiteLanding): the page's template output is replaced by the landing
       // document, which follows the anti-forgery holder (hosted session F5).
       const landing = extra.codeSiteLanding ? codeSiteLandingFragment(context, index) : null;
       try {
         // The Search.aspx region is the platform's own markup (no Liquid, no record): its script gets the page nonce.
         if (landing) bodyFragment = landing;
-        else if (searchLayout)
-          bodyFragment = platformFragment(SEARCH_PAGE_CONTENT, shellTags(portal, index, 'search-page'));
+        else if (searchLayout) bodyFragment = platformFragment(searchLayout, shellTags(portal, index, 'search-page'));
         else if (template)
           bodyFragment = await renderSourceFragment(
             template.source,
@@ -3417,25 +3471,31 @@ export function createPortalRenderer(
             index.source(template.metadata, 'source'),
             sourceDescription(),
           );
-        else
+        else {
+          if (rewriteLayout?.lead)
+            leadFragment = await renderSourceFragment(rewriteLayout.lead, context, null, sourceDescription());
           bodyFragment = await renderSourceFragment(
             rewriteLayout?.source ?? "{% include 'Page Copy' %}",
             context,
             null,
             sourceDescription(),
           );
+        }
       } finally {
         layoutTrace.platformContext = layoutContext;
       }
-      if (rewriteLayout && !landing)
-        bodyFragment = withPlatformTags(bodyFragment, {
+      if (rewriteLayout && !landing) {
+        const layoutTags = {
           component: {
             kind: 'page-template',
             key: `page-template:${String(pageTemplate.id).toLowerCase()}`,
             name: pageTemplate.name ?? '',
           },
           sourceRefIds: layoutRef ? [layoutRef.id] : [],
-        });
+        };
+        bodyFragment = withPlatformTags(bodyFragment, layoutTags);
+        leadFragment = withPlatformTags(leadFragment, layoutTags);
+      }
       const body = bodyFragment.text;
       // The custom CSS and JavaScript wrappers are generated for the page's customcss / customjavascript fields.
       const pageField = (field, ref) => ({
@@ -3467,12 +3527,8 @@ export function createPortalRenderer(
       }
       if (!rewriteSelected && pageTemplate?.useHeaderFooter === false) {
         const mime = String(portalField(template?.metadata ?? {}, 'mimetype', 'text/html')).replace(/;\s*$/, '');
-        const fragment = joinRenderFragments(
-          bodyFragment,
-          css,
-          js,
-          observedValue(portal.observed, 'webTemplateResponseNewline') === 'crlf' ? '\r\n' : '',
-        );
+        // The recorded response of a web template without the site's header and footer ends with a line break.
+        const fragment = joinRenderFragments(bodyFragment, css, js, '\r\n');
         const document = mime.includes('text/html') && isHtmlDocument(body);
         return finishRender(fragment, index, {
           status: 200,
@@ -3480,6 +3536,7 @@ export function createPortalRenderer(
           diagnostics,
           contentType: `${mime}${mime.includes('charset=') ? '' : '; charset=utf-8'}`,
           isDocument: document,
+          empty: mime.includes('text/html') && !js.text && !showsContent(body),
         });
       }
       const header = portal.templates[portalField(portal.website, 'headerwebtemplateid')];
@@ -3701,6 +3758,7 @@ export function createPortalRenderer(
         formContentEnd = contentRange.offset + contentRange.length;
       const titleRefs = [index.source(page.metadata, 'title')?.id, index.snippet('Browser Title Suffix')?.id];
       const shellFragment = joinRenderFragments(
+        leadFragment,
         tags(
           `<!DOCTYPE html><html lang="${htmlEscape(languageCode)}" dir="${direction}"${htmlAttributes}>`,
           'document',
@@ -3732,6 +3790,7 @@ export function createPortalRenderer(
         tags(platform.bodyOpen),
         tags(portal.observed?.siteVisibility === 'private' ? PRIVATE_MODE_BANNER : '', 'private-mode-banner'),
         tags(OFFLINE_NOTIFICATION_BAR, 'offline-bar'),
+        tags(pageGlobalsScript(Boolean(context.user)), 'page-globals'),
         headerFragment,
         tags(antiForgeryHolder(), 'antiforgery'),
         tags(platform.bodyStart),
@@ -3779,6 +3838,7 @@ export function createPortalRenderer(
           diagnostics,
           contentType: 'text/html; charset=utf-8',
           isDocument: true,
+          empty: !js.text && !showsContent(body),
         },
       );
     } catch (error) {
@@ -3842,13 +3902,14 @@ export function createPortalRenderer(
       head: headFragment.text,
       headFragment,
       body: `<body${layoutBodyAttributes(page, context)}>`,
-      chrome: `${portal.observed?.siteVisibility === 'private' ? PRIVATE_MODE_BANNER : ''}${OFFLINE_NOTIFICATION_BAR}`,
+      chrome: `${portal.observed?.siteVisibility === 'private' ? PRIVATE_MODE_BANNER : ''}${OFFLINE_NOTIFICATION_BAR}${pageGlobalsScript(Boolean(context.user))}`,
       // The same chrome as a render fragment: each element bound to its shell part.
       chromeFragment: joinRenderFragments(
         platformFragment(portal.observed?.siteVisibility === 'private' ? PRIVATE_MODE_BANNER : '', {
           component: shellComponent('private-mode-banner'),
         }),
         platformFragment(OFFLINE_NOTIFICATION_BAR, { component: shellComponent('offline-bar') }),
+        platformFragment(pageGlobalsScript(Boolean(context.user)), { component: shellComponent('page-globals') }),
       ),
     };
   }
@@ -3888,8 +3949,12 @@ export function createPortalRenderer(
       emptyBootstrap: emptyBootstrapFiles(portal).find((file) => file === bootstrapFile) ?? null,
     };
   }
-  /** Exported, active web role records for role names, as entity objects of the site's data model. */
-  function webRoleRecords(roleNames) {
+  /**
+   * Exported, active web role records of the visitor, as entity objects of the site's data model: those of a contact's
+   * memberships by ID, because two web roles can have one name, and chosen ones by name.
+   */
+  function webRoleRecords(user, roleNames) {
+    const ids = user.roleSource === 'memberships' ? new Set((user.roleIds ?? []).map(roleKey)) : null;
     const wanted = new Set(
       roleNames.map((name) =>
         String(name ?? '')
@@ -3902,11 +3967,13 @@ export function createPortalRenderer(
       .filter(
         (record) =>
           Number(record.statecode ?? 0) === 0 &&
-          wanted.has(
-            String(record.name ?? '')
-              .trim()
-              .toLowerCase(),
-          ),
+          (ids
+            ? ids.has(roleKey(record.id))
+            : wanted.has(
+                String(record.name ?? '')
+                  .trim()
+                  .toLowerCase(),
+              )),
       )
       .map((record) => {
         const attributes = Object.fromEntries(
@@ -4035,6 +4102,14 @@ export function createPortalRenderer(
   return {
     engine,
     // scriptNonce ({ nonce, pending }): also decide the script nonces of a nonce policy (render-provenance.mjs).
+    /** The IDs of the exported web templates that a render invoked, whether or not they wrote anything. */
+    renderedTemplates(rendered) {
+      const { fragment, index } = renderedFragments.get(rendered) ?? {};
+      return (fragment?.invocations ?? [])
+        .map(({ sourceRefId }) => (sourceRefId ? index.sourceById(sourceRefId) : null))
+        .filter((source) => source?.kind === 'webtemplate')
+        .map((source) => source.recordId);
+    },
     provenanceFor(rendered, { scriptNonce = null } = {}) {
       if (rendered?.provenance && !scriptNonce) return { html: rendered.html, provenance: rendered.provenance };
       const trace = renderedFragments.get(rendered);

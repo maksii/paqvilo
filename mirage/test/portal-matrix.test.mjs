@@ -690,6 +690,26 @@ test('scaffold all-roles signs in the coverage contact on a site with a bootstra
   assert.deepEqual(portal.scaffold.runs[1].identity.roles, ['Authenticated Users']);
 });
 
+// @test-kind contract: the report names the link tables that the scaffold leaves empty, beside the tables without metadata
+test('the scaffold stage names the link tables whose key no Solution states', async (t) => {
+  const source = '{% fetchxml links %}<fetch><entity name="x_itemgroups"/></fetch>{% endfetchxml %}';
+  const { config, out } = await presetSite(t, 'bootstrap', {
+    ...standardExport,
+    'web-templates/old/Old.webtemplate.source.html': source,
+    'web-templates/old/Old.webtemplate.yml': 'adx_webtemplateid: old\nadx_name: Old',
+  });
+  const file = path.join(path.dirname(config), 'solutions/core/Other/Customizations.xml');
+  const link =
+    '<EntityRelationship Name="x_account_contact"><EntityRelationshipType>ManyToMany</EntityRelationshipType><FirstEntityName>account</FirstEntityName><SecondEntityName>contact</SecondEntityName><IntersectEntityName>x_itemgroups</IntersectEntityName></EntityRelationship>';
+  const xml = await fs.readFile(file, 'utf8');
+  await fs.writeFile(file, xml.replace('<EntityRelationships>', `<EntityRelationships>${link}`));
+  const matrix = await portalMatrix({ config, sites: ['site'], out, only: ['scaffold'], log: () => {} });
+  assert.deepEqual(matrix.portals[0].scaffold.linkTablesWithoutKey, ['x_itemgroups']);
+  const lines = (await fs.readFile(path.join(out, 'matrix.md'), 'utf8')).split('\n');
+  const at = lines.findIndex((line) => line.startsWith('| referenced without metadata |'));
+  assert.match(lines[at + 1], /^\| link tables without a stated key \| x\\?_itemgroups \|$/);
+});
+
 // @test-kind contract: the probe reads a column that Webapi/<table>/fields lists, as the key answers 403 when it is not listed
 test('the Web API probe reads a table whose field list leaves out the primary key', async (t) => {
   const settings = standardExport['sitesetting.yml'].replace('contactid,fullname', 'parentcustomerid, fullname');

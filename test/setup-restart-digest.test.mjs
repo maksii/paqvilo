@@ -8,6 +8,7 @@ import path from 'node:path';
 import YAML from 'yaml';
 import { SetupStore } from '../lense/setup/store.mjs';
 import { catalogueKeys, projectKeys } from '../mirage/lib/config-keys.mjs';
+import { watchConfiguration } from '../mirage/lib/configuration-watch.mjs';
 
 /** One changed value of each setting. A new setting needs a value here, which shows that the comparison covers it. */
 const CHANGED = {
@@ -22,6 +23,7 @@ const CHANGED = {
   startupTimeout: 200_000,
   preStart: [['node', 'build.mjs']],
   nodeHeapMb: 4096,
+  dotnetBuilds: { orders: { project: 'Orders.csproj' } },
   companionServices: [{ name: 'worker', command: ['node', 'worker.mjs'], port: 0 }],
   profiles: { alpha: { startPath: '/alpha' } },
   operations: { 'cloud-flow:x_total': { mode: 'disabled' } },
@@ -33,8 +35,10 @@ const CHANGED = {
   externalAssets: false,
   externalFrameOrigins: ['https://frames.contoso.com'],
   localResources: [{ url: 'https://cdn.contoso.com/app.js', file: './app.js' }],
-  observed: { webApiErrorDetails: 'odata-wrapper', evidence: 'Invented evidence' },
+  observed: { loginPath: '/login', evidence: 'Invented evidence' },
   dataModel: 'enhanced',
+  authorizationModel: 'enhanced',
+  bootstrapVersion: 5,
   compat: { footerSpacing: false },
   head: { scripts: ['./app.js'] },
   render: { timeLimitMs: 1000 },
@@ -45,6 +49,10 @@ const CHANGED = {
   personaContexts: { maxInstances: 2 },
   identityProvider: { localAccounts: true },
   deploymentProfiles: { default: 'dev', profiles: { dev: { pages: 'dev.json' } } },
+  corrections: './corrections.yml',
+  acceptedFindings: './accepted-findings.yml',
+  plainValues: ['Orders/Region'],
+  hostedData: { texts: { file: './data.json', tables: { x_text: { columns: ['x_name'] } } } },
   platform: { QueryLinkEntityLimit: 1, evidence: 'Invented organization limit' },
   pluginOutbound: { allow: 'loopback' },
   webhookOrigins: ['http://backend:8080'],
@@ -76,9 +84,23 @@ const PROJECT_ONLY = {
   defaultPortal: 'shop',
 };
 /** What a setting needs beside it to have an effect. */
-const BESIDE = { presetMode: { preset: 'demo' }, companionServices: { runtime: { kind: 'dataverse-api' } } };
-/** Read by the start command only, or already part of the settings that name them. */
-const NO_RESTART = ['startupTimeout', 'preStart', 'operationGroups'];
+const BESIDE = {
+  presetMode: { preset: 'demo' },
+  companionServices: { runtime: { kind: 'dataverse-api' }, dotnetBuilds: CHANGED.dotnetBuilds },
+};
+/** Read by the start command only, by the checks and captures only, or already part of the settings that name them. */
+const NO_RESTART = [
+  'startupTimeout',
+  'preStart',
+  'dotnetBuilds',
+  'operationGroups',
+  'acceptedFindings',
+  'plainValues',
+  // The browser that Lense and the launcher open; the runtime does not read it.
+  'browser',
+  // A start without --profile reads none of them.
+  'profiles',
+];
 
 const PORTALS = [
   { id: 'web', source: '.' },
@@ -90,7 +112,7 @@ async function workspace(t) {
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const at = (name) => path.join(directory, name);
   for (const folder of ['core', 'app']) await fs.mkdir(at(folder));
-  for (const file of ['app.js', 'dev.json', 'signing.pem']) await fs.writeFile(at(file), '{}');
+  for (const file of ['app.js', 'dev.json', 'signing.pem', 'data.json']) await fs.writeFile(at(file), '{}');
   const project = async (file, settings) => {
     const portals = ['dataverse-api', 'model-driven'].includes(settings.runtime?.kind) ? {} : { portals: PORTALS };
     await fs.writeFile(at(file), YAML.stringify({ version: 2, port: 1, ...portals, ...settings }));
@@ -110,7 +132,7 @@ async function workspace(t) {
     project,
     catalogue,
     ofProject: () => new SetupStore({ directory, project: at('api.yml'), processEnv: {} }).runtimeIdentity(),
-    ofSite: () => new SetupStore({ directory, processEnv: {} }).runtimeIdentity('web'),
+    ofSite: (runtime) => new SetupStore({ directory, processEnv: {} }).runtimeIdentity('web', 'Mirage', runtime),
   };
 }
 
@@ -143,22 +165,61 @@ test('a change of the linked project of a site needs a restart of that site', as
   await catalogue({ project: './linked.yml' });
   await project('linked.yml', {});
   const before = await ofSite();
+  await project('linked.yml', { browser: CHANGED.browser });
+  assert.equal(await ofSite(), before, 'the browser of the linked project');
   for (const change of [{ solutionOrder: 'explicit' }, { ...PROJECT_ONLY }, { stateFile: CHANGED.stateFile }]) {
     await project('linked.yml', change);
     assert.notEqual(await ofSite(), before, Object.keys(change).join());
   }
 });
 
-test('a change of an operation group counts where a startup profile uses the group', async (t) => {
+test('Setup and status follow a project portal’s origin and exported profile, also through a catalogue link', async (t) => {
+  const { at, catalogue, project, ofProject, ofSite } = await workspace(t);
+  const dev = 'https://dev.example.invalid';
+  const references = [
+    { id: 'dev', origin: dev, default: true },
+    { id: 'qa', origin: 'https://qa.example.invalid' },
+  ];
+  const write = (portal) =>
+    project('api.yml', { references, portals: [{ ...PORTALS[0], deploymentProfile: 'dev', ...portal }] });
+  await catalogue({ project: './api.yml' });
+  await write({});
+  const args = { project: at('api.yml') };
+  const cwd = at('.');
+  const watches = [
+    await watchConfiguration({ args, cwd }),
+    await watchConfiguration({ args: { ...args, config: at('paqvilo.config.yml') }, cwd, site: 'web' }),
+  ];
+  const before = [await ofProject(), await ofSite()];
+  for (const [portal, changed] of [
+    [{ origin: dev }, false],
+    [{ reference: 'dev' }, false],
+    [{ origin: 'https://other.example.invalid' }, true],
+    [{ reference: 'qa' }, true],
+    [{ deploymentProfile: 'qa' }, true],
+  ]) {
+    await write(portal);
+    const now = [await ofProject(), await ofSite()];
+    for (const [index, check] of watches.entries()) {
+      const message = JSON.stringify({ portal, linked: index === 1 });
+      assert.equal(now[index] !== before[index], changed, message);
+      assert.deepEqual(await check(), { changed, settings: changed ? ['portals'] : [] }, message);
+    }
+  }
+});
+
+test('a change of an operation group counts where the started profile uses the group', async (t) => {
   const { catalogue, ofSite } = await workspace(t);
   const groups = (mode) => ({
     operationGroups: { money: { operations: { 'cloud-flow:x_total': { mode } } } },
     profiles: { alpha: { startPath: '/', operationGroups: ['money'] } },
   });
+  const started = { startupProfileName: 'alpha' };
   await catalogue(groups('disabled'));
-  const before = await ofSite();
+  const [before, without] = [await ofSite(started), await ofSite()];
   await catalogue(groups('handler'));
-  assert.notEqual(await ofSite(), before);
+  assert.notEqual(await ofSite(started), before);
+  assert.equal(await ofSite(), without, 'a start without the profile reads neither');
 });
 
 test('comments, another site and the order of settings need no restart', async (t) => {

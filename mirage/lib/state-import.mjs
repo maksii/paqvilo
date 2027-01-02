@@ -1,3 +1,4 @@
+import { paqviloCommand } from '../../lense/command-hint.mjs';
 import { DataError } from './data-error.mjs';
 
 /** The largest state file that POST /_sim/api/state/import takes, and what to do with a larger one. */
@@ -5,10 +6,61 @@ export const STATE_IMPORT_LIMIT = 256 * 1024 * 1024;
 export const STATE_COPY_ADVICE =
   'Copy a larger state with its files instead: stop this Mirage and use copyState (Mirage guide, Local state storage).';
 
-/** Fresh defaults for both kinds of host and for omitted sections of older states. */
+/**
+ * The version of a local state: `version` of a plain JSON state and the number in the header of a journal
+ * (state-storage.mjs). A state of another version is refused, never converted, so a change that the code cannot apply to a
+ * state written before it takes the next number. 1.0.0 wrote version 1 and the journals v1 to v3.
+ */
+export const STATE_VERSION = 4;
+
+/** Whether the state names another version than this release writes. One without a version was written by hand. */
+export const otherVersion = (state) => typeof state?.version === 'number' && state.version !== STATE_VERSION;
+
+/** The command that clears the state `file`, with the options (`config`, `extra`) that select what its start selected. */
+const resetCommand = (file, { extra = [], ...selection } = {}) =>
+  paqviloCommand(['mirage', 'reset'], { ...selection, extra: [...extra, '--state', file] });
+
+// What to do with the refused state, which is left as it is. `source` is a state that a copy or a seeded start reads: a
+// reset of the user's own state would not touch it.
+const EARLIER_WAYS = {
+  own: (file, selection) =>
+    `It is left as it is. Start a new state: clear this one with: ${resetCommand(file, selection)} (or pass --state <other file>).`,
+  source: () => 'It is left as it is. Make it again with this release.',
+  import: () => 'Only an export of this release can be imported.',
+};
+const NEWER_WAYS = {
+  own: () => 'It is left as it is. Open it with that Paqvilo release, or pass --state <other file>.',
+  source: () => 'It is left as it is. Copy it with that Paqvilo release, or make it again with this one.',
+  import: () => 'Use that Paqvilo release.',
+};
+
+/**
+ * The refusal (400) of a state that another release wrote: the `own` state of a start, the `source` of a copy or an
+ * `import`.
+ * `selection` names the catalogue site or project of a start (resetCommand).
+ */
+export function stateVersionError(version, file, use = 'own', selection = undefined) {
+  const earlier = version < STATE_VERSION;
+  const subject = file ? `local state file ${file}` : 'state';
+  const way = (earlier ? EARLIER_WAYS : NEWER_WAYS)[use](file, selection);
+  const message = `The ${subject} was written by ${earlier ? 'an earlier' : 'a newer'} Paqvilo (state version ${version}); this release cannot read it. ${way}`;
+  return Object.assign(new DataError(message, 400, 'StateVersion'), {
+    earlier,
+    version,
+    // Only the state of the start itself can be cleared: a command names it again with its own options.
+    ...(use === 'own' && { file }),
+  });
+}
+
+/** Refuses (400) a state that another release wrote, which `file` holds, or an import without one. */
+export function assertStateVersion(state, file) {
+  if (otherVersion(state)) throw stateVersionError(state.version, file, file ? 'own' : 'import');
+}
+
+/** Fresh defaults for both kinds of host and for the sections that a state omits. */
 export function emptyState() {
   return {
-    version: 1,
+    version: STATE_VERSION,
     mappings: {},
     tables: {},
     permissions: [],
@@ -18,12 +70,27 @@ export function emptyState() {
   };
 }
 
+/**
+ * Whether the start opens a closed copy of an exported permission: one without a web role of its own takes those of an open
+ * parent permission (permissions.mjs takeParentRoles). Contact, Account and Parent scopes also need their relationship.
+ */
+function openedByParent(rule, byId, seen = new Set()) {
+  if (!rule?.imported || rule.switchedOff || !['global', 'self'].includes(rule.scope) || rule.roles?.length)
+    return false;
+  if (seen.has(rule)) return false;
+  seen.add(rule);
+  const parent = byId.get(rule.parentPermissionId);
+  if (!parent) return false;
+  return parent.enabled === false ? openedByParent(parent, byId, seen) : Boolean(parent.roles?.length);
+}
+
 /** Refresh only the import findings of inactive permissions after a mapping or a stored rule changes. */
 export function reconcilePermissionDiagnostics(state) {
   if (!state.simulator) return state;
   const byId = new Map((state.permissions ?? []).map((p) => [p.id, p]));
   const codes = new Set(['PERMISSION_MAPPING_REQUIRED', 'PERMISSION_ENTITY_UNRESOLVED']);
   const existing = (state.simulator.importDiagnostics ?? [])
+    .filter((d) => !codes.has(d.code) || !openedByParent(byId.get(d.id), byId))
     .filter((d) => !codes.has(d.code) || (byId.get(d.id)?.enabled === false && !byId.get(d.id).switchedOff))
     .map((d) =>
       codes.has(d.code) && byId.get(d.id)?.disabledReason
@@ -36,7 +103,14 @@ export function reconcilePermissionDiagnostics(state) {
     );
   const seen = new Set(existing.filter((d) => codes.has(d.code)).map((d) => d.id));
   for (const p of state.permissions ?? [])
-    if (p.imported && p.enabled === false && !p.switchedOff && p.disabledReason && !seen.has(p.id))
+    if (
+      p.imported &&
+      p.enabled === false &&
+      !p.switchedOff &&
+      p.disabledReason &&
+      !seen.has(p.id) &&
+      !openedByParent(p, byId)
+    )
       existing.push({
         code: 'PERMISSION_MAPPING_REQUIRED',
         id: p.id,
@@ -49,8 +123,7 @@ export function reconcilePermissionDiagnostics(state) {
 
 // The sections of a state, as POST /_sim/api/state/import takes them and as a state file is read (state-storage.mjs).
 // Compiling a state reads them before the store validates it (data.mjs normalizeState), so a section of another shape is
-// refused here. Any section may be absent, or null: an earlier release did not have it, and the store and the
-// organization start it empty.
+// refused here. Any section may be absent, or null: the store and the organization start it empty.
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const OBJECT_SECTIONS = [
   'tables',
@@ -76,7 +149,7 @@ const DATAVERSE_OBJECTS = [
   'sourceSolutionComponents',
   'unpublishedComponents',
 ];
-const DATAVERSE_LISTS = ['applications', 'federatedIssuers', 'managedIdentities'];
+const DATAVERSE_LISTS = ['applications', 'correctedUserRoles', 'federatedIssuers', 'managedIdentities'];
 const DATAVERSE_NAMES = ['customApiMessages', 'seededManagedIdentityIds'];
 
 /** Refuses (400) a mapping that is not an object or whose relationships are not objects by name. */
@@ -122,8 +195,9 @@ export function assertSectionShapes(state) {
   for (const [name, mapping] of Object.entries(state.mappings ?? {})) assertStateMapping(name, mapping);
 }
 
-/** The shapes, and `tables`: every release exported them, so a file without them is no state and must not replace one. */
+/** The version, the shapes, and `tables`: every export has them, so a file without them is no state and must not replace one. */
 export function assertStateSections(state) {
+  assertStateVersion(state);
   assertSectionShapes(state);
   if (state.tables == null)
     throw new DataError(

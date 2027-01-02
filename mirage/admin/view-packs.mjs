@@ -151,10 +151,9 @@ function keptState(ctx, kept) {
     'No startup dataset is applied to this state.',
     'Applied datasets',
   );
-  // A state of an earlier toolkit has no receipt; its open difference still offers the refresh.
-  const differing = drift.some((item) => item.code === 'PACK_RULES_DRIFT');
-  const ruleLine =
-    rules || differing ? `<p>${ruleSource(rules)}${refreshButton(RULES, 'Refresh preset rules')}</p>` : '';
+  // Rules that were never installed have no source to name, but the refresh installs them.
+  const missing = drift.some((item) => item.code === 'PACK_RULES_NOT_INSTALLED');
+  const ruleLine = rules || missing ? `<p>${ruleSource(rules)}${refreshButton(RULES, 'Refresh preset rules')}</p>` : '';
   const changed = drift.length ? ` · ${drift.length} to review` : '';
   return panel(
     ctx,

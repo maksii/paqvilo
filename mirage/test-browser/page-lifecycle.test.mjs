@@ -4,7 +4,12 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { chromium } from 'playwright-core';
 import { ownedFixture, drainFixture } from '../testing/owned-fixture.mjs';
-import { browserLaunchOptions, observePageLifecycle, observeContextLifecycle } from '../acceptance-api.mjs';
+import {
+  browserLaunchOptions,
+  observeContext,
+  observePageLifecycle,
+  observeContextLifecycle,
+} from '../acceptance-api.mjs';
 
 // These settles are expected to succeed. The bound is longer than the runner's hang guard, so it never decides a
 // result: settle() requires a finite timeout.
@@ -14,6 +19,12 @@ const HANG_GUARD_MS = 600_000;
 let server, browser, origin;
 // Reads of /held-read stay open until releaseHeldReads().
 const heldReads = new Set();
+// Scripts of /redirecting-page and /staying-page are never answered; its script navigates once all three are requested.
+let heldScripts;
+// The old page gets a signal only once the server has the navigation request. The test releases its response.
+let nextDocument;
+// Longer than two receipts of one browser event may lie apart (navigation-cancellations.mjs SAME_EVENT_MS).
+const LATER_THAN_ONE_EVENT_MS = 400;
 const releaseHeldReads = () => {
   for (const res of heldReads) res.end('done');
   heldReads.clear();
@@ -21,6 +32,9 @@ const releaseHeldReads = () => {
 before(async () => {
   server = http.createServer((req, res) => {
     req.resume();
+    if (req.url === '/next-document') return nextDocument.resolve(res);
+    if (req.url === '/navigation-started') return nextDocument.promise.then(() => res.end());
+    if (req.url === '/partial-read') return res.write('part');
     if (req.url.startsWith('/pending') || req.url === '/__sim/events') return;
     if (req.url === '/held-read') return heldReads.add(res);
     if (req.url === '/reset') return req.socket.destroy();
@@ -29,7 +43,21 @@ before(async () => {
       res.write('invented failure');
       return;
     }
+    if (/^\/held-\d\.js$/.test(req.url)) return heldScripts.requested();
+    if (req.url === '/scripts-held') return heldScripts.all.then(() => res.end());
+    if (req.url === '/no-content') return res.writeHead(204).end();
+    if (req.url === '/later') return setTimeout(() => res.end('<p>next page</p>'), LATER_THAN_ONE_EVENT_MS);
     res.setHeader('content-type', 'text/html');
+    if (['/redirecting-page', '/staying-page'].includes(req.url)) {
+      const { promise, resolve } = Promise.withResolvers();
+      let count = 0;
+      heldScripts = { all: promise, requested: () => ++count === 3 && resolve() };
+      const next = req.url === '/redirecting-page' ? '/later' : '/no-content';
+      return res.end(
+        `<script>fetch('/scripts-held').then(() => location.replace('${next}'))</script>` +
+          [1, 2, 3].map((number) => `<script src="/held-${number}.js"></script>`).join(''),
+      );
+    }
     if (req.url === '/child') return res.end(`<script>fetch('/pending-child').catch(()=>{})</script>`);
     if (req.url === '/nested')
       return res.end(
@@ -212,6 +240,95 @@ test('failed live reads and authored aborts stay failed after unrelated navigati
   assert.equal(result.failures.length, 2);
   assert.deepEqual(result.supersededReads, []);
   assert.ok(result.failures.every((row) => row.outcome === 'network-failure'));
+});
+
+// This read really is abandoned by the commit, even if another failure reaches the observers at the same time.
+async function observePendingRead(t) {
+  const { origin, context, page } = await fixture(t);
+  const observation = await observeContext(context, { origin });
+  ownedFixture(t).add(() => observation.close());
+  const lifecycle = await observePageLifecycle(page, { origin });
+  ownedFixture(t).add(() => lifecycle.dispose());
+  await page.goto(origin);
+  const pending = page.waitForRequest((request) => request.url().endsWith('/pending-commit'));
+  await page.evaluate(() => {
+    void fetch('/pending-commit').catch(() => {});
+  });
+  await pending;
+  const results = async () => {
+    await observation.settle();
+    await observation.close();
+    const report = await observation.result();
+    const urls = (records) => records.map(({ url }) => url);
+    assert.deepEqual(urls(report.pages[0].navigationCancelledRequests), [origin + '/pending-commit']);
+    assert.deepEqual(urls(lifecycle.snapshot().supersededReads), [origin + '/pending-commit']);
+    return {
+      report,
+      requests: urls(report.pages[0].unexpectedRequests),
+      failures: urls(lifecycle.snapshot().failures),
+    };
+  };
+  return { page, origin, results };
+}
+
+for (const delayed of [false, true])
+  test(`an authored abort before the response stays failed in both observers (${delayed ? 'delayed' : 'immediate'} commit)`, async (t) => {
+    nextDocument = Promise.withResolvers();
+    const { origin, page, results } = await observePendingRead(t);
+    const failed = page.waitForEvent('requestfailed', (request) => request.url().endsWith('/partial-read'));
+    await page.evaluate(() => {
+      void fetch('/navigation-started').then(async () => {
+        const controller = new AbortController();
+        await fetch('/partial-read', { signal: controller.signal });
+        controller.abort();
+      });
+      location.replace('/next-document');
+    });
+    const response = await nextDocument.promise;
+    assert.equal((await failed).failure().errorText, 'net::ERR_ABORTED');
+    const commit = () => response.end('<p>next page</p>');
+    if (delayed) setTimeout(commit, LATER_THAN_ONE_EVENT_MS);
+    else commit();
+    await page.waitForURL(origin + '/next-document');
+    const { requests, failures } = await results();
+    assert.deepEqual(requests, [origin + '/partial-read']);
+    assert.deepEqual(failures, [origin + '/partial-read']);
+  });
+
+test('a document that needs no HTTP response can still replace the page and cancel a pending read', async (t) => {
+  const { page, results } = await observePendingRead(t);
+  await page.goto('about:blank');
+  const { report, failures } = await results();
+  assert.equal(report.passed, true, JSON.stringify(report));
+  assert.deepEqual(failures, []);
+});
+
+// Chromium gives up the script that the parser waits for when the navigation starts, the others when it commits.
+test('scripts that a page leaves behind by redirecting while it loads are superseded', async (t) => {
+  const { origin, page } = await fixture(t);
+  const observer = await observePageLifecycle(page, { origin });
+  ownedFixture(t).add(() => observer.dispose());
+  await page.goto(origin + '/redirecting-page', { waitUntil: 'commit' });
+  await page.waitForURL(origin + '/later');
+  const result = await observer.settle({ timeout: HANG_GUARD_MS });
+  assert.equal(result.passed, true, JSON.stringify(result));
+  assert.deepEqual(result.supersededReads.map(({ url, lifecycle }) => [url, lifecycle.reason]).sort(), [
+    [origin + '/held-1.js', 'document-replaced'],
+    [origin + '/held-2.js', 'document-replaced'],
+    [origin + '/held-3.js', 'document-replaced'],
+  ]);
+});
+
+test('a script that a navigation cancelled stays a failure when the page keeps its document', async (t) => {
+  const { origin, page } = await fixture(t);
+  const observer = await observePageLifecycle(page, { origin });
+  ownedFixture(t).add(() => observer.dispose());
+  const cancelled = page.waitForEvent('requestfailed', (request) => request.url().endsWith('.js'));
+  await page.goto(origin + '/staying-page', { waitUntil: 'commit' });
+  await cancelled;
+  const { failures, supersededReads } = observer.snapshot();
+  assert.deepEqual(supersededReads, []);
+  assert.ok(failures.some(({ url, error }) => url === origin + '/held-1.js' && error === 'net::ERR_ABORTED'));
 });
 
 test('cancelled and failed writes remain failures, including owned-background lookalikes', async (t) => {

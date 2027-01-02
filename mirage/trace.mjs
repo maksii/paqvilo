@@ -12,7 +12,7 @@ import { once } from 'node:events';
 import { assertToolPaths, parseToolCommand, TOOL_ACTIONS } from './tool-options.mjs';
 import { mirageToolHelp, mirageToolUsage } from './tool-registry.mjs';
 import { connectRuntime } from './testing/runtime.mjs';
-import { idMatches, searchText, traceFailed, traceValueMatches } from './lib/trace-store.mjs';
+import { idMatches, searchText, traceFailed } from './lib/trace-store.mjs';
 import { printable, printableText } from '../lense/printable.mjs';
 import { checkTraceSyntax, createTraceFilters, invalid, UUID } from './trace-options.mjs';
 
@@ -214,9 +214,7 @@ function frameFilter(filters) {
     const matchesValue = (key, values) => {
       if (f[key] === undefined) return true;
       const wanted = lower(f[key]);
-      return trace
-        ? values.some((value) => traceValueMatches(key, value, wanted))
-        : traceValueMatches(key, span[key], wanted);
+      return trace ? values.some((value) => lower(value) === wanted) : lower(span[key]) === wanted;
     };
     const start = Date.parse(span.startedAt);
     const search = f.search?.toLowerCase();

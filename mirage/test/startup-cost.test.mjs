@@ -44,7 +44,7 @@ test('selected fragmented sections skip reconstruction while checksum and torn-t
     simulator: store.snapshot({ sections: ['simulator'] }).simulator,
   });
   assert.ok(selected.skippedFragmentEntries > 0);
-  await fs.appendFile(file, '{"op":"begin"}\n{"op":"fragments"}\n{"chunk":"incomplete');
+  await fs.appendFile(file, '{"op":"begin"}\n{"op":"fragments","encoding":"records"}\n{"incomplete');
   assert.equal(
     (await new StateStorage(file).load({ sections: ['simulator'] })).simulator.deploymentProfilePin,
     'invented-profile',

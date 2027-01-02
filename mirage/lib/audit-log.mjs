@@ -4,7 +4,7 @@ import { valueContains } from '../admin/record-list.mjs';
 import { QUOTE, quotedValue, redactMarkup } from './secret-text.mjs';
 
 // Names that mark a credential. `sharedaccesskey` must not match `sharedaccesskeyname`, nor `authvalue` the flag
-// `isauthvalueset`.
+// `isauthvalueset`. `primarykey` is the key of a service, `entityprimarykeyname` of a form request names a column.
 const SECRET_NAMES = [
   'password',
   'passwd',
@@ -20,7 +20,7 @@ const SECRET_NAMES = [
   'instrumentation[_-]?key',
   'pop[_-]?receipt',
   'sharedaccesskey(?!name)',
-  'primarykey',
+  'primarykey(?!name)',
   'secondarykey',
   'subscription[_-]?key',
   'functions?[_-]?key',
@@ -49,6 +49,8 @@ const queryCredentialValue = new RegExp(
   String.raw`((?:[?&]|%(?:25)*(?:3F|26)|&amp;|&#38;)(?:${queryCredentialNames})(?:=|${ENCODED_EQUALS}))[^&#\s"'<>]*`,
   'gi',
 );
+/** Whether a query parameter with this name is a credential: a stricter test than secretQueryKey, for a finding. */
+export const namesQueryCredential = (name) => endsSecret(name) || queryCredential.test(name);
 const secretQueryKey = (key) => secret.test(key) || queryCredential.test(key);
 // One name=value pair of a query string, redacted by the same key test as the URLSearchParams form.
 const redactQueryPair = (pair) => {
@@ -263,6 +265,13 @@ function redactText(text) {
   return redactConditions(redactSecretAssignments(redactMarkup(prefix, endsSecret)));
 }
 
+/** The parameters of a query in their order, repeated names included, without the values of credentials. */
+export const auditPairs = (params) =>
+  [...params].map(([key, item]) => [
+    key,
+    secretQueryKey(key) ? '[redacted]' : limitText(redactText(item), 12000, true),
+  ]);
+
 /** Keep query structure useful while excluding credential values and headers. */
 export function auditText(value, limit = 12000) {
   const text = String(value ?? '');
@@ -270,13 +279,7 @@ export function auditText(value, limit = 12000) {
 }
 
 /* NOSONAR: mixed return values are part of the contract */ export function auditQuery(value) {
-  if (value instanceof URLSearchParams)
-    return Object.fromEntries(
-      [...value].map(([key, item]) => [
-        key,
-        secretQueryKey(key) ? '[redacted]' : limitText(redactText(item), 12000, true),
-      ]),
-    );
+  if (value instanceof URLSearchParams) return Object.fromEntries(auditPairs(value));
   if (typeof value === 'string') return auditText(value).split('&').map(redactQueryPair).join('&');
   if (!value || typeof value !== 'object') return undefined;
   return Object.fromEntries(

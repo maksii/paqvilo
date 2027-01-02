@@ -6,17 +6,24 @@ import { openBrowser } from '../browser.mjs';
 import { logBrowserProfile } from '../browser-profile.mjs';
 import { paqviloCommand } from '../command-hint.mjs';
 import { catalogueOptions } from '../config.mjs';
-import { DEV_READY } from '../dev-messages.mjs';
+import { DEV_READY, openingLine, readyLine } from '../dev-messages.mjs';
 import { displayRequest } from '../dev-reports.mjs';
 import { loadDevTargets } from '../dev-targets.mjs';
 import { guardShutdownSignals, onShutdownSignals, shutdownSignalCounter } from '../signal-forwarding.mjs';
 import { startupProgress, startupWaitOptions, waitForStartupPage } from '../startup-progress.mjs';
 
+/** The environment that a Mirage was started for, and whether the start took it by default. */
+function setupEnvironment({ mirage, environmentChoice: choice }) {
+  if (!mirage || !choice?.name) return {};
+  return { env: choice.name, ...(choice.implicit ? { implicitEnv: true } : {}) };
+}
+
 function setupSourceOptions(cfg, args) {
-  if (!cfg.sourceSelection && !cfg.site?.sourceProfiles && !args['source-profile']) return {};
+  if (!cfg.sourceSelection && !cfg.site?.sourceProfiles && !args['source-profile']) return setupEnvironment(cfg);
   const absolute = (file) => (file ? path.resolve(args.cwd ?? process.cwd(), file) : undefined);
   return {
     env: cfg.catalogueEnv ?? cfg.envName,
+    ...setupEnvironment(cfg),
     implicitSite: !args.site,
     customOrigin: Boolean(args.url),
     sourceProfile: cfg.sourceSelection?.name,
@@ -101,14 +108,14 @@ export async function develop(args, setup, { open = openBrowser, source = proces
     // An attached session with a selected profile already holds its tab in that profile.
     const page =
       profilePage ?? (attached ? await context.newPage() : (context.pages()[0] ?? (await context.newPage())));
-    console.log(`\nopening ${displayRequest(startUrl)}`);
+    console.log(`\n${openingLine(displayRequest(startUrl))}`);
     try {
       const loaded = await waitForStartupPage(
         page,
         startUrl,
         startupWaitOptions(args, { progress: args.startup, stopped }),
       );
-      logStartupReady(loaded);
+      logStartupReady(loaded, readyLine(args.mirageTarget ? 'mirage' : 'lense', startUrl));
       // A closed page ends the session, whatever the browser still shows; say why it ended.
       if (!loaded && page.isClosed()) {
         console.log('browser closed before start-up finished');
@@ -229,8 +236,9 @@ function logDebugPort(debugPort) {
   console.log(`debugger    port ${debugPort} (VS Code: "paqvilo: attach to running dev browser"${portHint})`);
 }
 
-function logStartupReady(loaded) {
+function logStartupReady(loaded, ready) {
   if (!loaded) return;
+  console.log(ready);
   console.log(
     `${DEV_READY} Browse pages and open tabs without restarting. Ctrl+C or close the browser to stop.${process.env.PAQVILO_DEBUG ? '' : ' (PAQVILO_DEBUG=1 lists every served file.)'}\n`,
   );

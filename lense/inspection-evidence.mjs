@@ -84,6 +84,7 @@ export function inspectionEvidenceRuntime() {
       result.fieldPath = [...value.fieldPath];
     const region = regionOf(value.region);
     if (region) result.region = region;
+    if (text(value.correction?.id, 128)) result.correction = { id: value.correction.id };
     if (value.observations && typeof value.observations === 'object') {
       result.observations = {};
       for (const key of ['declared', 'requested', 'served', 'parsed', 'executed', 'mounted'])

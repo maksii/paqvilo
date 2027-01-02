@@ -2,6 +2,9 @@ import { createHash } from 'node:crypto';
 import { parse } from 'parse5';
 import { stripTrailingCharacter } from './text-scanning.mjs';
 import { antiXssHtmlEncode } from './liquid-dotnet.mjs';
+import { inferredBy } from './platform-facts.mjs';
+import { webTemplateLookup } from './portal-records.mjs';
+import { siteSetting } from './redirects.mjs';
 
 /*
  * Native Power Pages platform resource manifest.
@@ -62,7 +65,7 @@ export const PLATFORM_RESOURCES = Object.freeze([
     kinds: ALL,
     native: '/resource/powerappsportal/dist/{font-awesome,preform,privatemode,pwa-style,pcf-style}.bundle-<hash>.css',
     local:
-      'the same paths (PLATFORM_BUNDLES): preform, icons and private-mode = toolkit-authored structural fallbacks; pwa-style provides offline visibility utilities; pcf-style remains an empty placeholder',
+      'Mirage serves structural styles for preform, icons (one font per Bootstrap build) and private mode at the same paths. pwa-style provides offline visibility utilities. pcf-style supplies the general control rules in platform-pcf-style.css.',
     provides: ['#offlineNotificationBar', '.displayNone'],
   },
   {
@@ -86,8 +89,9 @@ export const PLATFORM_RESOURCES = Object.freeze([
     phase: 'after-header',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/client-telemetry{,-wrapper}.bundle-<hash>.js',
-    local: 'the same paths, preserving the client global used by authored inline handlers',
-    provides: ['window.e'],
+    local:
+      'the same paths: the client global used by authored inline handlers, and a client log wrapper that sends nothing',
+    provides: ['window.e', 'ClientLogWrapper', 'window.clientLogWrapper'],
   },
   {
     id: 'preform',
@@ -95,15 +99,16 @@ export const PLATFORM_RESOURCES = Object.freeze([
     kinds: ALL,
     native: '/resource/powerappsportal/dist/preform.moment_2_29_4.bundle-<hash>.js',
     local:
-      "the same path: jQuery 3.7.1 with native class-selection guard and the jqXHR success, error and complete methods of the native bundle's jQuery Migrate (native uses 3.6.2 with Migrate 3.4.0, migrateMute), moment, datetimepicker and the jQuery UI dialog, datepicker and tabs adapters",
-    provides: ['jQuery 3.6.2', 'jQuery UI 1.13.2', 'moment 2.29.4', '$.fn.datetimepicker'],
+      "the same path: jQuery 3.7.1 with native class-selection guard and the jqXHR success, error and complete methods of the native bundle's jQuery Migrate (native uses 3.6.2 with Migrate 3.4.0, migrateMute), Underscore 1.13.8, moment, datetimepicker and the jQuery UI dialog, datepicker and tabs adapters",
+    provides: ['jQuery 3.6.2', 'Underscore 1.13.8', 'jQuery UI 1.13.2', 'moment 2.29.4', '$.fn.datetimepicker'],
   },
   {
     id: 'pcf',
     phase: 'after-header',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/pcf{-dependency,,-extended}.bundle-<hash>.js',
-    local: 'the same paths, empty placeholders; configured managed controls use lib/managed-controls.mjs',
+    local:
+      'The pcf bundle supplies Array.prototype.first through pcf-parts-compat.js. pcf-dependency and pcf-extended are empty placeholders. Configured managed controls use lib/managed-controls.mjs.',
     provides: ['PCF host'],
   },
   {
@@ -167,8 +172,9 @@ export const PLATFORM_RESOURCES = Object.freeze([
     phase: 'after-footer',
     kinds: ALL,
     native: '/resource/powerappsportal/dist/bootstrap[.BootstrapV5].bundle-<hash>.js',
-    local: 'the same path: bootstrap-plugins-compat.js',
-    provides: ['Bootstrap plugins and data API'],
+    local:
+      'the same path: bootstrap-plugins-compat.js, then bootstrap3-parts-compat.js or, on a Bootstrap 5 site, bootstrap5-parts-compat.js',
+    provides: ['Bootstrap plugins and data API', 'window.bootstrap (Bootstrap 5)'],
   },
   {
     id: 'postpreform',
@@ -176,13 +182,18 @@ export const PLATFORM_RESOURCES = Object.freeze([
     kinds: ALL,
     native: '/resource/powerappsportal/dist/postpreform[.BootstrapV5].bundle-<hash>.js',
     local:
-      'the same path: the Datejs part of date-format-compat.js, jquery-blockui-compat.js; shell.* in the client runtime',
+      'the same path: the Datejs part of date-format-compat.js, datejs-parts-compat.js, jquery-blockui-compat.js, jquery-timeago-compat.js and postpreform-parts-compat.js; shell.* in the client runtime',
     provides: [
       'jQuery.timeago',
       'jQuery.timeago.settings.strings',
       'Date.parse (Datejs)',
       'Date.today',
+      'Date.CultureInfo and the Datejs calls on Date and Number',
       '$.blockUI',
+      'jQuery.cookie',
+      '$.fn.pagination',
+      '$.fn.enable',
+      'jQuery Form (ajaxSubmit, ajaxForm and the field helpers)',
       'shell.getTokenDeferred',
       'shell.ajaxSafePost',
       'shell.refreshToken',
@@ -195,9 +206,10 @@ export const PLATFORM_RESOURCES = Object.freeze([
     kinds: ALL,
     native: '/resource/powerappsportal/dist/app[.BootstrapV5].bundle-<hash>.js',
     local:
-      'the same path: platform-app-compat.js, entity-grid-compat.js, footer-overlap-check.js or footer-spacing-compat.js',
+      'the same path: platform-app-compat.js, entity-grid-compat.js, faceted-search-compat.js, footer-overlap-check.js or footer-spacing-compat.js',
     provides: [
       'entity grid, subgrid, lookup and notes runtime',
+      'keyword search page',
       'heading announcer',
       'dropdown accessibility',
       'portal.*',
@@ -219,6 +231,33 @@ const escapeAttribute = (value) =>
 
 /** Offline notification markup with platform images served from the local origin. */
 export const OFFLINE_NOTIFICATION_BAR = `<div id="offlineNotificationBar" class="displayNone"> <img alt="web" class="col-3" id="web" onerror="javascript: var target = event.target; var img = document.createElement('img'); img.src = '/css/images/web.png'; img.alt = 'web'; img.id = 'web' ; target.insertAdjacentElement('afterend',img); target.remove();" src="/resource/powerappsportal/img/web.png"> <div id="message">You’re offline. This is a read only version of the page.</div> <div id="close" onclick="this.parentElement.style.display='none';"><img alt="close" class="col-3" onerror="javascript: var target = event.target; var img = document.createElement('img'); img.src = '/css/images/close.png'; img.alt = 'close'; img.id = '' ; target.insertAdjacentElement('afterend',img); target.remove();" src="/resource/powerappsportal/img/close.png"></div> </div>`;
+
+/**
+ * The globals the platform layout defines ahead of the site's header (recorded on every layout page of six sites opened
+ * signed in, and isPortalUserLoggedIn also signed out on two sites, 2027-01). The values are strings there. A changed
+ * sign-in state clears what the platform's chat widget keeps for the session. CSPSettings.nonce is the page's own script
+ * nonce, empty without a nonce policy. Original implementation; no platform script text is reproduced.
+ */
+export const pageGlobalsScript = (signedIn) => `<script>
+var isPortalUserLoggedIn = '${signedIn ? 'True' : 'False'}';
+window.DisableCkEditor = window.DisableCkEditor || {};
+DisableCkEditor.Value = 'False';
+var enableOmniChannelWidgetWithSiteCopilot = 'False';
+var enableOmniChannelSessionRefreshSetting;
+window.CSPSettings = window.CSPSettings || {};
+CSPSettings.nonce = document.currentScript ? document.currentScript.nonce : '';
+window.FabricConfig = window.FabricConfig || {};
+FabricConfig.mergeStyles = FabricConfig.mergeStyles || {};
+FabricConfig.mergeStyles.cspSettings = CSPSettings;
+var isPvaBotAuthenticated = sessionStorage.isPvaBotAuthenticated;
+if (isPvaBotAuthenticated !== undefined && isPvaBotAuthenticated !== isPortalUserLoggedIn) {
+  sessionStorage.triggerPvaBotSignOut = true;
+  'c2Token directLinetoken conversation_Id bot_c2Token botdirectLinetoken botconversation_Id'.split(' ').forEach(function (key) {
+    sessionStorage.removeItem(key);
+  });
+}
+sessionStorage.isPvaBotAuthenticated = isPortalUserLoggedIn;
+</script>`;
 
 /**
  * The platform's private-site banner (first body region of a site whose visibility is private).
@@ -581,6 +620,34 @@ function rewritePageMain(layout, entityControls, pageMetadata, placements) {
   return `{% include 'Page Copy' %}${entityControls}`;
 }
 
+const KEYWORD_SEARCH_HEADING =
+  '<div class="page-heading"><div class="container">{% mirage_site_map_path %}<div class="page-header"><h1><span class="xrm-attribute xrm-editable-text"><span class="xrm-attribute-value">{{ page.title | h }}</span></span></h1></div><div class="notifications"></div></div></div>';
+const SEARCH_ERROR_MESSAGE = '<div id="searchErrorMessage"><h2></h2></div>';
+const FACETED_SEARCH_TEMPLATE = 'Faceted Search - Main Template';
+/**
+ * The keyword search page of ~/Pages/Search.aspx: the page heading and the empty error message; it has no page copy and no
+ * main landmark. Recorded 2027-01-01 and 02 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two
+ * runs each: the site's own "Faceted Search - Main Template" comes before the document type (`lead`), and
+ * lib/faceted-search-compat.js moves it behind the error message and fills it. With Search/FacetedView false, or without
+ * that template, the server draws the result list in the page (portal-search-faceted.mjs renderSearchResultList).
+ */
+const FACETED_SEARCH_LAYOUT = Object.freeze({
+  lead: `\r\n\r\n\r\n{% include '${FACETED_SEARCH_TEMPLATE}' %}\r\n\r\n\r\n\r\n`,
+  source: `${KEYWORD_SEARCH_HEADING}<div class="container">${SEARCH_ERROR_MESSAGE}</div>`,
+  serverFormId: 'content_form',
+  contentRegion: true,
+});
+const LISTED_SEARCH_LAYOUT = Object.freeze({
+  source: `${KEYWORD_SEARCH_HEADING}<div class="container">{% mirage_search_results url: request.url %}${SEARCH_ERROR_MESSAGE}</div>`,
+  serverFormId: 'content_form',
+  contentRegion: true,
+});
+const settingIsFalse = (portal, name) => /^(?:false|0)$/i.test(String(siteSetting(portal, name) ?? '').trim());
+const keywordSearchLayout = (portal) =>
+  settingIsFalse(portal, 'Search/FacetedView') || !webTemplateLookup(portal)(FACETED_SEARCH_TEMPLATE)
+    ? LISTED_SEARCH_LAYOUT
+    : FACETED_SEARCH_LAYOUT;
+
 /**
  * Legacy ASPX page templates (adx_rewriteurl) render inside the WebForms master pages
  * (legacy MasterPortal WebForms.master / WebFormsContent.master, MIT): content_form, the
@@ -590,13 +657,13 @@ function rewritePageMain(layout, entityControls, pageMetadata, placements) {
  * entityFormClientValidate / webFormClientValidate hooks). Page.aspx and Listing.aspx add
  * the WebFormsContent two-column layout with the sidebar; FullPage.aspx adds its page
  * metadata and child navigation; WebForm.aspx uses the master as is. Blank.aspx renders the
- * page copy without the server form. Returns null for templates without a rewrite URL or
+ * page copy without the server form; Search.aspx is keywordSearchLayout. Returns null for templates without a rewrite URL or
  * with another legacy page (the caller keeps its own rendering).
  *
  * The heading's breadcrumb is the master page's own control ({% mirage_site_map_path %}, `siteMapPathMarkup`), not
  * the site's Breadcrumbs web template: a site that customises that template sees no change on these pages.
  */
-export function rewritePageLayout(page, pageTemplate) {
+export function rewritePageLayout(page, pageTemplate, portal) {
   const rewrite = String(pageTemplate?.rewriteUrl ?? '')
     .trim()
     .replace(/^~?\//, '')
@@ -609,8 +676,10 @@ export function rewritePageLayout(page, pageTemplate) {
     'pages/fullpage.aspx': 'fullpage',
     'pages/webform.aspx': 'webform',
     'pages/webformnovalidation.aspx': 'webform',
+    'pages/search.aspx': 'search',
   }[rewrite];
   if (!layout) return null;
+  if (layout === 'search') return keywordSearchLayout(portal);
   const components = rewriteComponents(page);
   const heading = `<div class="page-heading"><div class="container">{% mirage_site_map_path %}<div class="page-header"><h1>{{ page.title | h }}</h1></div><div class="notifications"></div></div></div>`;
   const pageMetadata = `<div class="page-metadata clearfix">${snippetDiv('Social Share Widget Code Page Bottom')}</div>`;
@@ -677,13 +746,13 @@ export const platformBootstrapPath = (variant) =>
 const both = (name) => ({ BootstrapV3: name, BootstrapV5: name });
 const PCF_REASON =
   "The hosted PCF bundle is not included locally. Mirage's standard-control adapter uses exported manifests and declared resources; React and platform-library dependencies require live verification.";
-const TELEMETRY_REASON = 'Platform telemetry is hosted infrastructure that is not simulated.';
 /**
  * The platform bundles. Fields:
  * - `slot`: where the bundle sits in the page.
  * - `names`: the bundle path under /resource/powerappsportal/, per Bootstrap build.
  * - `family`: matches any build of the bundle, so captured names can be recognised.
  * - `local`: the sources that make up the local equivalent; empty means none.
+ * - `localBootstrapV3`: the sources for the Bootstrap 3 build, where they differ from `local`.
  * - `reason`: why there is no local equivalent.
  */
 export const PLATFORM_BUNDLES = Object.freeze(
@@ -698,6 +767,8 @@ export const PLATFORM_BUNDLES = Object.freeze(
       },
       family: /^dist\/font-awesome(?:\.BootstrapV5)?\.bundle-[0-9a-f]+\.css$/i,
       local: ['platform-icons.css'],
+      // Each Bootstrap build has its own icon font on a hosted site.
+      localBootstrapV3: ['platform-icons-bootstrap3.css'],
       partial: true,
       reason:
         'Toolkit-authored structural symbols are used without a shell capture; captured platform fonts replace them.',
@@ -711,7 +782,8 @@ export const PLATFORM_BUNDLES = Object.freeze(
         BootstrapV5: 'dist/preform.BootstrapV5.bundle-e3e84e09a3.css',
       },
       family: /^dist\/preform(?:\.BootstrapV5)?\.bundle-[0-9a-f]+\.css$/i,
-      local: ['platform-chrome.css'],
+      local: ['platform-chrome.css', 'platform-chrome-bootstrap5.css'],
+      localBootstrapV3: ['platform-chrome.css', 'platform-chrome-bootstrap3.css'],
     },
     {
       id: 'privatemode',
@@ -740,7 +812,8 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'body-open',
       names: both('dist/pcf-style.bundle-373a0f4982.css'),
       family: /^dist\/pcf-style\.bundle-[0-9a-f]+\.css$/i,
-      local: [],
+      local: ['platform-pcf-style.css'],
+      partial: true,
       reason: PCF_REASON,
     },
     {
@@ -759,8 +832,7 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'body-start',
       names: both('dist/client-telemetry-wrapper.bundle-633e70f51b.js'),
       family: /^dist\/client-telemetry-wrapper\.bundle-[0-9a-f]+\.js$/i,
-      local: [],
-      reason: TELEMETRY_REASON,
+      local: ['client-telemetry-wrapper-compat.js'],
     },
     {
       id: 'preform',
@@ -775,6 +847,7 @@ export const PLATFORM_BUNDLES = Object.freeze(
         'jquery',
         'jquery-migrate-compat.js',
         'jquery-class-selection-compat.js',
+        'underscore',
         'moment',
         'datetimepicker-compat.js',
         'jqueryui-dialog-compat.js',
@@ -798,7 +871,8 @@ export const PLATFORM_BUNDLES = Object.freeze(
       slot: 'body-start',
       names: both('dist/pcf.bundle-60440c37cb.js'),
       family: /^dist\/pcf\.bundle-[0-9a-f]+\.js$/i,
-      local: [],
+      local: ['pcf-parts-compat.js'],
+      partial: true,
       reason: PCF_REASON,
     },
     {
@@ -841,7 +915,8 @@ export const PLATFORM_BUNDLES = Object.freeze(
         BootstrapV5: 'dist/bootstrap.BootstrapV5.bundle-be8391e97d.js',
       },
       family: /^dist\/bootstrap(?:\.BootstrapV5)?\.bundle-[0-9a-f]+\.js$/i,
-      local: ['bootstrap-plugins-compat.js'],
+      local: ['bootstrap-plugins-compat.js', 'bootstrap5-parts-compat.js'],
+      localBootstrapV3: ['bootstrap-plugins-compat.js', 'bootstrap3-parts-compat.js'],
     },
     {
       id: 'postpreform',
@@ -852,7 +927,13 @@ export const PLATFORM_BUNDLES = Object.freeze(
         BootstrapV5: 'dist/postpreform.BootstrapV5.bundle-1e48131190.js',
       },
       family: /^dist\/postpreform(?:\.BootstrapV5)?\.bundle-[0-9a-f]+\.js$/i,
-      local: ['date-format-compat.js#datejs', 'jquery-blockui-compat.js', 'jquery-timeago-compat.js'],
+      local: [
+        'date-format-compat.js#datejs',
+        'datejs-parts-compat.js',
+        'jquery-blockui-compat.js',
+        'jquery-timeago-compat.js',
+        'postpreform-parts-compat.js',
+      ],
     },
     {
       id: 'app',
@@ -864,6 +945,7 @@ export const PLATFORM_BUNDLES = Object.freeze(
       local: [
         'platform-app-compat.js',
         'entity-grid-compat.js',
+        'faceted-search-compat.js',
         'footer-overlap-check.js',
         'footer-spacing-compat.js',
         'multiselect-compat.js',
@@ -898,6 +980,11 @@ export function platformBundleFor(pathname) {
   else if (/^\/dist\//i.test(path)) rest = path.slice(1);
   if (rest === null) return null;
   return PLATFORM_BUNDLES.find((bundle) => bundle.family.test(rest)) ?? null;
+}
+
+/** The sources of the local equivalent for the build of the bundle that a path names. */
+export function bundleSourcesFor(bundle, pathname) {
+  return bundle.localBootstrapV3 && !/\.BootstrapV5\./i.test(pathname) ? bundle.localBootstrapV3 : bundle.local;
 }
 
 const PLATFORM_CDN = 'https://content.powerapps.com';
@@ -1177,8 +1264,30 @@ export const LOCAL_SERVICE_WORKER =
  * message; no page copy. The script's nonce attribute is left out: the response nonce is added as for other platform
  * scripts.
  */
-export const SEARCH_PAGE_CONTENT =
+const SEARCH_PAGE_CONTENT =
   '<div id="content-container" class="container wrapper-body" role="main">\r\n\t\t\t<div id="content">\r\n\t\t\t\t\n\n\t<div id="pp-native-controls-react-root"></div>\n\t<script type="text/javascript">\r\n\t\tdocument.querySelector(\'body > section.page_section\').style.display = \'none\'\r\n\t</script>\n\t<div style="padding:32px">\r\n\t\t<pages-native-container>\r\n\t\t\t<pages-search-summary show-search-suggestions=\'{ "raw": "false" }\' enable-streaming=\'{ "raw": "true" }\'></pages-search-summary>\r\n\t\t</pages-native-container>\r\n\t</div>\n\n\t<div id="searchErrorMessage">\n\t\t<h2></h2>\n\t</div>\n\r\n\t\t\t</div>\r\n\t\t</div>';
+
+// The same region on a site with the standard data model (a hosted Bootstrap 3 site, 2027-01-01, three addresses): an
+// empty data-search-entities attribute and other line ends.
+const STANDARD_SEARCH_PAGE_CONTENT = SEARCH_PAGE_CONTENT.replace('\r\n\t\t\t\t\n\n', '\r\n\t\t\t\t\r\n\r\n\n')
+  .replace('<div style="padding:32px">', '<div style="padding:32px" data-search-entities="">')
+  .replace(
+    '\n\n\t<div id="searchErrorMessage">\n\t\t<h2></h2>\n\t</div>\n\r\n',
+    '\n\r\n\t<div id="searchErrorMessage">\r\n\t\t<h2></h2>\r\n\t</div>\r\n\r\n',
+  );
+
+/**
+ * The fixed region of ~/Pages/Search.aspx with the search summary control, or null for the keyword search page.
+ * Search/EnableGenerativeAI false is the keyword page (recorded 2027-01-01, two runs on a standard and on an enhanced
+ * site). Else observed.searchPage names the page; without it the page is inferred from the data model (platform-facts.mjs).
+ */
+export function searchPageContent(portal, observed = portal?.observed) {
+  if (settingIsFalse(portal ?? {}, 'Search/EnableGenerativeAI')) return null;
+  const enhanced = portal?.format === 'enhanced';
+  const page = observed?.searchPage ?? inferredBy('dataModel', enhanced ? 'enhanced' : 'standard').searchPage.value;
+  if (page !== 'summary') return null;
+  return enhanced ? SEARCH_PAGE_CONTENT : STANDARD_SEARCH_PAGE_CONTENT;
+}
 
 /** True when a document carries the platform bundles (the platform jQuery/moment provider). */
 export const hasPlatformBundles = (html) =>

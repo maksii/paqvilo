@@ -191,6 +191,8 @@ function operations(api) {
     await compute(root, new Set([key(root.goalid)]));
     authorizeGoals(api, c, plan);
     await write(async () => {
+      // All before the first write, whose steps would keep the message from starting again after a wait.
+      await store.claimRows(plan.map(({ node }) => ['goal', node.goalid]));
       for (const { node, totals, suffix } of plan) {
         const target = Number(node[`target${suffix}`]) || 0;
         const actual = totals.actual ?? 0;
@@ -401,6 +403,7 @@ function operations(api) {
       Object.entries(close).filter(([name]) => !name.includes('@') && name !== 'quoteid' && name !== 'activityid'),
     );
     await write(async () => {
+      await store.claimRows([['quote', quoteId]]);
       await api.records.createInternal(
         c,
         'quoteclose',
@@ -568,6 +571,7 @@ function operations(api) {
     for (const ref of Object.values(refs)) if (ref) recordOrNotFound(ref.logical, ref.id);
     const origin = lookupTo('lead', leadId);
     return write(async () => {
+      await store.claimRows([['lead', leadId]]);
       const created = [];
       const account = wanted.account
         ? await createRow(

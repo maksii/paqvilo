@@ -634,7 +634,7 @@ function storedNumber(value, typed) {
 function rollupSource(store, table, rule, allowUnresolved = false) {
   const source = { table, link: rule.link };
   if (!rule.relationship) return source;
-  const parentId = bare(store.state.mappings?.[table]?.idColumn);
+  const parentId = bare(untrackedMember(store.state.mappings, table)?.idColumn);
   if (!parentId) return allowUnresolved ? source : null;
   const links = Object.values(relationshipsOf(store, rule.child)).filter(
     (link) => !link.many && bare(link.from) === rule.link,
@@ -1266,7 +1266,7 @@ function invalidatePartitionedChanges(api, sources, id, change) {
 function beforeMembershipChange(api, state, table, rows, row, insertedAt) {
   const store = api.store;
   if (rows !== store.state.tables[table]) return undefined;
-  const id = bare(row?.[store.state.mappings?.[table]?.idColumn]);
+  const id = bare(row?.[untrackedMember(store.state.mappings, table)?.idColumn]);
   if (guidKey(id) !== id || !polymorphicTargets(api, state).has(table)) return undefined;
   const sources = competingSourcesOf(api, state, table);
   if (!sources?.length) return undefined;
@@ -1314,7 +1314,7 @@ function targetBaseline(api, state) {
 
 // The bare GUIDs of a table's rows, each with the partitions that hold it (null for a regular table).
 function membershipKeys(store, table, rows) {
-  const mapping = store.state.mappings?.[table];
+  const mapping = untrackedMember(store.state.mappings, table);
   const elastic = isElastic(mapping);
   const live = store.expiryFilter ? store.expiryFilter(table, rows) : rows;
   countWork(store, 'rowsVisited', live.length);

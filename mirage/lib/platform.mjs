@@ -1,6 +1,5 @@
 import {
   formText,
-  localizedText,
   settingsJson,
   canonicalId,
   scalarValue,
@@ -48,7 +47,7 @@ import { dropdownLookupWithheld } from './dropdown-lookup-rights.mjs';
 import { debugScript, exportFieldFile } from './source-debug.mjs';
 import { RICH_TEXT_FILE_COLUMN, RICH_TEXT_IMAGE_ENTITY, ownImageEntity } from './richtext-images.mjs';
 import { savedText } from '../../lense/local-file.mjs';
-import { portalField } from './portal-field.mjs';
+import { pageControlHorizontalScroll, portalField } from './portal-field.mjs';
 import { decodeXml } from './xml-text.mjs';
 import fs from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
@@ -58,6 +57,8 @@ import { renderFormLabel } from './form-labels.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 import { clientManagedControlsRuntime, validateManagedControlDefinition } from './managed-controls.mjs';
 import { mountRichTextEditors } from './richtext-client.mjs';
+import { richTextConfigurationSource } from './richtext-config.mjs';
+import { solutionWebResourceFile } from './solution-web-resources.mjs';
 import { customTable, notesRichTextEnabled } from './portal-timeline.mjs';
 import { clientLocalSelfOriginRuntime } from './local-self-origin.mjs';
 import { clientDateControlsRuntime } from './date-controls.mjs';
@@ -77,10 +78,20 @@ import {
   formCells,
   executeGridQuery,
   readDenied,
+  unlinkedRead,
   gridMasked,
   protectConfiguration,
 } from './native-services.mjs';
-import { dynamicFilterColumn, hidesFilterPanel, metaFilterGroups } from './metafilters.mjs';
+import {
+  definedFilterOptions,
+  dynamicFilterColumn,
+  filterLink,
+  filterOptionNodes,
+  filterText,
+  hidesFilterPanel,
+  isDynamicGroup,
+  metaFilterGroups,
+} from './metafilters.mjs';
 import { gridItemActions } from './grid-item-actions.mjs';
 import { modernListUnservedActions } from './platform-changes.mjs';
 import {
@@ -100,7 +111,6 @@ import { sharePointControlMarkup } from './sharepoint-documents.mjs';
 import { deniedPageRoute } from './redirects.mjs';
 import { approximateFormSchema, approximateAdvancedFormSchema, formMetadataRows } from './form-schema-fallback.mjs';
 import { systemFormSchemaFor } from './solution-metadata.mjs';
-import { webFileBytes } from './web-file-source.mjs';
 import { hasPlatformBundles, bootstrapVariant } from './platform-manifest.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
 import { localizedSnippet, portalLanguage } from './portal-languages.mjs';
@@ -120,11 +130,7 @@ import {
   nativeStateActionKey,
 } from './native-form-actions.mjs';
 import { timeZoneChoices } from './platform-time-zones.mjs';
-import {
-  missingLiquidComponent,
-  observedChartMarkup,
-  observedSearchUnavailable,
-} from './liquid-service-observations.mjs';
+import { missingLiquidComponent, observedChartMarkup } from './liquid-service-observations.mjs';
 import {
   compactNativeControlId as compactId,
   nativeFormControlIds,
@@ -136,8 +142,9 @@ import {
 } from './native-postback.mjs';
 import { renderCalendarList } from './list-views.mjs';
 import { portalSearch } from './portal-search.mjs';
+import { renderSearchResultList } from './portal-search-faceted.mjs';
 import { LiquidDrop, LiquidError } from './liquid-engine.mjs';
-import { exceedsPermissionLimit, failedFormPage, limitText } from './permission-limit.mjs';
+import { exceedsPermissionLimit, failedFormPage, limitText, unreportedFinding } from './permission-limit.mjs';
 import { attributeTypeCode, attributeTypeCodeName } from './attribute-metadata.mjs';
 import { choiceColumnsOf, choiceTextRow } from './liquid.mjs';
 import { PCF_HOST_SCRIPT } from './code-components.mjs';
@@ -1011,7 +1018,6 @@ function gridMessages(bs = BOOTSTRAP_MARKUP.BootstrapV3, settings = {}, language
     `<div class="view-loading message text-center" role="presentation" tabindex="0"${hidden}>${loading ? escape(loading) : '<span class="fa fa-spinner fa-spin" aria-hidden="true"></span> Loading...'}</div>`
   );
 }
-const LOOKUP_GRID_MESSAGES = `<div aria-label="There are no records to display." aria-live="polite" class="view-empty message" role="status" tabindex="-1" style="display:none"><div class="alert alert-block alert-warning">There are no records to display.</div></div><div class="view-access-denied message" role="presentation" tabindex="0" style="display:none"><div class="alert alert-block alert-danger">You don't have permissions to view these records.</div></div><div class="view-error message" role="presentation" tabindex="0" style="display:none"><div class="alert alert-block alert-danger">Error completing request.<span class="details"></span></div></div><div class="view-loading message text-center" role="presentation" tabindex="0" style="display:none"><span class="fa fa-spinner fa-spin" aria-hidden="true"></span> Loading...</div>`;
 const PAGINATION = '<div class="view-pagination" data-current-page="1" data-pages="1" data-pagesize=""></div>';
 const EMPTY_GUID = '00000000-0000-0000-0000-000000000000';
 const SUCCESS_PANEL_V5 = 'message alert success alert alert-success';
@@ -1083,7 +1089,7 @@ function nativeModal({
   titleAttr = null,
   titleCss = '',
 }) {
-  // headingLabel: the Bootstrap 5 lookup dialog labels its heading instead of the section.
+  // headingLabel: the lookup dialog labels its heading instead of the section.
   // rawTitle: the label and title attributes carry the title markup as is (details, error dialogs).
   // Any other title is escaped markup, so its text is decoded before it is written as an attribute.
   const titleText = rawTitle ? title : decodeXml(plainText(title));
@@ -1123,9 +1129,9 @@ const formModalBody = (page) =>
  * DismissButtonSrText on the close control and its CloseButtonText in the footer).
  */
 function gridErrorModal(bs = BOOTSTRAP_MARKUP.BootstrapV3, dialog = null, language = {}) {
-  const title = formText(dialog?.Title, '', language);
-  const dismiss = formText(dialog?.DismissButtonSrText, 'Close', language);
-  const close = formText(dialog?.CloseButtonText, 'Close', language);
+  const title = dialogText(dialog?.Title, '', language);
+  const dismiss = dialogText(dialog?.DismissButtonSrText, 'Close', language);
+  const close = dialogText(dialog?.CloseButtonText, 'Close', language);
   const css = formText(dialog?.CssClass, '', language);
   const defaultTitle = "<span class='fa fa-exclamation-triangle' aria-hidden='true'></span> Error";
   return nativeModal({
@@ -1139,6 +1145,13 @@ function gridErrorModal(bs = BOOTSTRAP_MARKUP.BootstrapV3, dialog = null, langua
   });
 }
 
+// The management app saves a dialog text that nobody filled in as an entry with an empty value; the platform then draws
+// its default (recorded on hosted subgrids and lists).
+const dialogText = (value, fallback, language) => {
+  const text = formText(value, '', language);
+  return text.trim() ? text : fallback;
+};
+
 /** Native grid modals (create/edit/details forms, delete, error, workflow, (de)activate). */
 function gridModals(page, settings = {}, language = {}, bs = BOOTSTRAP_MARKUP.BootstrapV3) {
   // A configured dialog (CreateFormDialog, EditFormDialog, DetailsFormDialog, DeleteDialog)
@@ -1146,25 +1159,29 @@ function gridModals(page, settings = {}, language = {}, bs = BOOTSTRAP_MARKUP.Bo
   // shows its Title (the create and edit headings keep "Create"/"Edit" as their label and title
   // attribute), its LoadingMessage instead of the spinner and its DismissButtonSrText; the delete
   // dialog asks the delete action's confirmation with the dialog's button texts.
-  const dialog = (name, fallback) => formText(settings?.[name]?.Title, fallback, language);
   const configured = (name) => settings?.[name] && typeof settings[name] === 'object';
   const css = (name) =>
     configured(name) && settings[name].CssClass ? ' ' + attr(formText(settings[name].CssClass, '', language)) : '';
-  const size = (name) => (configured(name) ? (MODAL_SIZES[Number(settings[name].Size)] ?? '') : 'modal-lg');
-  const dismiss = (name) => formText(settings?.[name]?.DismissButtonSrText, 'Close', language);
+  const size = (name) => {
+    const own = settings?.[name]?.Size;
+    return own == null || own === '' ? 'modal-lg' : (MODAL_SIZES[Number(own)] ?? '');
+  };
+  const dismiss = (name) => dialogText(settings?.[name]?.DismissButtonSrText, 'Close', language);
   // A configured Title is the HTML of the title bar (Learn; captured on a hosted Bootstrap 3 subgrid create dialog).
-  const heading = (name, fallback) => (settings?.[name]?.Title ? dialog(name, '') : fallback);
-  const body = (name) =>
-    configured(name)
-      ? `<div class="form-loading">${escape(formText(settings[name].LoadingMessage, '', language))}</div><iframe data-page="${attr(page)}" src="about:blank"></iframe>`
+  const heading = (name, fallback) => dialogText(settings?.[name]?.Title, fallback, language);
+  const body = (name) => {
+    const message = dialogText(settings?.[name]?.LoadingMessage, '', language);
+    return message
+      ? `<div class="form-loading">${escape(message)}</div><iframe data-page="${attr(page)}" src="about:blank"></iframe>`
       : formModalBody(page);
+  };
   const detailsTitle = heading(
     'DetailsFormDialog',
     "<span class='fa fa-info-circle' aria-hidden='true'></span> View details",
   );
   const deleteAction = gridItemActions(settings).find((action) => action?.Type === 'CrmEntityFormView-DeleteAction');
-  const primary = escape(localizedText(settings?.DeleteDialog?.PrimaryButtonText, 'Delete'));
-  const close = escape(localizedText(settings?.DeleteDialog?.CloseButtonText, 'Cancel'));
+  const primary = escape(dialogText(settings?.DeleteDialog?.PrimaryButtonText, 'Delete', language));
+  const close = escape(dialogText(settings?.DeleteDialog?.CloseButtonText, 'Cancel', language));
   return [
     nativeModal({
       bs,
@@ -1201,14 +1218,14 @@ function gridModals(page, settings = {}, language = {}, bs = BOOTSTRAP_MARKUP.Bo
       className: `modal-delete${css('DeleteDialog')}`,
       title: heading('DeleteDialog', "<span class='fa fa-trash-o' aria-hidden='true'></span> Delete"),
       body: escape(
-        formText(
+        dialogText(
           deleteAction?.Confirmation ?? settings?.DeleteDialog?.Confirmation,
           'Are you sure you want to delete this record?',
           language,
         ),
       ),
       footer: `<button aria-label="${primary}" class="primary btn btn-primary" tabindex="0" title="${primary}" type="button">${primary}</button><button aria-label="${close}" class="cancel btn btn-default" ${bs.dismiss}="modal" tabindex="0" title="${close}" type="button">${close}</button>`,
-      label: configured('DeleteDialog') && settings.DeleteDialog.Title ? undefined : 'Delete',
+      label: dialogText(settings?.DeleteDialog?.Title, '', language) ? undefined : 'Delete',
       dismissText: dismiss('DeleteDialog'),
     }),
     gridErrorModal(bs, settings?.ErrorDialog, language),
@@ -1321,8 +1338,9 @@ function listModalV5({
 }) {
   const css = formText(dialog?.CssClass, '', language);
   const titleCss = formText(dialog?.TitleCssClass, '', language);
-  const dismiss = formText(dialog?.DismissButtonSrText, 'Close', language);
-  const heading = dialog?.Title ? escape(formText(dialog.Title, '', language)) : title;
+  const dismiss = dialogText(dialog?.DismissButtonSrText, 'Close', language);
+  const ownTitle = dialogText(dialog?.Title, '', language);
+  const heading = ownTitle ? escape(ownTitle) : title;
   const titleHtml = `<h4${labelledBy ? ' id="' + attr(labelledBy) + '"' : ''} class="modal-title ${attr(titleCss)}">${heading}</h4>`;
   // The Bootstrap 3 list template draws its close button before the title (captured, hosted-f2 summary-F2 LIST-01d).
   const close = bs.v5
@@ -1336,10 +1354,18 @@ function gridModalsV5(page, settings = {}, language = {}, listId = '', bs = BOOT
   // its own. A Bootstrap 3 site draws the same template with its own tokens, icons and resolve form (captured,
   // paqvilo-developer hosted-f2 summary-F2 LIST-01d, lists-bs3 runs a and b).
   const defaults = !Object.keys(settings).length;
+  // A message that is saved blank is the spinner too; one that is missing from a configured list is empty.
+  const loading = (dialog) => {
+    const message = dialogText(dialog?.LoadingMessage, '', language);
+    if (message) return escape(message);
+    return defaults || dialog?.LoadingMessage != null
+      ? '<span class="fa fa-spinner fa-spin fa-4x" aria-hidden="true"></span>'
+      : '';
+  };
   const formBody = (dialog, hidden = false) =>
-    `<div class="form-loading">${defaults ? '<span class="fa fa-spinner fa-spin fa-4x" aria-hidden="true"></span>' : escape(formText(dialog?.LoadingMessage, '', language))}</div><iframe${hidden ? ' aria-hidden="true"' : ''} data-page="${attr(page)}" src="about:blank"></iframe>`;
+    `<div class="form-loading">${loading(dialog)}</div><iframe${hidden ? ' aria-hidden="true"' : ''} data-page="${attr(page)}" src="about:blank"></iframe>`;
   const confirm = (name, primary, cancel = 'Cancel') =>
-    `<button class="primary btn btn-primary ${settings?.[name] ? 'btn btn-primary' : ''}" type="button">${escape(formText(settings?.[name]?.PrimaryButtonText, primary, language))}</button><button class="cancel btn btn-default ${settings?.[name] ? 'btn btn-default' : ''}" ${bs.dismiss}="modal" type="button">${escape(formText(settings?.[name]?.CloseButtonText, cancel, language))}</button>`;
+    `<button class="primary btn btn-primary ${settings?.[name] ? 'btn btn-primary' : ''}" type="button">${escape(dialogText(settings?.[name]?.PrimaryButtonText, primary, language))}</button><button class="cancel btn btn-default ${settings?.[name] ? 'btn btn-default' : ''}" ${bs.dismiss}="modal" type="button">${escape(dialogText(settings?.[name]?.CloseButtonText, cancel, language))}</button>`;
   const deleteAction = gridItemActions(settings).find((action) => action?.Type === 'CrmEntityFormView-DeleteAction');
   const [group, label, field] = bs.v5
     ? ['row mb-3', 'required col-form-label col-md-3', 'col-md-9']
@@ -1394,7 +1420,7 @@ function gridModalsV5(page, settings = {}, language = {}, listId = '', bs = BOOT
       dialog: settings.ErrorDialog,
       body: listErrorDialogBody(settings, defaults, language),
       title: "<span class='fa fa-exclamation-triangle' aria-hidden='true'></span> Error",
-      footer: `<button class="cancel btn btn-default ${settings.ErrorDialog ? 'btn btn-default' : ''}" ${bs.dismiss}="modal" type="button">${escape(formText(settings.ErrorDialog?.CloseButtonText, 'Close', language))}</button>`,
+      footer: `<button class="cancel btn btn-default ${settings.ErrorDialog ? 'btn btn-default' : ''}" ${bs.dismiss}="modal" type="button">${escape(dialogText(settings.ErrorDialog?.CloseButtonText, 'Close', language))}</button>`,
       language,
     }),
     listModalV5({
@@ -1437,8 +1463,9 @@ function resolveCaseListModal(bs, body) {
 }
 
 function listErrorDialogBody(settings, defaults, language) {
-  if (settings.ErrorDialog?.Body) return escape(formText(settings.ErrorDialog.Body, '', language));
-  if (defaults) return "<p>We're sorry, an error has occurred.</p>";
+  const own = dialogText(settings.ErrorDialog?.Body, '', language);
+  if (own) return escape(own);
+  if (defaults || settings.ErrorDialog?.Body != null) return "<p>We're sorry, an error has occurred.</p>";
   return '';
 }
 
@@ -1802,8 +1829,9 @@ async function renderListGridMarkup({
     language,
     bs,
     pageControl,
+    foldRows: foldsNarrowRows(options),
   });
-  const filter = model.filter?.enabled ? await renderListFilter(model, context, options) : '';
+  const filter = model.filter?.enabled ? await renderListFilter(model, context, options, { pageControl }) : '';
   let body;
   if (filter && model.filter.vertical)
     body = `<div class="row"><div class="${bs.v5 ? 'col-lg-3' : 'col-md-3'} filter-vertical">${filter}</div><div class="${bs.v5 ? 'col-lg-9' : 'col-md-9'}">${grid}</div></div>`;
@@ -1818,6 +1846,16 @@ async function renderListGridMarkup({
   return `<div${pageControl ? ' id="EntityListControl"' : ''} class="entitylist">${body}${script}</div>`;
 }
 
+/**
+ * A Bootstrap 3 page control list folds its rows when horizontal scrolling is off. Without the site setting the same
+ * list can scroll in one environment and fold in another (recorded 2027-01-02).
+ */
+function foldsNarrowRows({ portal, observed }) {
+  const horizontal = pageControlHorizontalScroll(portal.settings);
+  if (horizontal === null) return (observed ?? portal.observed)?.pageControlListMobileView === 'fold';
+  return /^\s*false\s*$/i.test(String(horizontal));
+}
+
 function listGridMarkup({
   model,
   settings,
@@ -1829,6 +1867,7 @@ function listGridMarkup({
   language,
   bs,
   pageControl,
+  foldRows,
 }) {
   // Bootstrap 5 page control: the legacy grid markup (as subgrids), not the Bootstrap 5 list markup.
   if (bs.v5 && pageControl)
@@ -1837,7 +1876,7 @@ function listGridMarkup({
   // summary-F2 LIST-01d, lists-bs3 runs a and b); a page control keeps the legacy grid markup.
   if (!pageControl)
     return listGridV5({ model, settings, layouts, websiteId, identity, authenticated, page, language, bs });
-  return `<div class="entity-grid entitylist${settings.CssClass ? ' ' + attr(settings.CssClass) : ''}" data-column-width-style="${Number(settings.GridColumnWidthStyle ?? 1) === 0 ? 'Pixels' : 'Percent'}" data-defer-loading="false" data-enable-actions="true" data-get-url="/_services/entity-grid-data.json/${websiteId}" data-grid-class="${attr(settings.GridCssClass ?? 'table-striped')}" data-select-mode="None" data-selected-view="${attr(model.views[0].id)}" data-view-layouts="${base64Json(layouts)}" data-user-isauthenticated="${authenticated}" data-user-parent-account-name="${attr(identity?.parentcustomerid?.name ?? '')}" data-mobile-view-enabled="true"><div class="view-grid"></div><div class="view-empty message">${model.emptyText ? model.emptyText : '<div class="alert alert-block alert-warning">There are no records to display.</div>'}</div><div class="view-access-denied message"><div class="alert alert-block alert-danger">You don't have permissions to view these records.</div></div><div class="view-error message"><div class="alert alert-block alert-danger">Error completing request.<span class="details"></span></div></div><div class="view-loading message text-center"><span class="fa fa-spinner fa-spin" aria-hidden="true"></span> Loading...</div>${PAGINATION}${gridModals(page, settings, language)}</div>`;
+  return `<div class="entity-grid entitylist${settings.CssClass ? ' ' + attr(settings.CssClass) : ''}" data-column-width-style="${Number(settings.GridColumnWidthStyle ?? 1) === 0 ? 'Pixels' : 'Percent'}" data-defer-loading="false" data-enable-actions="true" data-get-url="/_services/entity-grid-data.json/${websiteId}" data-grid-class="${attr(settings.GridCssClass ?? 'table-striped')}" data-select-mode="None" data-selected-view="${attr(model.views[0].id)}" data-view-layouts="${base64Json(layouts)}" data-user-isauthenticated="${authenticated}" data-user-parent-account-name="${attr(identity?.parentcustomerid?.name ?? '')}" data-mobile-view-enabled="${foldRows}"><div class="view-grid"></div><div class="view-empty message">${model.emptyText ? model.emptyText : '<div class="alert alert-block alert-warning">There are no records to display.</div>'}</div><div class="view-access-denied message"><div class="alert alert-block alert-danger">You don't have permissions to view these records.</div></div><div class="view-error message"><div class="alert alert-block alert-danger">Error completing request.<span class="details"></span></div></div><div class="view-loading message text-center"><span class="fa fa-spinner fa-spin" aria-hidden="true"></span> Loading...</div>${PAGINATION}${gridModals(page, settings, language)}</div>`;
 }
 
 /**
@@ -1870,7 +1909,7 @@ async function renderModernList(model, context, options) {
   const search = model.search?.enabled
     ? `<input type="search" data-pp-modern-list-search placeholder="${attr(model.search.placeholder)}" aria-label="${attr(model.search.placeholder)}" title="${attr(model.search.tooltip)}">`
     : '';
-  const filter = model.filter?.enabled ? await renderListFilter(model, context, options) : '';
+  const filter = model.filter?.enabled ? await renderListFilter(model, context, options, { modern: true }) : '';
   const local = `<div id="list_${attr(compactId(model.list.id))}" class="pp-modern-list" data-mirage-component="modern-list" data-pp-modern-list data-list-id="${attr(canonicalId(model.list.id))}"><div class="pp-modern-list-toolbar">${views}${search}<span data-pp-modern-list-actions></span></div>${modernFilterMarkup(filter)}<table class="table" role="grid"><thead><tr></tr></thead><tbody></tbody></table><div class="view-empty message" hidden>${empty}</div><div class="view-access-denied message" hidden>You don't have permissions to view these records.</div><div class="view-error message" hidden>Error completing request.</div><div data-pp-modern-list-more aria-hidden="true" style="min-height:1px"></div><dialog data-pp-modern-list-dialog aria-label="Form"><button type="button" data-pp-modern-list-close>Close</button><iframe title="Form"></iframe></dialog></div>`;
   const grid = `<pages-grid list-id="${attr(canonicalId(model.list.id))}" table-style="" row-style="" header-style="" table-stripes="" ai-insights-enabled="false" ai-insights-title="AI Insights" ai-insights-expanded="true" ai-custom-prompt="" ai-chart-types="" ai-summary-heading-style="" ai-summary-content-style="" ai-insights-style="" ai-insights-position="top" nl-search-enabled="false" enable-streaming="true" name="Grid_1"></pages-grid>`;
   return `<pages-native-container>${local}${grid}</pages-native-container>`;
@@ -1886,7 +1925,8 @@ function modernListLayouts(model, context, options) {
     workflows: drawsWorkflowLinks(options.portal) ? 'modern' : null,
   }).filter((action) => [1, 2, 3, 4, 7, 8].includes(action.Type));
   return gridLayouts(model, {
-    secureBase: { t: 'list', w: websiteId, list: model.list.id },
+    // The grid service reads typed filter texts of a modern list by another rule than those of a classic one.
+    secureBase: { t: 'list', w: websiteId, list: model.list.id, modern: true },
     websiteId,
     metadata: options.metadata,
     disableSorting: gridDisableSorting(options),
@@ -1989,67 +2029,125 @@ function listGridV5({ model, settings, layouts, websiteId, identity, authenticat
 
 const TEXT_FILTER_HINT = 'To search on partial text, use the asterisk (*) wildcard character. ';
 /** Metadata filter panel (entity_list_filter built-in template). */
-async function renderListFilter(model, context, options) {
+async function renderListFilter(model, context, options, { modern = false, pageControl = false } = {}) {
   const groups = metaFilterGroups(model.filter.definition);
   if (!groups.length || hidesFilterPanel(groups, options?.metadata?.entities?.[model.entity]?.fields)) return '';
   const selected = new URLSearchParams(String(context.request?.params?.mf ?? ''));
   const bs = bootstrapMarkup(options.portal.settings);
-  // Bootstrap 5: the option list items are presentational, text and option groups scroll in a box.
-  const li = bs.v5
-    ? '<li class="entitylist-filter-option" role="presentation">'
-    : '<li class="entitylist-filter-option">';
   const addon = bs.v5 ? 'input-group-text' : 'input-group-addon';
+  const legacy = pageControl && !bs.v5;
+  const panelId = legacy ? 'EntityListFilterControl' : `EntityList${attr(model.list.id)}`;
   const items = [];
   for (const group of groups) {
-    const elementId = `${String(group.selectionMode ?? '').toLowerCase()}_${group.id}`;
+    const choices = group.type === 'textfilter' ? [] : await filterChoices(group, context, options, model);
+    const { elementId, label } = filterControl(group, choices, legacy);
+    // The option list items are presentational, text and option groups scroll in a box, a text box has its hint.
+    const full = bs.v5 || (!modern && isRecordedBootstrap3Group(group));
+    const li = `<li class="entitylist-filter-option"${full ? ' role="presentation"' : ''}>`;
     let markup;
-    if (group.type === 'textfilter') markup = renderTextFilterGroupMarkup(group, selected, bs, li, addon);
-    else if (group.selectionMode === 'Dropdown') {
-      const choices = await filterChoices(group, context, options, model);
+    if (group.type === 'textfilter')
+      markup = filterOptionBox(
+        textFilterOptionMarkup(group, selected.get(group.id) ?? '', full, li, addon, elementId),
+        full,
+      );
+    else if (choices[0]?.type === 'date') markup = renderDateFilterGroupMarkup(group, selected, choices, full, li);
+    else if (group.selectionMode === 'Dropdown')
       markup = renderDropdownFilterGroupMarkup(group, selected, bs, choices, elementId, li, addon);
-    } else {
-      const choices = await filterChoices(group, context, options, model);
-      markup = renderChoiceFilterGroupMarkup(group, selected, bs, choices, li);
-    }
-    items.push(renderListFilterGroupMarkup(group, markup, bs, elementId));
+    else markup = renderChoiceFilterGroupMarkup(group, selected, full, choices, li, addon, elementId);
+    items.push(renderListFilterGroupMarkup(label, markup, bs, full));
   }
+  return renderListFilterPanel(model, bs, panelId, items);
+}
+
+function renderListFilterPanel(model, bs, panelId, items) {
   // The Bootstrap 5 template leaves the panel's empty class slots as spaces.
-  return `<div id="EntityList${attr(model.list.id)}" class="${bs.v5 ? 'content-panel card      entitylist-filter' : 'content-panel panel panel-default entitylist-filter'}"><div class="${bs.v5 ? 'card-body' : 'panel-body'}"><ul id="entitylist-filters" class="${model.filter.vertical ? ' list-unstyled ' : ' list-inline '}">${items.join('')}</ul><div class="${bs.right}"><button class="btn btn-default btn-entitylist-filter-submit" data-serialized-query="mf" data-target="#EntityList${attr(model.list.id)}">${escape(model.filter.applyLabel)}</button></div></div></div>`;
+  return `<div id="${panelId}" class="${bs.v5 ? 'content-panel card      entitylist-filter' : 'content-panel panel panel-default entitylist-filter'}"><div class="${bs.v5 ? 'card-body' : 'panel-body'}"><ul id="entitylist-filters" class="${model.filter.vertical ? ' list-unstyled ' : ' list-inline '}">${items.join('')}</ul><div class="${bs.right}"><button class="btn btn-default btn-entitylist-filter-submit" data-serialized-query="mf" data-target="#${panelId}">${escape(model.filter.applyLabel)}</button></div></div></div>`;
 }
 
-function renderListFilterGroupMarkup(group, markup, bs, elementId) {
-  return `<li class="entitylist-filter-option-group${bs.v5 ? ' list-inline-item' : ''}"><label class="entitylist-filter-option-group-label h4" data-filter-id="${attr(group.id)}" for="${attr(['textfilter', 'fetchfilter'].includes(group.type) ? group.id : elementId)}">${escape(group.label)}</label><ul class="list-unstyled" role="presentation"${bs.v5 ? '' : ' data-pagesize="6"'}>${markup}</ul></li>`;
+// Bootstrap 3 page controls use distinct ids for text boxes and dropdowns, even for a typed FetchXML condition.
+// A checkbox group has no single control to label (recorded 2027-01-02, four public lists).
+function filterControl(group, choices, legacy) {
+  const opening = '<label class="entitylist-filter-option-group-label h4"';
+  const closing = `${escape(group.label)}</label>`;
+  const dropdown = group.selectionMode === 'Dropdown' && group.type !== 'textfilter';
+  const dateId = choices[0]?.type === 'date' ? dateFilterId(group, choices[0]) : '';
+  if (legacy) {
+    let elementId = dateId;
+    if (dropdown && !dateId) elementId = `dropdownfilter_${group.id}`;
+    else if (group.type === 'textfilter' || choices.some((choice) => choice.type === 'text'))
+      elementId = `textfilter_${group.id}`;
+    const target = elementId ? ` for="${attr(elementId)}"` : '';
+    return { elementId, label: `${opening}${target}><span class="sr-only">Filter: </span>${closing}` };
+  }
+  // The list template labels text and FetchXML groups with the plain group id.
+  const modeId = `${String(group.selectionMode ?? '').toLowerCase()}_${group.id}`;
+  const target = dateId || (['textfilter', 'fetchfilter'].includes(group.type) ? group.id : modeId);
+  return {
+    elementId: dropdown ? modeId : target,
+    label: `${opening} data-filter-id="${attr(group.id)}" for="${attr(target)}">${closing}`,
+  };
 }
 
-function renderTextFilterGroupMarkup(group, selected, bs, li, addon) {
-  const markup = `${li}<div class="input-group entitylist-filter-option-text"><span class="${addon}"><span class="fa fa-filter" aria-hidden="true"></span></span><input class="form-control${bs.v5 ? ' has-tooltip' : ''}" type="text" name="${attr(group.id)}" value="${attr(selected.get(group.id) ?? '')}" id="${attr(group.id)}"${bs.v5 ? ' title="' + TEXT_FILTER_HINT + '"' : ''}></div></li>`;
-  return bs.v5 ? `<div class="entitylist-filter-option-group-box-overflow">${markup}</div>` : markup;
+/**
+ * The groups whose Bootstrap 3 markup is recorded (2027-01-01, a classic list, two runs): a text filter, and the text
+ * boxes and check boxes of a FetchXML filter. The others keep the local markup.
+ */
+const isRecordedBootstrap3Group = (group) =>
+  group.type === 'textfilter' ||
+  (group.kind === 'filter' &&
+    group.type === 'fetchfilter' &&
+    group.selectionMode === 'Multiple' &&
+    !isDynamicGroup(group) &&
+    Boolean(group.node.conditions?.length));
+
+function renderListFilterGroupMarkup(label, markup, bs, full) {
+  return `<li class="entitylist-filter-option-group${bs.v5 ? ' list-inline-item' : ''}">${label}<ul class="list-unstyled" role="presentation"${full ? '' : ' data-pagesize="6"'}>${markup}</ul></li>`;
+}
+
+const filterOptionBox = (markup, full) =>
+  full ? `<div class="entitylist-filter-option-group-box-overflow">${markup}</div>` : markup;
+
+/** The text box of a text filter, and of a condition the visitor types (adx:uiinputtype="text"). */
+function textFilterOptionMarkup(group, text, full, li, addon, elementId) {
+  return `${li}<div class="input-group entitylist-filter-option-text"><span class="${addon}"><span class="fa fa-filter" aria-hidden="true"></span></span><input class="form-control${full ? ' has-tooltip' : ''}" type="text" name="${attr(group.id)}" value="${attr(text)}" id="${attr(elementId)}"${full ? ' title="' + TEXT_FILTER_HINT + '"' : ''}></div></li>`;
 }
 
 function renderDropdownFilterGroupMarkup(group, selected, bs, choices, elementId, li, addon) {
   return `${li}<div class="input-group entitylist-filter-option-text"><span class="${addon}"><span class="fa fa-filter" aria-hidden="true"></span></span><select class="form-control${bs.v5 ? ' form-select' : ''}" name="${attr(group.id)}" id="${attr(elementId)}"><option value="" label=" "></option>${choices.map((choice) => '<option value="' + attr(choice.id) + '" label="' + attr(choice.label) + '"' + (selected.getAll(group.id).includes(choice.id) ? ' selected' : '') + '>' + escape(choice.label) + '</option>').join('')}</select></div></li>`;
 }
 
-function renderChoiceFilterGroupMarkup(group, selected, bs, choices, li) {
-  const type = group.selectionMode === 'Single' ? 'radio' : 'checkbox';
-  const markup = choices
-    .map(
-      (choice) =>
-        `${li}<div class="${type}"><label><input type="${type}" name="${attr(group.id)}" value="${attr(choice.id)}"${selected.getAll(group.id).includes(choice.id) ? ' checked="checked" data-checked="true"' : ''} /> ${escape(choice.label)}</label></div></li>`,
-    )
-    .join('');
-  return bs.v5 ? `<div class="entitylist-filter-option-group-box-overflow">${markup}</div>` : markup;
+const dateFilterId = (group, choice) => `dp_${group.id}_${choice.id}`;
+
+/** Page scripts use dp-id and the linked classes to replace a pair of dates with one display control. */
+function renderDateFilterGroupMarkup(group, selected, choices, full, li) {
+  const values = selected.getAll(group.id);
+  const markup = choices.map((choice, index) => {
+    const id = attr(dateFilterId(group, choice));
+    const mode = choices.length === 1 ? 'dp_single' : `dp_linked_${index}`;
+    return `${li}<input class="form-control datepickerclass ${mode}" type="date" name="${attr(group.id)}" value="${attr(values[index] ?? '')}" id="${id}" dp-id="${id}" aria-label="${attr(choice.label || group.label)}"></li>`;
+  });
+  return filterOptionBox(markup.join(''), full);
 }
 
-async function filterChoices(group, context, options, model = null) {
+function renderChoiceFilterGroupMarkup(group, selected, full, choices, li, addon, elementId) {
+  const type = group.selectionMode === 'Single' ? 'radio' : 'checkbox';
+  const chosen = selected.getAll(group.id);
+  const checked = (choice) => (chosen.includes(choice.id) ? ' checked="checked" data-checked="true"' : '');
+  const markup = choices
+    .map((choice) =>
+      choice.type === 'text'
+        ? textFilterOptionMarkup(group, filterText(selected, group.id), full, li, addon, elementId)
+        : `${li}<div class="${type}"><label><input type="${type}" name="${attr(group.id)}" value="${attr(choice.id)}"${checked(choice)} /> ${escape(choice.label)}</label></div></li>`,
+    )
+    .join('');
+  return filterOptionBox(markup, full);
+}
+
+/** The options of a list filter group: those of its definition, or the choices or rows a dynamic group lists. */
+export async function filterChoices(group, context, options, model = null) {
   const node = group.node;
-  const indexed = (conditions) =>
-    conditions.map((condition) => ({
-      id: String(condition['adx.id'] ?? ''),
-      label: condition.uiname ?? condition['adx.uiname'] ?? String(condition.value ?? ''),
-    }));
-  if (group.type === 'rangeset') return indexed(node.filters ?? []);
-  if (group.type === 'dynamicpicklistset') {
+  if (!isDynamicGroup(group)) return definedFilterOptions(group);
+  if (group.kind !== 'link') {
     const attribute = dynamicFilterColumn(node);
     const field = options?.metadata?.entities?.[model?.entity]?.fields?.[attribute];
     const { lcid, defaultLcid } = requestLanguage(context, options?.portal);
@@ -2058,46 +2156,39 @@ async function filterChoices(group, context, options, model = null) {
       label: String(option.label ?? option.value),
     }));
   }
-  if (group.kind === 'link') {
-    const condition = node.filters?.[0]?.conditions?.[0] ?? {};
-    if (condition['adx.uiinputtype'] !== 'dynamic') return indexed(node.filters?.[0]?.conditions ?? []);
-    const viewId = condition['adx.view'];
-    const labelColumn = condition['adx.labelcolumn'];
-    const target = node.name;
-    if (!options?.readProvider || !/^[a-z_]\w*$/i.test(String(target ?? ''))) return [];
-    const view = (options.metadata?.views ?? []).find(
-      (candidate) => candidate.id === canonicalId(viewId) && candidate.entity === canonicalId(target),
-    );
-    const mapping = options.store.resolveMapping(target);
-    const labelField =
-      options.metadata?.entities?.[canonicalId(target)]?.fields?.[labelColumn] ?? mapping.fields?.[labelColumn];
-    const language = requestLanguage(context, options.portal);
-    const xml =
-      view?.fetchXml ??
-      `<fetch><entity name="${attr(target)}"><attribute name="${attr(mapping.idColumn)}"/><attribute name="${attr(labelColumn || mapping.nameColumn || 'name')}"/></entity></fetch>`;
-    const rows = await readLookupView(
-      contextualViewFetchXml(xml, context),
-      options.readProvider,
-      componentIdentity(context),
-      { name: view?.name ?? target, diagnostic: options.diagnostic },
-    );
-    return rows
-      .map((row) => ({
-        id: canonicalId(row[mapping.idColumn]),
-        label: String(
-          choiceRowLabel(row[labelColumn], labelField, options.globalChoices, language.lcid ?? language.defaultLcid) ??
-            row[mapping.nameColumn ?? 'name'] ??
-            row[mapping.idColumn] ??
-            '',
-        ),
-      }))
-      .filter((row) => row.id)
-      .map((row) => ({ ...row, id: `{${row.id}}` }));
-  }
-  return (node.conditions ?? []).map((condition) => ({
-    id: String(condition['adx.id'] ?? ''),
-    label: condition.uiname ?? condition['adx.uiname'] ?? String(condition.value ?? ''),
-  }));
+  const [condition] = filterOptionNodes(group);
+  const viewId = condition['adx.view'];
+  const labelColumn = condition['adx.labelcolumn'];
+  const target = filterLink(node).name;
+  if (!options?.readProvider || !/^[a-z_]\w*$/i.test(String(target ?? ''))) return [];
+  const view = (options.metadata?.views ?? []).find(
+    (candidate) => candidate.id === canonicalId(viewId) && candidate.entity === canonicalId(target),
+  );
+  const mapping = options.store.resolveMapping(target);
+  const labelField =
+    options.metadata?.entities?.[canonicalId(target)]?.fields?.[labelColumn] ?? mapping.fields?.[labelColumn];
+  const language = requestLanguage(context, options.portal);
+  const xml =
+    view?.fetchXml ??
+    `<fetch><entity name="${attr(target)}"><attribute name="${attr(mapping.idColumn)}"/><attribute name="${attr(labelColumn || mapping.nameColumn || 'name')}"/></entity></fetch>`;
+  const rows = await readLookupView(
+    contextualViewFetchXml(xml, context),
+    options.readProvider,
+    componentIdentity(context),
+    { name: view?.name ?? target, diagnostic: options.diagnostic },
+  );
+  return rows
+    .map((row) => ({
+      id: canonicalId(row[mapping.idColumn]),
+      label: String(
+        choiceRowLabel(row[labelColumn], labelField, options.globalChoices, language.lcid ?? language.defaultLcid) ??
+          row[mapping.nameColumn ?? 'name'] ??
+          row[mapping.idColumn] ??
+          '',
+      ),
+    }))
+    .filter((row) => row.id)
+    .map((row) => ({ ...row, id: `{${row.id}}` }));
 }
 
 /** The text a list of records shows for one column: a lookup's name, a choice's label, else the value itself. */
@@ -2238,8 +2329,7 @@ async function renderEntityList(name, context, options) {
     // platform's null-reference Liquid error.
     if (options.args?.key != null && options.args?.id == null && options.args?.name == null)
       throw new LiquidError('Object reference not set to an instance of an object.');
-    missingLiquidComponent('entitylist', options, name ?? options.args?.name ?? options.args?.id);
-    return { context: {}, html: '' };
+    throw missingLiquidComponent('entitylist', options, name ?? options.args?.name ?? options.args?.id);
   }
   const model = listModel({
     portal: options.portal,
@@ -2382,8 +2472,10 @@ const VIEW_RESULTS = new Set([
   'next_page',
 ]);
 /**
- * An entityview whose query passes the limit of joins: each use of its results prints the error, `error` prints nothing and
- * the rest of the tag renders (records, total_records, total_pages and error recorded 2026-12-24, two runs).
+ * An entityview whose query passes the limit of joins, or whose table has a permission without its relationship
+ * (unlinkedRead): each use of its results prints the error, `error` prints nothing and the rest of the tag renders (records,
+ * total_records, total_pages and error recorded 2026-12-24, two runs; for the permission records, total_records and columns
+ * recorded 2027-01-01, two runs on each of two sites).
  */
 class FailedEntityViewDrop extends LiquidDrop {
   constructor(view, cause) {
@@ -2421,10 +2513,7 @@ async function renderEntityView(name, context, options) {
           candidate.entity === canonicalId(args.logical_name || args.logicalname) &&
           candidate.name === args.name),
     );
-    if (!view)
-      return missingLiquidComponent('entityview', options, args.name ?? args.id)
-        ? null
-        : { context: { entityview: null } };
+    if (!view) return missingLiquidComponent('entityview', options, args.name ?? args.id);
     const mapping = options.store.resolveMapping(view.entity);
     model = {
       kind: 'entityview',
@@ -2472,6 +2561,11 @@ async function renderEntityView(name, context, options) {
       keepsFailure: exceedsPermissionLimit,
     },
   );
+  const unlinked = query.accessDenied
+    ? unlinkedRead(model.entity, { store: options.store, identity: componentIdentity(context) })
+    : null;
+  if (unlinked) options.diagnostic?.(unreportedFinding(unlinked));
+  const failure = query.failure ?? unlinked;
   const total = query.accessDenied ? 0 : Math.max(query.itemCount, 0);
   const totalPages = Math.max(1, Math.ceil(total / pageSize));
   const layout = query.layout;
@@ -2504,7 +2598,7 @@ async function renderEntityView(name, context, options) {
     previous_page: page > 1 ? page - 1 : null,
     next_page: page < totalPages ? page + 1 : null,
   };
-  return { context: { entityview: query.failure ? new FailedEntityViewDrop(entityview, query.failure) : entityview } };
+  return { context: { entityview: failure ? new FailedEntityViewDrop(entityview, failure) : entityview } };
 }
 
 // Only pages with the built-in container get this client, in the existing runtime script before
@@ -2671,11 +2765,10 @@ function powerBiMarkup(args, context, options) {
   return powerBiPlaceholderMarkup(args, options);
 }
 
-/** The searchindex tag (lib/portal-search.mjs): results filtered by the visitor's table permissions. */
-async function renderSearchIndex(context, options) {
-  const args = options.args ?? {};
+/** What a search of the page's visitor reads. */
+function searchContext(context, options) {
   const identity = componentIdentity(context);
-  const found = await portalSearch({
+  return {
     portal: options.portal,
     store: options.store,
     readProvider: options.readProvider,
@@ -2684,16 +2777,25 @@ async function renderSearchIndex(context, options) {
     identity,
     // Note bodies kept in a storage provider, read as this visitor (column security applies).
     attachmentBody: options.attachmentReader?.(identity) ?? null,
+    diagnostic: (entry) => options.diagnostic?.(entry),
+  };
+}
+
+/** The searchindex tag (lib/portal-search.mjs): results filtered by the visitor's table permissions. */
+async function renderSearchIndex(context, options) {
+  const args = options.args ?? {};
+  const found = await portalSearch({
+    ...searchContext(context, options),
     query: args.query ?? '',
     recoverQuerySyntax: true,
     filter: args.filter ?? null,
     logicalNames: args.logical_names ?? null,
     page: args.page ?? 1,
     pageSize: args.page_size ?? 10,
-    diagnostic: (entry) => options.diagnostic?.(entry),
   });
-  // The observed site answers its Liquid error when search cannot run there (liquid-service-observations.mjs).
-  if (found.unavailable && found.unavailable !== 'disabled') observedSearchUnavailable(options);
+  // The recorded site prints this Liquid error when search cannot run there.
+  if (found.unavailable && found.unavailable !== 'disabled')
+    throw new LiquidError('There were no exact matches. Make sure search is enabled for this environment.');
   const { unavailable, ...searchindex } = found;
   return { context: { searchindex } };
 }
@@ -2710,6 +2812,8 @@ export async function renderComponent(kind, name, context, options) {
   if (kind === 'powerbi') return powerBiMarkup(options.args, context, options);
   // Native `{% searchindex query: ... %}` has no name either.
   if (kind === 'searchindex') return renderSearchIndex(context, options);
+  if (kind === 'mirage_search_results')
+    return renderSearchResultList(options.args.url, searchContext(context, options));
   if (name == null || name === '') return '';
   if (kind === 'entitylist') return renderEntityList(name, context, options);
   if (kind !== 'entityform' && kind !== 'webform')
@@ -2780,16 +2884,15 @@ function renderNow(store) {
   if (kind === 'webform' && definition)
     schema = approximateAdvancedFormSchema({ definition, portal, metadata, schema, diagnostic: options.diagnostic });
   if (!schema && !definition) {
-    missingLiquidComponent(kind, options, name);
-    // The platform's entityform/webform tags render nothing for a name that resolves to no
-    // active form record (legacy Liquid EntityForm tag), and a page whose attached form is
-    // missing renders without it (legacy EntityForm control): an empty region, reported.
+    if (kind === 'webform') throw missingLiquidComponent(kind, options, name);
+    // The platform's entityform tag renders nothing for a name that resolves to no active form record, and a page
+    // whose attached form is missing renders without it: an empty region, reported.
     options.diagnostic?.({
       code: 'COMPONENT_NOT_EXPORTED',
       severity: 'warning',
       component: kind,
       form: name,
-      message: `${kind === 'webform' ? 'Advanced' : 'Basic'} form '${name}' is not in the export; the platform renders nothing for a form that does not resolve to an active form record.`,
+      message: `Basic form '${name}' is not in the export; the platform renders nothing for a form that does not resolve to an active form record.`,
     });
     return '';
   }
@@ -2976,23 +3079,15 @@ function renderNow(store) {
         );
       const progressBindings = [];
       let indicator;
-      // Bootstrap 5 numeric indicator: the indicator div itself carries the
-      // repeated "progress-numeric <position>" class and the total counts every chained step,
-      // less the last when IgnoreLastStep is set.
-      const numericV5 = bs.v5 && type === 756150001;
-      if (numericV5)
-        indicator = ` Step <span class='number'>${stepIndex + 1}</span>Of <span class='number total'>${Math.max(chainedSteps - (ignoreLast ? 1 : 0), 0)}</span> `;
-      else if (type === 756150001)
-        indicator = `<div class="progress-numeric">Step <span class="number">${stepIndex + 1}</span> of <span class="number total">${counted.length}</span></div>`;
-      else if (type === 756150002) {
+      // The total of the Bootstrap 5 numeric indicator counts every chained step, less the last when IgnoreLastStep is
+      // set. Bootstrap 3 is recorded for a form of two form steps alone, where both counts are the same.
+      if (type === 756150001) {
+        const total = bs.v5 ? Math.max(chainedSteps - Number(Boolean(ignoreLast)), 0) : counted.length;
+        indicator = ` Step <span class='number'>${stepIndex + 1}</span>Of <span class='number total'>${total}</span> `;
+      } else if (type === 756150002) {
         const percent = counted.length ? Math.round((Math.max(stepIndex, 0) / counted.length) * 100) : 0;
-        // Bootstrap 5: the indicator column itself is the .progress box (observed for the left position).
-        // The visible percentage label precedes the bar only while it is empty (0% on the start
-        // step carries it, 33% on a later or resumed step does not).
-        if (bs.v5)
-          indicator = `${percent ? '' : '<span>' + percent + '%</span>'}<div aria-valuenow="${percent}" aria-valuemax="100" aria-label="progressbar" class="bar progress-bar${percent ? '' : ' zero'}" aria-valuetext="${percent}%" tabindex="0" style="width: ${percent}%;" aria-valuemin="0" role="progressbar"><span aria-hidden="true">${percent}%</span></div>`;
-        else
-          indicator = `<div class="progress"><div class="bar progress-bar${percent ? '' : ' zero'}" style="width: ${percent}%;" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}">${percent}%</div></div>`;
+        // The bar is the same on both versions. Bootstrap 5 has the percentage once more in front of an empty bar.
+        indicator = `${bs.v5 && !percent ? '<span>0%</span>' : ''}<div aria-valuenow="${percent}" aria-valuemax="100" aria-label="progressbar" class="bar progress-bar${percent ? '' : ' zero'}" aria-valuetext="${percent}%" tabindex="0" style="width: ${percent}%;" aria-valuemin="0" role="progressbar"><span aria-hidden="true">${percent}%</span></div>`;
       } else {
         const prefix = `<ol class="progress list-group ${position}">`;
         let length = prefix.length;
@@ -3010,19 +3105,7 @@ function renderNow(store) {
         });
         indicator = prefix + items.join('') + '</ol>';
       }
-      // Bootstrap 5 side columns repeat their class list; the top/bottom Bootstrap 5 column markup is not known.
-      let v5Side = null;
-      if (bs.v5 && (position === 'left' || position === 'right')) {
-        v5Side = ' col-md-3 col-lg-2';
-        if (type === 756150002) v5Side += ' progress ' + position;
-        if (position === 'right') v5Side += ' div-right order-lg-1';
-      }
-      let column;
-      if (numericV5) column = ` class=" progress-numeric ${position} progress-numeric ${position}"`;
-      else if (v5Side) column = ` class="${v5Side}${v5Side}"`;
-      else if (position === 'left') column = ' class=" col-sm-3 col-md-2"';
-      else if (position === 'right') column = ' class=" col-sm-3 col-sm-push-9 col-md-2 col-md-push-10"';
-      else column = '';
+      const column = progressColumnClass(bs, type, position);
       const progressPrefix = `<div id="${pageControl ? 'WebFormControl' : 'WebFormControl_' + compactId(definition?.id ?? name)}_ProgressIndicator"${column}>`;
       progress = {
         html: progressPrefix + indicator + '</div>',
@@ -3072,6 +3155,9 @@ function renderNow(store) {
   const websiteId = canonicalId(portal.website?.id);
   const N = compactId(definition?.id ?? name);
   const ids = options.referenceForm?.ids ?? nativeFormControlIds(kind, definition?.id ?? name, { modal, pageControl });
+  // An inline Bootstrap 3 form sits directly in the author's container, also beside an indicator at its side.
+  // An attached form keeps the grid row.
+  const formRow = kind === 'webform' && (bs.v5 || pageControl);
   // Render provenance (lib/component-provenance.mjs): the form this markup comes from and, filled while the layout
   // renders, the tabs, sections and cells in the order their elements are written. Metadata beside the markup only.
   const renderedLayout = { tabs: [], sections: [], cells: [] };
@@ -3135,6 +3221,9 @@ function renderNow(store) {
         session,
       });
   let mode = source.mode;
+  // The row of the session's first step is read from its own table, also by a step of another table.
+  const sourceMapping = source.entity ? store.resolveMapping(source.entity) : mapping;
+  const sourceEntity = source.entity ?? schema.entity;
   // A directly loaded start step reads only its own Query String parameter (hosted captures): without it the step has
   // no source record, whatever the page's `id` names. A step reached through the session binds the page's `id`.
   const id = mode === FORM_MODE.insert || (directStart && source.idFallback) ? null : source.id;
@@ -3155,8 +3244,8 @@ function renderNow(store) {
         record = await formRecordReads({
           kind,
           readProvider,
-          entity: schema.entity,
-          mapping,
+          entity: sourceEntity,
+          mapping: sourceMapping,
           id,
           identity,
           options,
@@ -3172,7 +3261,11 @@ function renderNow(store) {
           // Hosted: a directly loaded start step whose own parameter names no row has no source record either.
           notFound = recordNotFound();
           sourceInvalid = true;
-        } else if (!record) notFound = `Entity '${schema.entity}' With Id = ${canonicalId(id)} Does Not Exist`;
+        } else if (!record && source.ownParameter && mode === FORM_MODE.edit) {
+          // A later step whose ID in the address names no row of its table is an empty control: no fields, no buttons
+          // and no message (recorded 2027-01-02, two runs each on two hosted sites).
+          return `<!--pp-native-form--><div id="${attr(ids.wrapper)}">${formRow ? '<div class="row"></div>' : ''}</div>`;
+        } else if (!record) notFound = `Entity '${sourceEntity}' With Id = ${canonicalId(id)} Does Not Exist`;
       } catch (error) {
         // A local table-permission denial is the native in-form message; a live
         // bridge failure stays an explicit page error rather than a form state.
@@ -3201,12 +3294,15 @@ function renderNow(store) {
     // snippet, by default the Access_Denied_Error resource behind a lock icon.
     const snippet = localizedSnippet(portal, 'EntitySecurity/Record/ReadAccessDeniedMessage', context?.__language?.id);
     let message;
+    let editorAttributes = '';
     if (typeof snippet === 'string') {
       if (renderLiquid) message = await renderLiquid(snippet, context);
       else message = snippet;
-    } else
+    } else {
       message =
         "<div class='alert alert-block alert-danger'><span class='fa fa-lock' aria-hidden='true'></span>You don't have the appropriate permissions.</div>";
+      if (kind === 'webform') editorAttributes = missingSnippetEditorAttributes(context, message);
+    }
     // The denial renders inside the native form control (anonymous and
     // no-role personas): the panel, a read-only view holding the message in an editable-snippet
     // wrapper, and an empty actions row, within the page's WebForms form.
@@ -3219,7 +3315,30 @@ function renderNow(store) {
     const multiSelectMarker = (schema.fields ?? []).some((field) => nativeControlKind(field) === 'multiselect')
       ? '<!--MultiSelectPicklist.UpdMSPicklistControl-->'
       : '';
-    return `<!--pp-native-form--><!--pp-native-form-denied-->${dateMarker}${multiSelectMarker}<div id="${attr(ids.wrapper)}">${await startupScript()}<div id="${attr(ids.panel)}" class="crmEntityFormView" data-form-name="${attr(formName)}"><div id="${attr(ids.view)}" class="form-readonly entity-form" readonly="readonly"><div><div class="xrm-editable-html xrm-attribute"><div class="xrm-attribute-value">${message}</div></div></div></div><div class="actions"></div></div></div>`;
+    // A refused multistep step keeps its Previous button (recorded 2027-01-02, two runs each on two hosted sites).
+    const previous = kind === 'webform' ? webFormPreviousMarkup(componentMetadata, stepIndex, ids, formLabel) : '';
+    const actions = webFormActionsMarkup(previous, '', bs) || '<div class="actions"></div>';
+    if (previous)
+      await reportNativePostback(
+        options.onNativePostbackDescriptor,
+        {
+          kind,
+          formId: definition?.id ?? name,
+          actions: [{ button: 'PreviousButton', action: 'previous' }],
+          pageControl,
+        },
+        {
+          kind,
+          formId: definition?.id ?? name,
+          entity: schema.entity,
+          mode: FORM_MODE.readOnly,
+          recordId: null,
+          stepId: schema.stepId ?? null,
+          sessionId: session?.id ?? null,
+          recordQueryName: '',
+        },
+      );
+    return `<!--pp-native-form--><!--pp-native-form-denied-->${dateMarker}${multiSelectMarker}<div id="${attr(ids.wrapper)}">${await startupScript()}${formRow ? '<div class="row">' : ''}<div id="${attr(ids.panel)}" class="crmEntityFormView" data-form-name="${attr(formName)}"><div id="${attr(ids.view)}" class="form-readonly entity-form" readonly="readonly"><div><div class="xrm-editable-html xrm-attribute"${editorAttributes}><div class="xrm-attribute-value">${message}</div></div></div></div>${actions}</div>${formRow ? '</div>' : ''}</div>`;
   }
   // The control still renders inside the page's WebForms form (native marker); the Bootstrap 5
   // panel carries a close button without a postback handler.
@@ -3296,7 +3415,8 @@ function renderNow(store) {
   // Edit becomes read-only for inactive records or without write permission.
   if (mode === FORM_MODE.edit) {
     const state = scalarValue(record?.statecode);
-    const writable = absentFallback || !store.allowed || store.allowed(mapping.logicalName, 'update', record, identity);
+    const writable =
+      absentFallback || !store.allowed || store.allowed(sourceMapping.logicalName, 'update', record, identity);
     if ((state != null && Number(state) !== 0) || !writable) mode = FORM_MODE.readOnly;
   }
   const readOnly = mode === FORM_MODE.readOnly;
@@ -3637,25 +3757,24 @@ function renderNow(store) {
         });
         const insertEnabled = (layout) => layout?.Configuration?.InsertActionLink?.Enabled === true;
         const showCreate = layouts.some(insertEnabled);
-        // Bootstrap 5 drops the input-group-btn wrapper, the search-count announcer and the
-        // hidden message styles, and nests the grid's error dialog; Bootstrap 3 keeps its markup.
+        // Bootstrap 5 drops the input-group-btn wrapper; the dialog's grid is the same on both versions (recorded
+        // 2027-01-01 on a standard and an enhanced site), except for the account name on Bootstrap 5.
         const buttons = `<button type="button" class="btn btn-default clearlookupfield" title="${attr(field.label)} Clear lookup field" aria-label="${attr(field.label)} Clear lookup field"><span class="${bs.srOnly}">Clear lookup field</span><span class="fa fa-times" aria-hidden="true"></span></button><button type="button" class="btn btn-default launchentitylookup" ${bs.toggle}="tooltip" title="${attr(field.label)} Launch lookup modal" aria-label="${attr(field.label)} Launch lookup modal"><span class="${bs.srOnly}">Launch lookup modal</span><span class="fa fa-search" aria-hidden="true"></span></button>`;
         const authenticated = Boolean(identity?.contactId ?? identity?.id);
-        const gridAttributes = bs.v5
-          ? `data-mobile-view-enabled="false" data-select-mode="Single" data-selected-view="${attr(layouts[0]?.Configuration?.Id ?? '')}" data-toggle-filter-text="Toggle filter" data-user-isauthenticated="${authenticated}" data-user-parent-account-name="${attr(identity?.parentcustomerid?.name ?? '')}"`
-          : `data-mobile-view-enabled="true" data-select-mode="Single" data-selected-view="${attr(layouts[0]?.Id ?? '')}" data-toggle-filter-text="Toggle filter" data-user-isauthenticated="${authenticated}"`;
-        const gridChildren = bs.v5
-          ? `<div class="view-grid"></div>${gridMessages(bs)}${PAGINATION}${gridErrorModal(bs)}`
-          : `<div role="alert" aria-live="assertive" aria-atomic="true" aria-relevant="additions text" id="SearchCountText${attr(field.id)}" class="sr-only"></div><div class="view-grid"></div>${LOOKUP_GRID_MESSAGES}${PAGINATION}`;
+        const parentAccount = bs.v5
+          ? ` data-user-parent-account-name="${attr(identity?.parentcustomerid?.name ?? '')}"`
+          : '';
+        const gridAttributes = `data-mobile-view-enabled="false" data-select-mode="Single" data-selected-view="${EMPTY_GUID}" data-toggle-filter-text="Toggle filter" data-user-isauthenticated="${authenticated}"${parentAccount}`;
+        const gridChildren = `<div class="view-grid"></div>${gridMessages(BOOTSTRAP_MARKUP.BootstrapV5)}${PAGINATION}${gridErrorModal(bs)}`;
         // A required lookup is labelled by its required-field message and its value field is marked
         // invalid, empty or not.
         const referenced = Boolean(field.required);
         // A referenced lookup posts no entity name.
         if (entityReference?.field === field.name) logical = '';
-        return `<div class="input-group"${bs.v5 ? '' : ' role="none"'}><input name="${nameAttr(field, '_name')}" type="text"${valueAttr(name)} id="${attr(field.id)}_name"${field.tooltip ? ' title="' + attr(field.tooltip) + '"' : ''} class="text form-control lookup form-control${css}" readonly="" aria-readonly="true" aria-labelledby="${referenced ? '' : attr(field.id) + '_label'}" aria-label="${attr(referenced ? field.requiredMessage || field.label + ' is a required field.' : field.label)}"><input name="${nameAttr(field)}" type="hidden" id="${attr(field.id)}"${valueAttr(idValue)}${required}${referenced ? ' aria-invalid="true"' : ''}><input name="${nameAttr(field, '_entityname')}" type="hidden" id="${attr(field.id)}_entityname"${valueAttr(logical)}>${bs.v5 ? buttons : '<div class="input-group-btn">' + buttons + '</div>'}</div><div id="${attr(field.id)}_lookupmodal" class="lookup-modal"><div class="entity-lookup" data-languagecode="1033" data-lookup-datafieldname="${attr(field.id)}" data-lookup-reference_entityformid="${attr(createForm ? field.createFormId : '')}" data-url="/_services/entity-lookup-grid-data.json/${websiteId}">${nativeModal(
+        return `<div class="input-group" role="none"><input name="${nameAttr(field, '_name')}" type="text"${valueAttr(name)} id="${attr(field.id)}_name"${field.tooltip ? ' title="' + attr(field.tooltip) + '"' : ''} class="text form-control lookup form-control${css}" readonly="" aria-readonly="true" aria-labelledby="${referenced ? '' : attr(field.id) + '_label'}" aria-label="${attr(referenced ? field.requiredMessage || field.label + ' is a required field.' : field.label)}"><input name="${nameAttr(field)}" type="hidden" id="${attr(field.id)}"${valueAttr(idValue)}${required}${referenced ? ' aria-invalid="true"' : ''}><input name="${nameAttr(field, '_entityname')}" type="hidden" id="${attr(field.id)}_entityname"${valueAttr(logical)}>${bs.v5 ? buttons : '<div class="input-group-btn">' + buttons + '</div>'}</div><div id="${attr(field.id)}_lookupmodal" class="lookup-modal"><div class="entity-lookup" data-languagecode="1033" data-lookup-datafieldname="${attr(field.id)}" data-lookup-reference_entityformid="${attr(createForm ? field.createFormId : '')}" data-url="/_services/entity-lookup-grid-data.json/${websiteId}">${nativeModal(
           {
             bs,
-            headingLabel: bs.v5,
+            headingLabel: true,
             className: 'modal-lookup',
             title: 'Lookup records',
             label: 'Lookup records Dialog',
@@ -3692,15 +3811,19 @@ function renderNow(store) {
           return `<select name="${nameAttr(field)}" id="${attr(field.id)}" class="${readOnly ? 'aspNetDisabled ' : ''}form-control boolean-dropdown${css}" onchange="setIsDirty(this.id);"${disabledAttribute}${formReadonly}>${booleanBlankOption(field.ignoreDefault, blank)}<option${!blank && !bool ? ' selected="selected"' : ''} value="0">${escape(label(0))}</option><option${!blank && bool ? ' selected="selected"' : ''} value="1">${escape(label(1))}</option></select>`;
         }
         // A read-only form disables the ASP.NET list and box controls: aspNetDisabled wrappers.
-        if (classId === RADIO_CLASS)
+        if (classId === RADIO_CLASS) {
+          // A new row's radio list always has one radio checked: a two-option column without an exported default holds
+          // No, as Dataverse gives it (recorded twice on a standard and an enhanced site, 2027-01-01).
+          const checked = !field.ignoreDefault && (scalar != null || mode === FORM_MODE.insert);
           return `<span id="${attr(field.id)}" class="${formLevel ? 'aspNetDisabled ' : ''}boolean-radio${css}" onchange="setIsDirty(this.id);"${field.required ? ' data-required="true" aria-invalid="true"' : ''}${formLevel ? ' disabled="disabled"' : ''}${formReadonly}>${[
             0, 1,
           ]
             .map((bit) => {
-              const radio = `<input id="${attr(field.id)}_${bit}" type="radio" name="${nameAttr(field)}" value="${bit}"${scalar != null && !field.ignoreDefault && bool === Boolean(bit) ? ' checked="checked"' : ''}${disabled ? ' disabled="disabled"' : ''}><label for="${attr(field.id)}_${bit}"><span class='${bs.srOnly}'>${escape(field.label)} </span>${escape(label(bit))}</label>`;
+              const radio = `<input id="${attr(field.id)}_${bit}" type="radio" name="${nameAttr(field)}" value="${bit}"${checked && bool === Boolean(bit) ? ' checked="checked"' : ''}${disabled ? ' disabled="disabled"' : ''}><label for="${attr(field.id)}_${bit}"><span class='${bs.srOnly}'>${escape(field.label)} </span>${escape(label(bit))}</label>`;
               return formLevel ? `<span class="aspNetDisabled">${radio}</span>` : radio;
             })
             .join('')}</span>`;
+        }
         return `<span class="${formLevel ? 'aspNetDisabled ' : ''}checkbox${css}"${formReadonly}><input id="${attr(field.id)}" type="checkbox" name="${nameAttr(field)}"${bs.v5 ? ' aria-label="' + attr(field.label) + '"' : ''}${bool ? ' checked="checked"' : ''} onclick="setIsDirty(this.id);"${disabled ? ' disabled="disabled"' : ''}></span>`;
       }
       case 'picklist': {
@@ -3788,6 +3911,7 @@ function renderNow(store) {
       case 'richtext':
         return richTextInput(field, current, {
           portal,
+          metadata,
           managedControls,
           nameAttr,
           emptyValue: observedSite?.richTextEmptyValue,
@@ -4140,13 +4264,8 @@ function renderNow(store) {
     ) {
       // Inline rendering embeds an HTML web resource's body content in the cell instead of the frame,
       // inside a literal element named by the cell that its label points at.
-      const name = String(cell.url ?? '').replace(/^\/+/, '');
-      let source = null;
-      if (!name.includes('..'))
-        for (const root of metadata?.roots ?? []) {
-          source = await fs.readFile(`${root}/WebResources/${name}`, 'utf8').catch(() => null);
-          if (source != null) break;
-        }
+      const file = solutionWebResourceFile(metadata, cell.url);
+      const source = file && (await fs.readFile(file, 'utf8').catch(() => null));
       const body = source == null ? '' : (/<body\b[^>]*>([\s\S]*)<\/body>/i.exec(source)?.[1] ?? source);
       const label = formCellLabelMarkup(cell, readOnly);
       extraControls.set(
@@ -4181,11 +4300,9 @@ function renderNow(store) {
       if (relatedId) {
         src =
           path +
-          `?entityid=${encodeURIComponent(relatedId)}&entityname=${encodeURIComponent(cell.entity)}&entityprimarykeyname=${encodeURIComponent(target.idColumn)}&formname=${encodeURIComponent(formName)}&controlid=${encodeURIComponent(cell.id)}`;
-        if (bs.v5) src += '&isprofilepage=false&lang=' + encodeURIComponent(languageCode);
+          `?entityid=${encodeURIComponent(relatedId)}&entityname=${encodeURIComponent(cell.entity)}&entityprimarykeyname=${encodeURIComponent(target.idColumn)}&formname=${encodeURIComponent(formName)}&controlid=${encodeURIComponent(cell.id)}&isprofilepage=false&lang=${encodeURIComponent(languageCode)}`;
       }
-      // The Bootstrap 5 quick view cell is labelled and its frame carries only the platform's data attributes.
-      extraControls.set(cell.id, quickFormMarkup(cell, bs, readOnly, src, path, formName, { target, relatedId }));
+      extraControls.set(cell.id, quickFormMarkup(cell, bs, readOnly, src, path, formName, relatedId));
       continue;
     }
     if (cell.type === 'notes' && !id) {
@@ -4593,8 +4710,9 @@ function renderNow(store) {
     // keeps its validators (marked read-only). The app bundle then makes the containers of
     // read-only lookups and option sets focusable (lib/platform-app-compat.js).
     const fieldLevelReadOnly = resolved.fieldReadOnly ?? resolved.readOnly;
-    // Bootstrap 5 marks a required column required even when it is read-only.
-    return `${descriptionHtml(100000002)}<div class="${bs.info}${resolved.required && (bs.v5 || !resolved.readOnly) ? ' required' : ''}">${labelHtml}${fieldValidatorsMarkup(fieldLevelReadOnly, resolved, fieldValidatorsList, readOnly)}</div>${descriptionHtml(100000000)}<div class="control" data-logical-name="${attr(resolved.name)}">${control}</div>${descriptionHtml(100000001)}`;
+    // Bootstrap 5 marks a required column required even when it is read-only; on Bootstrap 3 a quick view does.
+    const marked = resolved.required && (bs.v5 || !resolved.readOnly || options.referenceForm?.quickView);
+    return `${descriptionHtml(100000002)}<div class="${bs.info}${marked ? ' required' : ''}">${labelHtml}${fieldValidatorsMarkup(fieldLevelReadOnly, resolved, fieldValidatorsList, readOnly)}</div>${descriptionHtml(100000000)}<div class="control" data-logical-name="${attr(resolved.name)}">${control}</div>${descriptionHtml(100000001)}`;
   };
   const cellClass = (cell) => {
     if (cell.type === 'quickform') return 'crmquickform-cell';
@@ -4727,9 +4845,11 @@ function renderNow(store) {
           const sectionRow = sectionMetadata(section.name);
           const sectionLabel = formLabel(fieldOf(sectionRow, 'label'), section.label ?? '');
           const widths = section.columnWidths ?? [100];
-          const autoLayout = section.rows.some(
-            (row) => row.reduce((columns, cell) => columns + (Number(cell.colspan) || 1), 0) > widths.length,
-          );
+          const autoLayout =
+            widths.length > 0 &&
+            section.rows.some(
+              (row) => row.reduce((columns, cell) => columns + (Number(cell.colspan) || 1), 0) > widths.length,
+            );
           renderedLayout.sections.push({
             name: section.name ?? null,
             label: sectionLabel,
@@ -4742,7 +4862,14 @@ function renderNow(store) {
             geolocationRendered = true;
             return true;
           };
-          tabHtml += `<fieldset aria-label="${attr(plainText(sectionLabel))}">${sectionLegend(section.showLabel, sectionLabel)}${geolocationSection(section) ? geolocationFields(componentMetadata, ids, portal.settings) : ''}<table role="presentation"${sectionNameAttribute(section.name)} class="section${autoLayout ? ' section-auto-layout' : ''}${fieldOf(sectionRow, 'cssclass') ? ' ' + attr(fieldOf(sectionRow, 'cssclass')) : ''}"><colgroup>${sectionColumnWidths(widths)}<col></colgroup><tbody>`;
+          const sectionClass = fieldOf(sectionRow, 'cssclass');
+          const sectionClasses = [
+            'section',
+            ...(autoLayout ? ['section-auto-layout'] : []),
+            ...(sectionClass ? [attr(sectionClass)] : []),
+          ].join(' ');
+          const sectionColumns = widths.length ? sectionColumnWidths(widths) + '<col>' : '';
+          tabHtml += `<fieldset aria-label="${attr(plainText(sectionLabel))}">${sectionLegend(section.showLabel, sectionLabel)}${geolocationSection(section) ? geolocationFields(componentMetadata, ids, portal.settings) : ''}<table role="presentation"${sectionNameAttribute(section.name)} class="${sectionClasses}"><colgroup>${sectionColumns}</colgroup><tbody>`;
           for (const row of section.rows) {
             tabHtml += '<tr>';
             for (const cell of row) {
@@ -4910,8 +5037,9 @@ function renderNow(store) {
       renderLiquid ? await renderLiquid(originalScript, context) : originalScript,
       exportFieldFile(schema.metadata ?? definition?.metadata, 'custom_javascript.js'),
     );
-  const richTextReady = await richTextRuntime(fields, {
+  const richTextReady = richTextRuntime(fields, {
     portal,
+    metadata,
     readyEvent: observedSite?.richTextReadyEvent === 'sent',
     managedControls,
     richTextCompatibility,
@@ -4963,14 +5091,14 @@ function renderNow(store) {
     const nextLabel = terminal
       ? formLabel(fieldOf(step, 'submitbuttontext'), 'Submit')
       : formLabel(fieldOf(step, 'nextbuttontext'), 'Next');
-    const previousAllowed = stepIndex > 0 && fieldOf(step, 'movepreviouspermitted') !== false;
-    defaultButton = 'NextButton';
-    const previous = previousAllowed
-      ? `<div role="group" class="btn-group entity-action-button"><input type="button" name="${attr(ids.buttons)}PreviousButton" value="${attr(formLabel(fieldOf(step, 'previousbuttontext'), 'Previous'))}" onclick="javascript:__doPostBack('${attr(jsText(ids.buttons))}PreviousButton','')" id="PreviousButton" class="${attr(fieldOf(step, 'previousbuttoncssclass') || 'btn btn-default button previous previous-btn')}" nonactionlinkbutton="true"></div>`
-      : '';
+    const previous = webFormPreviousMarkup(step, stepIndex, ids, formLabel);
     const next = webFormNextMarkup(readOnly, terminal, ids, nextLabel, onclick, step);
     if (previous) renderedActions.push({ button: 'PreviousButton', action: 'previous' });
-    if (next) renderedActions.push({ button: 'NextButton', action: 'submit' });
+    if (next) {
+      renderedActions.push({ button: 'NextButton', action: 'submit' });
+      // Without it Enter presses no button (recorded 2027-01-02, two runs each on two hosted sites).
+      defaultButton = 'NextButton';
+    }
     actionsHtml = webFormActionsMarkup(previous, next, bs);
   } else if (autoSteps && autoSteps.index < autoSteps.tabs.length - 1) {
     // The Next step button renders inside the view (stepButtons); no default button.
@@ -5288,8 +5416,8 @@ function renderNow(store) {
   const postbackSummaryHeader = `<h2 class="validation-header"><span role="presentation" class="fa fa-info-circle"></span> ${summaryHeaderText}</h2>`;
   const layoutConfig = {
     EntityName: schema.entity,
-    // The Bootstrap 5 platform renders the empty GUID as the layout id.
-    Id: bs.v5 ? EMPTY_GUID : (definition?.id ?? null),
+    // Never the form's own ID (recorded 2027-01-01 and 02, two runs each on a hosted Bootstrap 3 and a Bootstrap 5 site).
+    Id: EMPTY_GUID,
     SubmitActionLink: {
       Modal: {},
       Type: 0,
@@ -5322,16 +5450,11 @@ function renderNow(store) {
   // ASP.NET HiddenField: an empty value renders no value attribute (an insert form's EntityID).
   const hidden = (suffix, valueText) =>
     `<input type="hidden" name="${attr(ids.names.replace(/\$$/, ''))}$${attr(ids.view)}_${suffix}" id="${attr(ids.view)}_${suffix}"${valueAttr(valueText)}>`;
+  // An insert step after a saved step holds the empty GUID, the first page of a visit an empty text (recorded 2027-01-02,
+  // two runs each on two hosted sites).
+  const newRowId = kind === 'webform' && session?.history.length ? EMPTY_GUID : '';
   const instructions = formLabel(fieldOf(componentMetadata, 'instructions'), '');
-  // Bootstrap 5 names the panel after the side it takes: right of a left indicator.
-  let panelClass = 'crmEntityFormView';
-  if (kind === 'webform' && bs.v5)
-    panelClass =
-      { left: 'crmEntityFormView right col-lg-10 order-1', right: 'crmEntityFormView left col-lg-10' }[
-        progress?.position
-      ] ?? 'crmEntityFormView';
-  else if (kind === 'webform' && progress?.position === 'left') panelClass = 'crmEntityFormView left';
-  else if (kind === 'webform' && progress?.position === 'right') panelClass = 'crmEntityFormView right';
+  const panelClass = kind === 'webform' ? webFormPanelClass(bs, progress?.position) : 'crmEntityFormView';
   // A postback render (saved, failed or invalid) repeats the view's class, except on a form that
   // sets an entity reference (one observed item-edit form is an
   // unexplained exception).
@@ -5415,7 +5538,7 @@ function renderNow(store) {
       : '';
   // The entity form view; a reference entity read-only view (options.referenceForm) renders the
   // the "read-only" class and an empty layout configuration, and is returned on its own.
-  const viewHtml = `<div id="${attr(ids.view)}" class="${entityFormClass}${options.referenceForm ? (options.referenceForm.className ?? ' read-only') : ''}"${readOnly ? ' readonly="readonly"' : ''}>${hidden('EntityName', schema.entity)}${hidden('EntityID', id ? canonicalId(id) : '')}${hidden('EntityState', scalarValue(record?.statecode) ?? '')}${hidden('EntityStatus', scalarValue(record?.statuscode) ?? '')}<span id="${attr(ids.view)}_EntityLayoutConfig"${formLayoutAttribute(options.referenceForm, layoutConfig)}></span><div id="${attr(summaryId)}" class="${attr(fieldOf(componentMetadata, 'validationsummarycssclass') || 'validation-summary alert alert-error alert-danger alert-block')}" role="alert"${postback?.validationErrors ? '' : ' style="display:none;"'}${readOnly ? ' readonly="readonly"' : ''}>${validationSummaryMarkup(postback, postbackSummaryHeader, linksEnabled)}</div>${nativeFieldRefusalSummary(ids.view, pcfRefusals)}${layoutHtml}${truncated ? '' : attachHtml + stepButtons + honeypot + '</div>'}`;
+  const viewHtml = `<div id="${attr(ids.view)}" class="${entityFormClass}${options.referenceForm ? (options.referenceForm.className ?? ' read-only') : ''}"${readOnly ? ' readonly="readonly"' : ''}>${hidden('EntityName', schema.entity)}${hidden('EntityID', id ? canonicalId(id) : newRowId)}${hidden('EntityState', scalarValue(record?.statecode) ?? '')}${hidden('EntityStatus', scalarValue(record?.statuscode) ?? '')}<span id="${attr(ids.view)}_EntityLayoutConfig"${formLayoutAttribute(options.referenceForm, layoutConfig)}></span><div id="${attr(summaryId)}" class="${attr(fieldOf(componentMetadata, 'validationsummarycssclass') || 'validation-summary alert alert-error alert-danger alert-block')}" role="alert"${postback?.validationErrors ? '' : ' style="display:none;"'}${readOnly ? ' readonly="readonly"' : ''}>${validationSummaryMarkup(postback, postbackSummaryHeader, linksEnabled)}</div>${nativeFieldRefusalSummary(ids.view, pcfRefusals)}${layoutHtml}${truncated ? '' : attachHtml + stepButtons + honeypot + '</div>'}`;
   if (options.referenceForm) return { html: viewHtml, controls: placed };
   // ActionButtonPlacement 0 puts a basic form's action row above the form view.
   // Actions above the view leave the empty action container below it.
@@ -5456,40 +5579,33 @@ function renderNow(store) {
         !field.disabled,
     );
     const writable = editable.filter((field) => !['file', 'image'].includes(field.control));
-    const descriptor = nativeFormPostbackDescriptor({
-      kind,
-      formId: definition?.id ?? name,
-      fields: writable.map((field) => {
-        if (pcfFields.has(field.name)) return { ...field, control: 'pcf' };
-        return { ...field, control: controlForSubmit(field), numberLocale: numberBoxLocale(field) };
-      }),
-      // Their files are parts of the post, not values; a record that is not created yet takes none.
-      fileColumns: id ? editable.filter((field) => ['file', 'image'].includes(field.control)) : [],
-      actions: renderedActions,
-      modal,
-      pageControl,
-      numberLocales: numberLocales(),
-    });
-    Object.freeze(descriptor.ids);
-    Object.freeze(descriptor.numberLocales);
-    for (const field of descriptor.fields) Object.freeze(field);
-    for (const action of descriptor.actions) Object.freeze(action);
-    Object.freeze(descriptor.fields);
-    Object.freeze(descriptor.actions);
-    Object.freeze(descriptor);
-    const resolved = nativeFormSubmissionContext({
-      kind,
-      formId: definition?.id ?? name,
-      entity: schema.entity,
-      mode,
-      recordId: id ? canonicalId(id) : null,
-      stepId: schema.stepId ?? null,
-      sessionId: session?.id ?? null,
-      recordQueryName: queryName,
-    });
-    // The callback is an internal request collector. Its return value cannot change HTML,
-    // and only the service-resolved context accompanies the successful-control names.
-    await options.onNativePostbackDescriptor(Object.freeze({ descriptor, context: resolved }));
+    await reportNativePostback(
+      options.onNativePostbackDescriptor,
+      {
+        kind,
+        formId: definition?.id ?? name,
+        fields: writable.map((field) => {
+          if (pcfFields.has(field.name)) return { ...field, control: 'pcf' };
+          return { ...field, control: controlForSubmit(field), numberLocale: numberBoxLocale(field) };
+        }),
+        // Their files are parts of the post, not values; a record that is not created yet takes none.
+        fileColumns: id ? editable.filter((field) => ['file', 'image'].includes(field.control)) : [],
+        actions: renderedActions,
+        modal,
+        pageControl,
+        numberLocales: numberLocales(),
+      },
+      {
+        kind,
+        formId: definition?.id ?? name,
+        entity: schema.entity,
+        mode,
+        recordId: id ? canonicalId(id) : null,
+        stepId: schema.stepId ?? null,
+        sessionId: session?.id ?? null,
+        recordQueryName: queryName,
+      },
+    );
   }
   // The auto-generated step state travels in __VIEWSTATE (lib/platform-manifest.mjs webFormsForm
   // moves the attribute into the hidden field): the tab index and the earlier tabs' posted values.
@@ -5502,10 +5618,6 @@ function renderNow(store) {
     kind === 'webform' && truthy(fieldOf(definition?.metadata ?? {}, 'savechangeswarningonclose'))
       ? `<input type="hidden" name="${attr(ids.buttons)}confirmOnExit" id="confirmOnExit" value="true"><input type="hidden" name="${attr(ids.buttons)}confirmOnExitMessage" id="confirmOnExitMessage" value="${attr(formLabel(fieldOf(definition?.metadata ?? {}, 'savechangeswarningmessage'), ''))}">`
       : '';
-  // An inline Bootstrap 3 form with stacked content sits directly in the author's container.
-  // Keep the grid row for attached forms and for layouts with side-by-side progress columns.
-  const progressAtSide = progress?.position === 'left' || progress?.position === 'right';
-  const formRow = kind === 'webform' && (bs.v5 || pageControl || progressAtSide);
   const beforeProgress = `${runtime}<!--pp-native-form-->${captchaShown && !fixtureCaptcha ? CAPTCHA_MARKER : ''}<div id="${attr(ids.wrapper)}"${viewState}>${formStartupMarkup(script)}<script type="application/json" data-paqvilo-mirage-form-config>${json(submitConfig)}</script>${formRow ? '<div class="row">' : ''}`;
   // F7 recorded the documents alert outside the page's forms without its exact place; it leads the form content here.
   const formContent = `${documentsFailure}${formInstructionsMarkup(instructions)}${confirmOnExit}${formHtml}`;
@@ -5523,16 +5635,18 @@ function renderNow(store) {
   );
 }
 
-function quickFormMarkup(cell, bs, readOnly, src, path, formName, { target, relatedId }) {
-  if (bs.v5) {
-    let label = '';
-    if (cell.label) {
-      const readonlyAttribute = readOnly ? ' readonly="readonly"' : '';
-      label = `<label for="${attr(cell.id)}" class="field-label"${readonlyAttribute}>${renderFormLabel(cell.label)}</label>`;
-    }
-    return `<div class="${bs.info}">${label}</div><div class="control"><iframe src="${attr(src)}" id="${attr(cell.id)}" tabindex="${relatedId ? 0 : -1}" class="quickform" data-path="${attr(path)}" data-controlid="${attr(cell.id)}" data-formname="${attr(formName)}" data-lookup-element="${attr(cell.lookup)}" role="presentation"></iframe></div>`;
+/**
+ * The cell of a quick view: the frame names its path, control, form and lookup and nothing else, on Bootstrap 3 (recorded
+ * 2027-01-01 on a hosted site) and Bootstrap 5 alike. The client takes the table from the lookup.
+ */
+function quickFormMarkup(cell, bs, readOnly, src, path, formName, relatedId) {
+  let label = '';
+  // Bootstrap 3: a cell with a hidden label has an empty label block (recorded 2027-01-01).
+  if (cell.label && (bs.v5 || cell.showLabel !== false)) {
+    const readonlyAttribute = readOnly ? ' readonly="readonly"' : '';
+    label = `<label for="${attr(cell.id)}" class="field-label"${readonlyAttribute}>${renderFormLabel(cell.label)}</label>`;
   }
-  return `<div class="info"></div><div class="control"><iframe src="${attr(src)}" id="${attr(cell.id)}" tabindex="0" class="quickform" data-path="${attr(path)}" data-controlid="${attr(cell.id)}" data-formname="${attr(formName)}" data-lookup-element="${attr(cell.lookup)}" data-entityname="${attr(cell.entity)}" data-entityprimarykeyname="${attr(target.idColumn)}" role="presentation" scrolling="no" title="${attr(cell.label ?? cell.id)}"></iframe></div>`;
+  return `<div class="${bs.info}">${label}</div><div class="control"><iframe src="${attr(src)}" id="${attr(cell.id)}" tabindex="${relatedId ? 0 : -1}" class="quickform" data-path="${attr(path)}" data-controlid="${attr(cell.id)}" data-formname="${attr(formName)}" data-lookup-element="${attr(cell.lookup)}" role="presentation"></iframe></div>`;
 }
 
 /**
@@ -6044,7 +6158,10 @@ function multiSelectControl(field, { current, options, off, formReadonly = '', n
     HasChanged: null,
     ParentValues: null,
   });
-  const selected = options.filter((option) => values.includes(String(option.value)));
+  // The chosen options come in rising order of their values, as Dataverse stores them, not in the order of the choices.
+  const selected = options
+    .filter((option) => values.includes(String(option.value)))
+    .sort((a, b) => Number(a.value) - Number(b.value));
   const controlName = 'MscrmControls.MultiSelectPicklist.UpdMSPicklistControl';
   const manifest = {
     SubscribedFunctionalities: {},
@@ -6158,7 +6275,7 @@ function multipleChoiceValidator(first, group) {
 // A lookup control with related records filtering (solution-metadata.mjs lookupRelatedRecordFilter) names its
 // relationship, dependent table and column on the grid, as the platform renders them.
 function lookupModalBody(bs, websiteId, gridAttributes, layouts, gridChildren, related = null) {
-  return `<div aria-hidden="true" class="modal-error message"${bs.v5 ? '' : ' style="display:none"'}><div class="alert alert-block alert-danger"><p>We're sorry, an error has occurred.</p></div></div><div class="entity-grid" data-allow-filter-off="${related?.allowFilterOff ? 'true' : 'false'}" data-apply-related-record-filter="${related ? 'true' : 'false'}" data-column-width-style="Percent" data-defer-loading="true" data-enable-actions="false" data-filter-attribute-name="${attr(related?.attribute ?? '')}" data-filter-entity-name="${attr(related?.entity ?? '')}" data-filter-relationship-name="${attr(related?.relationship ?? '')}" data-get-url="/_services/entity-lookup-grid-data.json/${websiteId}" data-grid-class="" ${gridAttributes} data-view-layouts="${base64Json(layouts)}">${gridChildren}</div>`;
+  return `<div aria-hidden="true" class="modal-error message"><div class="alert alert-block alert-danger"><p>We're sorry, an error has occurred.</p></div></div><div class="entity-grid" data-allow-filter-off="${related?.allowFilterOff ? 'true' : 'false'}" data-apply-related-record-filter="${related ? 'true' : 'false'}" data-column-width-style="Percent" data-defer-loading="true" data-enable-actions="false" data-filter-attribute-name="${attr(related?.attribute ?? '')}" data-filter-entity-name="${attr(related?.entity ?? '')}" data-filter-relationship-name="${attr(related?.relationship ?? '')}" data-get-url="/_services/entity-lookup-grid-data.json/${websiteId}" data-grid-class="" ${gridAttributes} data-view-layouts="${base64Json(layouts)}">${gridChildren}</div>`;
 }
 
 function lookupModalFooter(hasInsertView, activeInsertView, bs) {
@@ -6173,6 +6290,40 @@ function webFormActionsMarkup(previous, next, bs) {
   if (!previous && !next) return '';
   const column = bs.v5 ? 'col-md-6' : 'col-sm-6';
   return `<div class="actions"><div class="${column} clearfix">${previous}${next}</div></div>`;
+}
+
+/** Hands the form's post back names and its resolved context to the page's request collector. */
+async function reportNativePostback(report, form, context) {
+  if (!report) return;
+  const descriptor = nativeFormPostbackDescriptor(form);
+  Object.freeze(descriptor.ids);
+  Object.freeze(descriptor.numberLocales);
+  for (const field of descriptor.fields) Object.freeze(field);
+  for (const action of descriptor.actions) Object.freeze(action);
+  Object.freeze(descriptor.fields);
+  Object.freeze(descriptor.actions);
+  Object.freeze(descriptor);
+  // The callback is an internal request collector. Its return value cannot change HTML,
+  // and only the service-resolved context accompanies the successful-control names.
+  await report(Object.freeze({ descriptor, context: nativeFormSubmissionContext(context) }));
+}
+
+/**
+ * What the wrapper of a missing content snippet adds for a visitor who may edit snippets, as with `{% editable %}`
+ * (lib/liquid.mjs). In the refusal of a multistep step: recorded 2027-01-02, two runs each, for an administrator of a hosted
+ * site; a visitor of another site without that right has none of them.
+ */
+function missingSnippetEditorAttributes(context, defaultValue) {
+  if (context?.__editRights?.snippets !== true) return '';
+  const language = context.__language?.name;
+  const languageContext = language ? ` data-languageContext="${attr(language)}"` : '';
+  return ` data-default="${attr(defaultValue)}" data-encoded="false"${languageContext} data-liquid="true"`;
+}
+
+/** The Previous button of a multistep step; '' on the first step and when the step does not permit it. */
+function webFormPreviousMarkup(step, stepIndex, ids, formLabel) {
+  if (stepIndex <= 0 || fieldOf(step, 'movepreviouspermitted') === false) return '';
+  return `<div role="group" class="btn-group entity-action-button"><input type="button" name="${attr(ids.buttons)}PreviousButton" value="${attr(formLabel(fieldOf(step, 'previousbuttontext'), 'Previous'))}" onclick="javascript:__doPostBack('${attr(jsText(ids.buttons))}PreviousButton','')" id="PreviousButton" class="${attr(fieldOf(step, 'previousbuttoncssclass') || 'btn btn-default button previous previous-btn')}" nonactionlinkbutton="true"></div>`;
 }
 
 function webFormNextMarkup(readOnly, terminal, ids, nextLabel, onclick, step) {
@@ -6541,7 +6692,7 @@ const richTextHiddenValue = (valueText, emptyValue) => {
   return `${valueText === '' ? '' : valueAttribute} data-sim-richtext-empty="absent"`;
 };
 
-function richTextInput(field, current, { portal, managedControls, nameAttr, emptyValue }) {
+function richTextInput(field, current, { portal, metadata, managedControls, nameAttr, emptyValue }) {
   const fieldId = field.id ?? field.name;
   const valueText = current == null ? '' : String(current);
   const attrs = `id="${attr(fieldId)}" name="${nameAttr(field)}"${field.required ? ' required' : ''}${field.readOnly ? ' readonly' : ''}`;
@@ -6550,19 +6701,13 @@ function richTextInput(field, current, { portal, managedControls, nameAttr, empt
   const definition = managedControls[field.richText.name];
   if (definition) {
     validateManagedControlDefinition(definition, field.richText.name);
-    const basename = field.richText.configUrl?.split('/').at(-1)?.toLowerCase();
-    const resource = portal.webFiles?.find(
-      (file) =>
-        file.name?.toLowerCase() === basename ||
-        portalField(file.metadata ?? {}, 'filename', '').toLowerCase() === basename ||
-        file.url?.split('/').at(-1)?.toLowerCase() === basename,
-    );
+    const source = richTextConfigurationSource(portal, metadata, field.richText.configUrl);
     const controlContext = {
       UniqueId: fieldId + '_ControlView',
       ControlId: fieldId,
       GridDataControlId: null,
       ControlName: field.richText.name,
-      ControlProperties: { configUrl: resource?.url ?? field.richText.configUrl ?? '', value: valueText },
+      ControlProperties: { configUrl: source?.url ?? field.richText.configUrl ?? '', value: valueText },
       IsDisabled: !!field.readOnly,
       PcfControlHiddenValueId: fieldId,
       PcfDynamicProperyName: 'value',
@@ -6594,24 +6739,18 @@ function richTextImages(configuration, { entity, recordId }) {
   };
 }
 
-async function richTextRuntime(
+function richTextRuntime(
   fields,
-  { portal, managedControls, richTextCompatibility, readyEvent, entity, recordId },
+  { portal, metadata, managedControls, richTextCompatibility, readyEvent, entity, recordId },
 ) {
   const settings = {};
   for (const field of fields.filter((candidate) => candidate.richText && !managedControls[candidate.richText.name])) {
     const configUrl = field.richText.configUrl;
-    const basename = configUrl?.split('/').at(-1)?.toLowerCase();
-    const resource = portal.webFiles?.find(
-      (file) =>
-        file.name?.toLowerCase() === basename ||
-        portalField(file.metadata ?? {}, 'filename', '').toLowerCase() === basename ||
-        file.url?.split('/').at(-1)?.toLowerCase() === basename,
-    );
+    const source = richTextConfigurationSource(portal, metadata, configUrl);
     let configuration = {};
-    if (resource) {
+    if (source) {
       try {
-        configuration = JSON.parse(savedText((await webFileBytes(resource)).toString('utf8'), basename));
+        configuration = JSON.parse(savedText(source.read().toString('utf8'), source.name));
       } catch (error) {
         throw componentError(`Rich text configuration ${configUrl}: ${error.message}`, 501, 'RICHTEXT_CONFIG_INVALID');
       }
@@ -6619,8 +6758,8 @@ async function richTextRuntime(
     // Fetch through the source URL so an explicitly captured, unchanged-source
     // JSON baseline applies consistently to native and adapter controls.
     settings[field.id ?? field.name] = {
-      configuration: resource?.url ? {} : configuration,
-      configUrl: resource?.url ?? (resource ? null : configUrl),
+      configuration: source?.url ? {} : configuration,
+      configUrl: source?.url ?? (source ? null : configUrl),
       compatibility: richTextCompatibility,
       // A column's value is written as the hosted editor writes it; the note dialogs' post was not recorded.
       wrapper: true,
@@ -6900,7 +7039,7 @@ function isQuickFormCell(cell, entity, controlId, params) {
 function renderProgressStep(step, index, context) {
   const { stepIndex, bs, title, progressBindings, length, prepend } = context;
   const completed = index < stepIndex;
-  const opening = progressStepOpening(completed, index, stepIndex, bs);
+  const opening = progressStepOpening(completed, index, stepIndex);
   let selection;
   const label = title(step, (value) => {
     selection = value;
@@ -6911,11 +7050,8 @@ function renderProgressStep(step, index, context) {
   return { item, length: length + item.length };
 }
 
-function progressStepOpening(completed, index, stepIndex, bs) {
-  if (completed) {
-    if (bs.v5) return '<li class="list-group-item text-muted list-group-item-success">';
-    return '<li class="list-group-item text-muted list-group-item-success complete">';
-  }
+function progressStepOpening(completed, index, stepIndex) {
+  if (completed) return '<li class="list-group-item text-muted list-group-item-success">';
   return `<li class="list-group-item ${index === stepIndex ? 'active' : 'incomplete'}">`;
 }
 
@@ -6974,8 +7110,42 @@ function advancedStepChain(schema, selected) {
 
 function progressStepIcon(completed, bs) {
   if (!completed) return '';
-  if (bs.v5) return '<span class="fa-solid fa-check" role="img" aria-label="Completed"></span>';
-  return '<span class="glyphicon glyphicon-ok"></span>';
+  return `<span class="${bs.v5 ? 'fa-solid fa-check' : 'glyphicon glyphicon-ok'}" role="img" aria-label="Completed"></span>`;
+}
+
+/**
+ * The class attribute of the progress indicator's element, whose list the server writes twice (recorded 2027-01-01 on a
+ * hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each, for each position and type). A title
+ * list at the top or bottom has none.
+ */
+function progressColumnClass(bs, type, position) {
+  const side = position === 'left' || position === 'right';
+  const box = { 756150001: 'progress-numeric', 756150002: 'progress' }[type];
+  let list;
+  if (!side) list = box ? `${box} ${position}` : '';
+  else if (!box)
+    list = {
+      left: bs.v5 ? 'col-md-3 col-lg-2 div-left order-0' : 'col-sm-3 col-md-2 div-left',
+      right: bs.v5
+        ? 'col-md-3 col-lg-2 div-right order-lg-1'
+        : 'col-sm-3 col-md-2 div-right col-sm-push-9 col-md-push-10',
+    }[position];
+  else {
+    const columns = {
+      left: bs.v5 ? 'col-md-3 col-lg-2' : 'col-sm-3 col-md-2',
+      right: bs.v5 ? 'col-md-3 col-lg-2 order-lg-1' : 'col-sm-3 col-sm-push-9 col-md-2 col-md-push-10',
+    };
+    list = `${columns[position]} ${box} ${position}`;
+  }
+  return list && ` class=" ${list} ${list}"`;
+}
+
+/** The class of a multistep form's panel, which is named after the side it takes: right of a left indicator (same runs). */
+function webFormPanelClass(bs, position) {
+  const columns = bs.v5
+    ? { left: 'right col-lg-10 order-1', right: 'left col-lg-10' }
+    : { left: 'right col-md-10', right: 'left col-md-10  col-md-pull-2' };
+  return columns[position] ? `crmEntityFormView ${columns[position]}` : 'crmEntityFormView';
 }
 
 /** Native quick view form document (/_portal/quickform-template-path/{websiteId}). */
@@ -7042,7 +7212,8 @@ export async function renderQuickForm({
           name: view,
           entityName: entity,
           mode: FORM_MODE.readOnly,
-          metadata: { adx_entityname: entity, adx_mode: FORM_MODE.readOnly },
+          // A quick view titles its labels with the column descriptions.
+          metadata: { adx_entityname: entity, adx_mode: FORM_MODE.readOnly, adx_tooltipenabled: true },
         },
         id: canonicalId(params.entityid),
         ids: {
@@ -7053,6 +7224,7 @@ export async function renderQuickForm({
           buttons: 'ctl00$ContentContainer$',
         },
         className: ' crmEntityFormView',
+        quickView: true,
       },
       onComponentRendered,
       diagnostic,

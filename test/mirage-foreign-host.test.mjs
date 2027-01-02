@@ -21,6 +21,7 @@ import {
 } from '../lense/commands/mirage.mjs';
 import { runMirage, runtimeHost } from './helpers/mirage-in-process.mjs';
 import { START_CHANNEL_ENV, startChannelReporter } from '../lense/start-channel.mjs';
+import { recordedSettings } from './helpers/recorded-settings.mjs';
 import { createFixture, tempDir } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { captureConsoleOutput, readyRuntime } from './helpers/mirage-session-doubles.mjs';
@@ -37,6 +38,8 @@ const STAMPED_GONE = 777105;
 const COLLIDING = 777201;
 const STARTING = 777202;
 const CHILD = 4343;
+// What a start of the fixture's configuration records as its settings.
+let settings;
 const reason = (paths) =>
   `it was started on ${ELSEWHERE}; stop it there. If it no longer runs on ${ELSEWHERE} (the host was renamed or removed), delete its entry from ${paths.ownershipFile}`;
 
@@ -54,6 +57,7 @@ async function fixture(t) {
   const paths = miragePaths({ stateDir });
   await fs.mkdir(paths.discoveryRoot, { recursive: true });
   const cfg = { stateDir, runtime: { kind: 'model-driven' }, siteName: 'invented' };
+  settings ??= await recordedSettings(t, cfg);
   return { root, cwd, cfg, paths, stateFile: path.join(root, 'state.json') };
 }
 
@@ -75,6 +79,7 @@ const record = (paths, pid, { host, stateFile, sourceDir = null } = {}) => ({
     solutionOrder: 'derived',
     solutionRoots: [],
     requestedPort: '0',
+    settings,
   },
   ready: true,
 });

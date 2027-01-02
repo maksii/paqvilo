@@ -15,7 +15,7 @@ import { renderComponent } from '../../mirage/lib/platform.mjs';
 import { createPortalRenderer } from '../../mirage/lib/liquid.mjs';
 import { DataStore } from '../../mirage/lib/data.mjs';
 import { createWebFormSessions } from '../../mirage/lib/form-service.mjs';
-import { applyObserved } from '../../mirage/lib/redirects.mjs';
+import { applyObserved } from '../../mirage/lib/observed-export-findings.mjs';
 import { componentRenderResult } from '../../mirage/lib/component-provenance.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));

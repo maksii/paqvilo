@@ -26,7 +26,7 @@ const SOLUTION = {
   'Other/Solution.xml':
     '<ImportExportXml><SolutionManifest><UniqueName>InventedSpots</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
   'Entities/x_spot/Entity.xml':
-    '<Entity><Name>x_spot</Name><EntityInfo><entity Name="x_spot"><EntitySetName>x_spots</EntitySetName><PrimaryIdAttribute>x_spotid</PrimaryIdAttribute><PrimaryNameAttribute>x_name</PrimaryNameAttribute><attributes><attribute PhysicalName="x_spotid"><Name>x_spotid</Name><Type>primarykey</Type></attribute><attribute PhysicalName="x_name"><Name>x_name</Name><Type>nvarchar</Type><displaynames><displayname description="Name" languagecode="1033"/></displaynames></attribute><attribute PhysicalName="x_rank"><Name>x_rank</Name><Type>int</Type><displaynames><displayname description="Rank" languagecode="1033"/></displaynames></attribute></attributes></entity></EntityInfo></Entity>',
+    '<Entity><Name>x_spot</Name><EntityInfo><entity Name="x_spot"><EntitySetName>x_spots</EntitySetName><PrimaryIdAttribute>x_spotid</PrimaryIdAttribute><PrimaryNameAttribute>x_name</PrimaryNameAttribute><attributes><attribute PhysicalName="x_spotid"><Name>x_spotid</Name><Type>primarykey</Type></attribute><attribute PhysicalName="x_name"><Name>x_name</Name><Type>nvarchar</Type><displaynames><displayname description="Name" languagecode="1033"/></displaynames></attribute><attribute PhysicalName="x_rank"><Name>x_rank</Name><Type>int</Type><displaynames><displayname description="Rank" languagecode="1033"/></displaynames></attribute><attribute PhysicalName="x_day"><Name>x_day</Name><Type>datetime</Type><Format>date</Format><Behavior>2</Behavior></attribute></attributes></entity></EntityInfo></Entity>',
   [`Entities/x_spot/SavedQueries/{${VIEW_ALL}}.xml`]: savedQuery(VIEW_ALL, 'All spots', '<order attribute="x_name"/>'),
   [`Entities/x_spot/SavedQueries/{${VIEW_RANK}}.xml`]: savedQuery(
     VIEW_RANK,
@@ -142,6 +142,7 @@ async function launch(t, filters = []) {
           x_spotid: `71000000-0000-4000-8000-0000000001${String(index).padStart(2, '0')}`,
           x_name: `Spot ${index + 1}`,
           x_rank: index + 1,
+          x_day: `2028-02-0${index + 1}`,
           statecode: 0,
         })),
       },
@@ -320,6 +321,32 @@ test('a modern list reads the URL metadata filters before loading rows and repla
   assert.deepEqual(await rows.locator('td:first-child').allTextContents(), ['Spot 2']);
   assert.equal(calls[2][2].metaFilter, '0=Spot&1=2');
   assert.equal(new URL(page.url()).search, '?mf=0=Spot%261=4');
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind unproven: the local modern list keeps each date in its own position on Apply. Hosted date filters have not been recorded.
+test('a modern list keeps an upper date in the second position when the lower date is cleared', async (t) => {
+  const app = await launch(t, [
+    {
+      'adx.id': '0',
+      'adx.filtertype': 'fetchfilter',
+      'adx.uiinputtype': 'date',
+      type: 'and',
+      conditions: ['on-or-after', 'on-or-before'].map((operator) => ({ attribute: 'x_day', operator })),
+    },
+  ]);
+  const { page, errors } = await openSignedIn(t, app, '/?mf=0=2028-02-04%260=');
+  const rows = page.locator('pages-native-container tbody tr td:first-child');
+  await rows.first().waitFor();
+  assert.deepEqual(await rows.allTextContents(), ['Spot 4', 'Spot 5']);
+  const panel = page.locator('[data-pp-modern-list-filter]');
+  await panel.locator('#dp_0_0').fill('');
+  await panel.locator('#dp_0_1').fill('2028-02-02');
+  const sent = page.waitForRequest((request) => request.url().includes('/_services/entity-grid-data.json/'));
+  await panel.locator('.btn-entitylist-filter-submit').click();
+  assert.equal((await sent).postDataJSON().metaFilter, '0=&0=2028-02-02');
+  await rows.filter({ hasText: 'Spot 1' }).waitFor();
+  assert.deepEqual(await rows.allTextContents(), ['Spot 1', 'Spot 2']);
   assert.deepEqual(errors, []);
 });
 

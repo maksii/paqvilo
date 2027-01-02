@@ -1,6 +1,10 @@
 // @test-kind security+contract: a recorded missing Read narrows only the named mapped role and privilege in enhanced authorization.
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { signInHeaders } from '../testing/session.mjs';
 import { simulatorFixture } from './fixtures/source-site.mjs';
 import { grant, id } from './support/permission-path-site.mjs';
@@ -62,7 +66,7 @@ function hierarchy(depth, distinct = false) {
   return { mappings, tables, permissions };
 }
 
-async function site(t, depth, state, { model = 3, additional = [], distinct = false } = {}) {
+async function site(t, depth, state, { model = 3, additional = [], distinct = false, ...options } = {}) {
   const reads = distinct ? ['x_group', ...queried] : queried;
   return simulatorFixture(t, {
     prefix: 'observed-grants-',
@@ -101,10 +105,11 @@ async function site(t, depth, state, { model = 3, additional = [], distinct = fa
         ...additional,
       ],
     },
+    ...options,
   });
 }
 
-async function checkReads(app, denied, role = 'Member') {
+async function checkReads(app, denied, role = 'Member', refused = '') {
   for (const [index, contact] of contacts.entries()) {
     const headers = signInHeaders(app, contact, { roles: [role] });
     const page = await fetch(app.url + '/', { headers });
@@ -118,9 +123,16 @@ async function checkReads(app, denied, role = 'Member') {
         assert.ok(html.includes(`<b id="${table}"></b>`));
       } else {
         const expected = id(`${table === 'x_detail' ? 4 : 9}${index}`);
-        assert.equal(response.status, 200);
+        let { value } = body;
+        if (table === refused) {
+          assert.deepEqual([response.status, body.error?.code], [501, '9004010D']);
+          const fetchXml = `<fetch><entity name="${table}"><attribute name="${table}id"/></entity></fetch>`;
+          const other = await fetch(`${app.url}/_api/${table}s?fetchXml=${encodeURIComponent(fetchXml)}`, { headers });
+          assert.equal(other.status, 200);
+          ({ value } = await other.json());
+        } else assert.equal(response.status, 200);
         assert.deepEqual(
-          body.value.map((row) => row[`${table}id`]),
+          value.map((row) => row[`${table}id`]),
           [expected],
         );
         assert.ok(html.includes(`<b id="${table}">${expected}</b>`));
@@ -128,6 +140,85 @@ async function checkReads(app, denied, role = 'Member') {
     }
   }
 }
+
+// @test-kind contract: a generated role has one row of a privilege, whose id follows from both, so a start can open the state it wrote
+test('an explicit and an implicit grant that spell one privilege differently are one row, and the next start opens the state', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'observed-grants-state-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const stateFile = path.join(root, 'state.json');
+  const contactReads = (app) =>
+    app.store
+      .tableRows('roleprivileges')
+      .filter((row) => /^prvreadcontact$/i.test(row.privilegeid.name) && row.roleid.name === 'Member');
+  const app = await site(t, 4, 'granted', { stateFile });
+  await checkReads(app);
+  const [row, ...others] = contactReads(app);
+  assert.equal(others.length, 0);
+  const filters = app.store.tableRows('recordfilter').filter((item) => item.recordfilterid === row.recordfilterid.id);
+  assert.equal(filters.length, 1);
+  await app.close();
+  const again = await site(t, 4, 'granted', { stateFile, initial: undefined });
+  await checkReads(again);
+  assert.deepEqual(
+    contactReads(again).map((item) => item.roleprivilegeid),
+    [row.roleprivilegeid],
+  );
+});
+
+// A table whose privilege prvReadPluginType every generated role holds with Global depth. The schema name spells it in
+// another case, and a table permission gives the record filter depth.
+const twoDepths =
+  /Role Member has the privilege prvReadplugintype at different depths: RecordFilter, Global\..*Correct .*the table permissions/i;
+const pluginTypes = grant('plugin-type', 'plugintype', 'global');
+function pluginTypeSite(permissions = []) {
+  const source = hierarchy(4);
+  source.permissions.push(...permissions);
+  source.mappings.plugintype = {
+    entitySet: 'plugintypes',
+    idColumn: 'plugintypeid',
+    dataverseMetadata: { schemaName: 'plugintype' },
+  };
+  return {
+    version: 1,
+    settings: { permissionMode: 'enforce' },
+    simulator: { permissionSource: 'configured' },
+    ...source,
+  };
+}
+
+// @test-kind contract: which of the two depths the platform keeps is not recorded, so a start refuses them as it does those of a role file
+test('an explicit and an implicit grant that spell one privilege differently at two depths stop the start', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'observed-grants-refused-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  const stateFile = path.join(root, 'state.json');
+  const initial = pluginTypeSite([pluginTypes]);
+  await assert.rejects(site(t, 4, 'granted', { initial, stateFile }), (error) => {
+    assert.deepEqual([error.status, error.code], [409, 'SecuritySeedIdentityConflict']);
+    assert.match(error.message, twoDepths);
+    return true;
+  });
+  await assert.rejects(fs.access(stateFile), { code: 'ENOENT' });
+  // Without enhanced authorization no role is generated, so nothing conflicts.
+  await checkReads(await site(t, 4, 'granted', { initial, model: 0 }), undefined, 'Member', 'x_detail');
+});
+
+// @test-kind contract: a table permission that arrives while Mirage runs meets the same refusal at the next request of a visitor
+test('a table permission added at run time that gives one privilege two depths leaves the visitor without access', async (t) => {
+  const app = await site(t, 4, 'granted', { initial: pluginTypeSite() });
+  await app.store.transact(() => {
+    app.store.state.permissions.push(pluginTypes);
+  });
+  const response = await fetch(`${app.url}/_api/x_details?$select=x_detailid`, {
+    headers: signInHeaders(app, contacts[0], { roles: ['Member'] }),
+  });
+  assert.equal(response.status, 403);
+  const failure = app.state().diagnostics.find((entry) => entry.code === 'PORTAL_AUTHORIZATION_SYNC_FAILED');
+  assert.match(failure.message, twoDepths);
+  assert.equal(
+    app.store.tableRows('roleprivileges').some((row) => row.roleid.name === 'Member'),
+    false,
+  );
+});
 
 for (const [depth, state] of [
   [4, 'missing'],
@@ -145,8 +236,13 @@ for (const [depth, state] of [
 }
 
 test('a confirmed enhanced Read and an unaffected standard Read both keep each visitor on its own branch', async (t) => {
-  for (const app of [await site(t, 4, 'granted'), await site(t, 4, 'missing', { model: 0 })]) {
-    await checkReads(app);
+  // With standard authorization Dataverse refuses the OData list of a Parent path of three lookups up to a Contact
+  // permission, and no other read (recorded 2026-12-31, two runs, replay suite upstream-parent-path-lists).
+  for (const [app, refused] of [
+    [await site(t, 4, 'granted')],
+    [await site(t, 4, 'missing', { model: 0 }), 'x_detail'],
+  ]) {
+    await checkReads(app, undefined, 'Member', refused);
     assert.equal(
       app.state().diagnostics.some(({ code }) => code === mismatch),
       false,

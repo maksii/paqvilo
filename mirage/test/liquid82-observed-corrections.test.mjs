@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
-import { observedConfig } from '../lib/project-config.mjs';
 
 test('observed filters reproduce repeated native numeric, registration, HTML and URL results', async () => {
   const bytes = readFileSync(new URL('./fixtures/power-pages-existing-liquid-evidence.json', import.meta.url));
@@ -26,12 +25,7 @@ test('observed filters reproduce repeated native numeric, registration, HTML and
     pageTemplates: [],
     observed: {
       liquidRuntimeCompatibility: 'observed',
-      liquidFilterRegistration: 'observed',
-      liquidTimesDispatch: 'observed',
-      liquidFilterErrors: 'observed',
-      liquidHtmlVoidSerialization: 'html',
       liquidHtmlSafeInput: 'observed',
-      liquidRelativeQueryResolution: 'root',
     },
   });
   for (const id of [
@@ -63,17 +57,8 @@ test('observed filters reproduce repeated native numeric, registration, HTML and
   }
 });
 
-// @test-kind contract: relative-query observation is opt-in and leaves the absolute-URL path unchanged.
-test('relative query resolution is explicitly selected', async () => {
-  assert.doesNotThrow(() => observedConfig({ liquidRelativeQueryResolution: 'root' }));
-  assert.equal(
-    observedConfig({ liquidRelativeQueryResolution: 'root', evidence: 'fixture' }).liquidRelativeQueryResolution,
-    'root',
-  );
-  assert.throws(
-    () => observedConfig({ liquidRelativeQueryResolution: 'invalid', evidence: 'fixture' }),
-    /liquidRelativeQueryResolution/,
-  );
+// @test-kind contract: a relative address resolves from the site root and an absolute URL keeps its path and fragment.
+test('the query filters resolve a relative address from the site root', async () => {
   const portal = {
     templates: {},
     snippets: {},
@@ -89,14 +74,9 @@ test('relative query resolution is explicitly selected', async () => {
   const source =
     "{{ '../next/?id=1#part' | add_query: 'tab', 'x' }}|{{ 'https://example.test/a#part' | add_query: 'tab', 'x' }}";
   assert.equal(
-    await createPortalRenderer({
-      ...portal,
-      observed: { liquidRelativeQueryResolution: 'preserve' },
-    }).renderString(source),
-    '../next/?id=1&tab=x#part|https://example.test/a?tab=x#part',
+    await createPortalRenderer(portal).renderString(source),
+    '/next/?id=1&tab=x|https://example.test/a?tab=x#part',
   );
-  const observed = createPortalRenderer({ ...portal, observed: { liquidRelativeQueryResolution: 'root' } });
-  assert.equal(await observed.renderString(source), '/next/?id=1&tab=x|https://example.test/a?tab=x#part');
 });
 
 test('observed runtime reproduces native child compilation and nil and symbol rendering', async () => {

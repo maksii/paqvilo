@@ -43,13 +43,15 @@ export const failedMirageCommand = (error, args, code = mirageFailureCode(error)
 
 /**
  * Report invocation failures as a single JSON value when requested. `args` are the invocation's arguments (its
- * `--json` flag counts before any `--` terminator); the streams default to the process's.
+ * `--json` flag counts before any `--` terminator); the streams default to the process's. `ownCode` is for a command
+ * that reports the code of the error itself, and MIRAGE_FAILED only for an error without one (docs/cli.md).
  */
 export function reportCliError(
   error,
-  { args = process.argv.slice(2), stdout = process.stdout, stderr = process.stderr } = {},
+  { args = process.argv.slice(2), stdout = process.stdout, stderr = process.stderr, ownCode = false } = {},
 ) {
-  const failure = failedMirageCommand(error, args);
+  const code = ownCode && typeof error?.code === 'string' ? error.code : undefined;
+  const failure = failedMirageCommand(error, args, code);
   if (jsonRequested(args)) stdout.write(`${JSON.stringify(failure)}\n`);
   else stderr.write(`${printableText(failure.error.message)}\n`);
 }

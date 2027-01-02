@@ -10,6 +10,7 @@ import path from 'node:path';
 import { EventEmitter, getEventListeners, once } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import { spawnSync } from 'node:child_process';
+import { dotnetToolchain } from '../lib/clr-toolchain.mjs';
 import { buildStartupHook, functionsApp, parseSettingsJson } from '../lib/functions-app.mjs';
 import { createLocalDispatcher } from '../lib/functions-dispatcher.mjs';
 import { startFunctionsHost } from '../lib/functions-host.mjs';
@@ -326,6 +327,41 @@ test('a drain waits for running functions and reports what it stopped waiting fo
   assert.deepEqual(await log(), ['held']);
 });
 
+// @test-kind contract: the timeout of POST /admin/drain holds for the readings as well (mirage/docs/azure-functions.md)
+test('a drain ends at its timeout also while the bus does not answer', async (t) => {
+  let reading;
+  const { call } = await start(t, {
+    createDispatcher: () => {
+      const local = createLocalDispatcher({ maxDeliveryCount: 10, filters: new Map() });
+      return { ...local, idle: () => reading?.() ?? local.idle() };
+    },
+  });
+  await call('POST', '/admin/functions/Held', '{"input":"x"}');
+  const drained = async (seconds) => {
+    const { status, json } = await call('POST', `/admin/drain?timeoutSeconds=${seconds}`);
+    return { status, ...json() };
+  };
+  // A valid busy answer carries what was read.
+  const busy = await drained(0.001);
+  assert.deepEqual([busy.status, busy.idle, busy.functions], [504, false, { Held: 1 }]);
+  assert.ok(Array.isArray(busy.entities));
+
+  // The bus never answers: this test ends only when the host does not wait for it.
+  reading = () => new Promise(() => {});
+  assert.deepEqual(await drained(0.001), { status: 504, idle: false, functions: { Held: 1 }, invocations: 1 });
+
+  // A reading that is slower than no time at all is still a snapshot, and nothing polls after it.
+  let readings = 0;
+  const idle = { idle: true, entities: [{ name: 'orders', trigger: true, waiting: 0, running: 0 }] };
+  reading = () => new Promise((resolve) => setTimeout(resolve, 20, (readings++, idle)));
+  const snapshot = await drained(0);
+  assert.deepEqual([snapshot.status, snapshot.functions, snapshot.entities], [504, { Held: 1 }, idle.entities]);
+  assert.equal(readings, 1);
+  reading = undefined;
+  await call('POST', '/api/release');
+  assert.equal((await drained(60)).status, 200);
+});
+
 test('messages reach manual settlement and the dead-letter queue through a supplied dispatcher too', async (t) => {
   const { createLocalDispatcher } = await import('../lib/functions-dispatcher.mjs');
   const { amqp, dataBody } = await import('../lib/functions-amqp.mjs');
@@ -454,6 +490,52 @@ test('CORS follows local.settings.json', async (t) => {
   assert.deepEqual([allowed.status, allowed.headers.get('access-control-allow-origin')], [204, preflight.origin]);
   const other = await call('GET', '/api/silent', undefined, { origin: 'https://other.example.test' });
   assert.equal(other.headers.get('access-control-allow-origin'), null);
+});
+
+// @test-kind security: only a listed origin may read answers, whatever local.settings.json says.
+test('cors options take the place of Host.CORS and name the headers that a page may read', async (t) => {
+  const origin = 'http://127.0.0.1:4300';
+  const cors = { origins: origin, exposed: ['X-Invented', 'X-Other'] };
+  const files = { 'local.settings.json': '{ "Host": { "CORS": "*" } }' };
+  const { call, host, lines } = await start(t, { files, env: { Topic: 't' }, cors });
+  const seen = ({ status, headers }) => [
+    status,
+    ...['allow-origin', 'allow-credentials', 'expose-headers'].map((name) => headers.get('access-control-' + name)),
+  ];
+  const ask = { 'access-control-request-method': 'POST', 'access-control-request-headers': 'content-type' };
+  const listed = [origin, null, 'X-Invented, X-Other'];
+  assert.deepEqual(seen(await call('OPTIONS', '/api/orders/7', undefined, { origin, ...ask })), [204, ...listed]);
+  const answered = await call('POST', '/api/orders/7', '{}', { origin });
+  assert.deepEqual(seen(answered), [202, ...listed]);
+  assert.equal(answered.headers.get('x-invented'), 'yes');
+  assert.deepEqual(seen(await call('GET', '/api/fail', undefined, { origin })), [500, ...listed], 'also a failure');
+  const local = { origin: 'http://127.0.0.1:4301' };
+  assert.deepEqual(seen(await call('OPTIONS', '/api/orders/7', undefined, { ...local, ...ask })).slice(1), [
+    null,
+    null,
+    null,
+  ]);
+  const before = executed(lines);
+  for (const headers of FOREIGN_CALLERS.slice(0, 5)) assert.equal(await posted(host, headers), 403);
+  assert.equal(executed(lines), before, 'the wildcard of the project does not count');
+});
+
+// @test-kind security: no page of any origin may call with the visitor's cookies, whichever of the options and the project's file allows it.
+test('credentials beside the wildcard origin start no host, from the options or the project', async (t) => {
+  const refused = /CORS credentials need the origins by name/;
+  const wildcard = { 'local.settings.json': '{ "Host": { "CORS": "*" } }' };
+  await assert.rejects(start(t, { files: wildcard, cors: { credentials: true } }), refused);
+  const both = {
+    'local.settings.json': '{ "Host": { "CORS": "https://a.example.test, *", "CORSCredentials": true } }',
+  };
+  await assert.rejects(start(t, { files: both }), refused);
+  await assert.rejects(start(t, { cors: { origins: '*', credentials: true } }), refused);
+  const origin = 'https://a.example.test';
+  const named = { 'local.settings.json': `{ "Host": { "CORS": "${origin}", "CORSCredentials": true } }` };
+  const { call } = await start(t, { files: named, env: { Topic: 't' } });
+  const answered = await call('POST', '/api/orders/7', '{}', { origin });
+  assert.equal(answered.headers.get('access-control-allow-origin'), origin);
+  assert.equal(answered.headers.get('access-control-allow-credentials'), 'true');
 });
 
 test('a worker that fails to start or ends by itself is reported with its own error', async (t) => {
@@ -610,11 +692,27 @@ test('command options are checked before anything starts', () => {
   assert.equal(parse().port, 4321);
   assert.deepEqual(parse('--timer', 'A=30s', '--timer', 'B=100ms').timers, { A: 30_000, B: 100 });
   assert.deepEqual(parse('--to', 'orders/billing=a=b').filters, { 'orders/billing': 'a=b' });
+  assert.deepEqual(parse().cors, {});
+  assert.deepEqual(
+    parse(
+      '--cors',
+      'http://127.0.0.1:1,https://a.example.test',
+      '--cors-credentials',
+      '--cors-expose-headers',
+      'X-A,X-B',
+    ).cors,
+    { origins: 'http://127.0.0.1:1,https://a.example.test', credentials: true, exposed: ['X-A', 'X-B'] },
+  );
   for (const [args, message] of [
     [['--timer', 'A'], /--timer needs NAME=VALUE/],
     [['--timer', 'A=1ms'], /interval from 100ms to 24h/],
     [['--timer', 'A=1s', '--timer', 'A=2s'], /names A more than once/],
     [['--to', 'orders=billing'], /TOPIC\/SUBSCRIPTION/],
+    [['--cors', 'http://127.0.0.1:4300/'], /--cors needs origins such as .*, not "http:\/\/127\.0\.0\.1:4300\/"/],
+    [['--cors', ','], /--cors needs origins/],
+    [['--cors', '*', '--cors-credentials'], /--cors-credentials needs the origins by name/],
+    [['--cors', 'http://127.0.0.1:1,*', '--cors-credentials'], /--cors-credentials needs the origins by name/],
+    [['--cors-expose-headers', 'X-A,X B'], /--cors-expose-headers needs header names, not "X B"/],
     [['--port', '70000'], /--port must be an integer from 0 to 65535/],
     [['--max-delivery-count', '0'], /--max-delivery-count must be an integer from 1/],
   ])
@@ -652,6 +750,14 @@ test('a project runs on a later .NET version when its own is missing, and the lo
   const chosen = await start(t, { prepareHook, env: { DOTNET_ROLL_FORWARD: 'LatestMajor' } });
   assert.equal(chosen.launched.env.DOTNET_ROLL_FORWARD, 'LatestMajor');
   assert.ok(!chosen.lines.some((line) => line.includes('is not installed')));
+});
+
+test('the worker gets the ServiceClient hook before the one of the host', { skip: !dotnetToolchain() }, async (t) => {
+  const { launched } = await start(t, { serviceClient: 'http://127.0.0.1:9001' });
+  assert.equal(launched.env.PAQVILO_SERVICE_CLIENT_ORIGIN, 'http://127.0.0.1:9001');
+  const hooks = launched.env.DOTNET_STARTUP_HOOKS.split(path.delimiter).map((file) => path.basename(file));
+  assert.equal(hooks[0], 'PaqviloServiceClient.dll');
+  assert.ok(hooks.length > 1);
 });
 
 test('a function result keeps its own headers but none of the connection', async (t) => {

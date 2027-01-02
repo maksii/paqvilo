@@ -312,6 +312,9 @@ the server time then answer `ClockOwnedByCaller`; record moves still work.
 
 ## From a test
 
+For asynchronous plug-in steps with a start delay, see
+[a test with its own clock](dataverse-plugins.md#test-asynchronous-steps-with-your-own-clock).
+
 ```js
 const simulator = await createSimulator({ projectFile: './mirage.project.yml' });
 await simulator.time.set('2026-12-31T22:00:00Z', { frozen: true });

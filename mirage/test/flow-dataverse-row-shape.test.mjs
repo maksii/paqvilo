@@ -1,4 +1,4 @@
-// @test-kind contract: Paqvilo answers Dataverse connector rows and row trigger bodies in the Dataverse Web API row shape (lookup properties _<name>_value with their annotations, choice integers with formatted values), the shape Microsoft Learn documents for Web API reads
+// @test-kind contract: Paqvilo answers Dataverse connector rows in the Dataverse Web API row shape without a listening host; the hosted answers and trigger bodies are replayed from mirage/test/parity/cases/flow-definition/connector-rows.json
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { DataStore } from '../lib/data.mjs';
@@ -101,12 +101,14 @@ test('elastic connector links and row versions retain case-sensitive partitions 
       })
     ).body;
   const check = (row, item, { etag = true, selected = true } = {}) => {
+    const root = '/api/data/v9.1/';
     const partition = item.partitionid === 'East #1' ? 'East%20%231' : item.partitionid;
     const edit = `x_children(x_childid=${CHILD},partitionid='${partition}')`;
     assert.equal(row.x_name, item.x_name);
     assert.equal(row['@odata.editLink'], edit);
-    assert.equal(row['@odata.id'], '/api/data/v9.2/' + edit);
-    assert.equal(row['x_parentid@odata.navigationLink'], '/api/data/v9.2/' + edit + '/x_parentid');
+    assert.equal(row['@odata.id'], root + edit);
+    // Selected columns link the navigations of the selected lookups only.
+    assert.equal(row['x_parentid@odata.navigationLink'], selected ? undefined : `${root}${edit}/x_parentid`);
     if (etag) assert.equal(row['@odata.etag'], data.etag(item));
     assert.equal(Object.hasOwn(row, 'partitionid'), !selected);
   };
@@ -191,7 +193,7 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
   const metadata = 'x-ms-odata-metadata-full';
   assert.deepEqual(
     withoutEtag(await invoke('GetItem', { entityName: 'x_children', recordId: CHILD, [metadata]: false })),
-    child,
+    { '@odata.context': '/api/data/v9.1/$metadata#x_children/$entity', ...child },
   );
   assert.deepEqual(
     withoutEtag(
@@ -202,14 +204,24 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
         [metadata]: false,
       }),
     ),
-    { ...lookup(PARENT, 'Invented parent'), [`statuscode${FORMATTED}`]: 'Open', statuscode: 1, x_childid: CHILD },
+    {
+      '@odata.context': '/api/data/v9.1/$metadata#x_children(_x_parentid_value,statuscode)/$entity',
+      ...lookup(PARENT, 'Invented parent'),
+      [`statuscode${FORMATTED}`]: 'Open',
+      statuscode: 1,
+      x_childid: CHILD,
+    },
   );
   const listed = await invoke('ListRecords', { entityName: 'x_children', $select: '_x_parentid_value' });
   const edit = `x_children(${CHILD})`;
-  const url = '/api/data/v9.2/' + edit;
+  const url = '/api/data/v9.1/' + edit;
   const read = { entityName: 'x_children', recordId: CHILD, $select: '_x_parentid_value' };
-  assert.deepEqual(await invoke('GetItem', read), listed.value[0]);
-  assert.deepEqual(await invoke('GetItem', { ...read, [metadata]: true }), listed.value[0]);
+  const item = {
+    '@odata.context': '/api/data/v9.1/$metadata#x_children(_x_parentid_value)/$entity',
+    ...listed.value[0],
+  };
+  assert.deepEqual(await invoke('GetItem', read), item);
+  assert.deepEqual(await invoke('GetItem', { ...read, [metadata]: true }), item);
   assert.deepEqual(listed.value.map(withoutEtag), [
     {
       ...lookup(PARENT, 'Invented parent'),
@@ -254,7 +266,7 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
       [metadata]: true,
     }),
   );
-  assert.equal(updated['@odata.id'], url);
+  assert.equal(updated['@odata.id'], '/api/data/v9.2/' + edit);
   const upsert = { entityName: 'x_children', recordId: CHILD, 'item/x_name': 'Upserted child' };
   assert.equal((await invoke('UpdateRecord', { ...upsert, [metadata]: true }))['@odata.id'], url);
   const minimal = await invoke('UpdateRecord', { ...upsert, [metadata]: false });
@@ -266,6 +278,45 @@ test('Dataverse connector answers GetItem, ListRecords, CreateRecord and UpdateO
     [updated.statuscode, updated[`statuscode${FORMATTED}`], updated._x_parentid_value],
     [2, 'Closed', PARENT],
   );
+});
+
+// @test-kind unproven: the recording of 2027-01-01 (mirage/test/parity/cases/flow-definition/connector-rows.json) has no change set and no host that does not listen; its rows are assumed to follow the same actions
+test('the rows of a change set have the addresses of the actions in it', async () => {
+  const data = store([{ x_childid: CHILD, x_name: 'Invented child', x_parentid: PARENT, statuscode: 1 }]);
+  const connectors = createConnectorRuntime({ store: data });
+  const set = { entityName: 'x_children' };
+  const changeset = async (metadata = {}) =>
+    (
+      await connectors.invoke({
+        connectorId: 'shared_commondataserviceforapps',
+        operationId: 'ExecuteChangeset',
+        parameters: {
+          requests: [
+            {
+              name: 'Add',
+              operationId: 'CreateRecord',
+              parameters: { ...set, 'item/x_name': 'In a set', ...metadata },
+            },
+            {
+              name: 'Change',
+              operationId: 'UpdateOnlyRecord',
+              parameters: { ...set, recordId: CHILD, 'item/x_name': 'In a set', ...metadata },
+            },
+          ],
+        },
+        context: { principal: profile },
+      })
+    ).body.responses.map(({ body }) => body);
+  const rows = await changeset();
+  assert.deepEqual(
+    rows.map((row) => [row.x_name, row['@odata.context'], row['@odata.id'], row['@odata.editLink']]),
+    ['v9.1', 'v9.2'].map((version, index) => {
+      const edit = `x_children(${rows[index].x_childid})`;
+      return ['In a set', `/api/data/${version}/$metadata#x_children/$entity`, `/api/data/${version}/${edit}`, edit];
+    }),
+  );
+  for (const row of await changeset({ 'x-ms-odata-metadata-full': false }))
+    assert.equal(Object.hasOwn(row, '@odata.id'), false);
 });
 
 // @test-kind observation: https://linnzawwin.blogspot.com/2025/07/dataverse-connectors-return-full.html compares full, omitted and minimal metadata on List rows.
@@ -338,7 +389,7 @@ test('A row trigger body carries _<lookup>_value, choice integers, the id column
                 'item/parentname': "@outputs('parent')?['body/x_name']",
                 'item/childid': "@triggerOutputs()?['body/x_childid']",
                 'item/status': "@add(triggerOutputs()?['body/statuscode'], 0)",
-                'item/statuslabel': "@triggerOutputs()?['body/statuscode@OData.Community.Display.V1.FormattedValue']",
+                'item/statuslabel': "@triggerOutputs()?['body/_statuscode_label']",
                 'item/parenttable':
                   "@triggerOutputs()?['body/_x_parentid_value@Microsoft.Dynamics.CRM.lookuplogicalname']",
                 'item/message': "@triggerOutputs()?['body/SdkMessage']",

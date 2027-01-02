@@ -81,6 +81,7 @@ const REASONS = {
     'mirage/lib/dataverse-customapi.mjs releaseClrRuntime',
     'mirage/lib/dataverse-tds.mjs createSelfSignedCertificate',
     'mirage/lib/dataverse-tls.mjs createSelfSignedCertificate',
+    'mirage/lib/dotnet-sdk-readiness.mjs dotnetSdk',
     'mirage/lib/native-services.mjs requestTimeZone',
     'mirage/lib/opened-windows.mjs responsesRead',
     'mirage/lib/organization-backend.mjs releaseClrRuntime',

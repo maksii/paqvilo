@@ -1,0 +1,352 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "dataverse-webapi",
+  "suite": "solution-version",
+  "oracle": {
+    "kind": "native",
+    "name": "Dataverse Web API",
+    "version": "9.2.26113.166, 9.2.26121.138",
+    "scope": "ImportSolution, ExportSolution and create and update of the solutions row with an empty Solution of no component, in two environments, two runs each; the import job log is not compared."
+  },
+  "captures": [
+    {
+      "id": "run-1",
+      "sha256": "944700f48b1c1ce96b7bcf0cf177ff5d3501967114811d8f0393d66d438d6aa9",
+      "capturedAt": "2027-01-01"
+    },
+    {
+      "id": "run-2",
+      "sha256": "13f854b89f5c9bcb62c9171808e57f40e5ac0af3344976123fb14503d70f4302",
+      "capturedAt": "2027-01-01"
+    },
+    {
+      "id": "run-3",
+      "sha256": "885ba2d4e25ab1b546fa9b5af3e3942ce3819ab77e74edbbdd1a8df95cf56986",
+      "capturedAt": "2027-01-01"
+    },
+    {
+      "id": "run-4",
+      "sha256": "ab604470c94fba11b847bab676c3ffc7d4dfd06c24f89caa4fe017f661500ee5",
+      "capturedAt": "2027-01-01"
+    }
+  ],
+  "cases": [
+    {
+      "id": "import-one-part",
+      "input": {
+        "operation": "import",
+        "version": "1",
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1",
+        "export": "<Version>1</Version>",
+        "exportManaged": "<Version>1</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-two-part",
+      "input": {
+        "operation": "import",
+        "version": "1.0",
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0",
+        "export": "<Version>1.0</Version>",
+        "exportManaged": "<Version>1.0</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-two-part-managed",
+      "input": {
+        "operation": "import",
+        "version": "1.0",
+        "managed": true
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0",
+        "export": null,
+        "exportManaged": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-three-part",
+      "input": {
+        "operation": "import",
+        "version": "1.0.3",
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0.3",
+        "export": "<Version>1.0.3</Version>",
+        "exportManaged": "<Version>1.0.3</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-three-part-managed",
+      "input": {
+        "operation": "import",
+        "version": "1.0.3",
+        "managed": true
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0.3",
+        "export": null,
+        "exportManaged": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-four-part",
+      "input": {
+        "operation": "import",
+        "version": "1.0.3.4",
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0.3.4",
+        "export": "<Version>1.0.3.4</Version>",
+        "exportManaged": "<Version>1.0.3.4</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-five-part",
+      "input": {
+        "operation": "import",
+        "version": "1.0.3.4.5",
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0.3.4.5",
+        "export": "<Version>1.0.3.4.5</Version>",
+        "exportManaged": "<Version>1.0.3.4.5</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-leading-zeros",
+      "input": {
+        "operation": "import",
+        "version": "01.00.03.04",
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "01.00.03.04",
+        "export": "<Version>01.00.03.04</Version>",
+        "exportManaged": "<Version>01.00.03.04</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-text",
+      "input": {
+        "operation": "import",
+        "version": "1.0.beta",
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0.beta",
+        "export": "<Version>1.0.beta</Version>",
+        "exportManaged": "<Version>1.0.beta</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-no-version",
+      "input": {
+        "operation": "import",
+        "version": null,
+        "managed": false
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0",
+        "export": "<Version>1.0</Version>",
+        "exportManaged": "<Version>1.0</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "import-two-part-again",
+      "input": {
+        "operation": "reimport",
+        "version": "1.0"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0"
+      },
+      "volatile": []
+    },
+    {
+      "id": "create-1",
+      "input": {
+        "operation": "create",
+        "version": "1"
+      },
+      "output": {
+        "status": 400,
+        "error": "0x8004f01e Invalid number of components in version. Version: 1",
+        "stored": null,
+        "export": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "create-1.0",
+      "input": {
+        "operation": "create",
+        "version": "1.0"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0",
+        "export": "<Version>1.0</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "create-1.0.3",
+      "input": {
+        "operation": "create",
+        "version": "1.0.3"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0.3",
+        "export": "<Version>1.0.3</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "create-1.0.3.4",
+      "input": {
+        "operation": "create",
+        "version": "1.0.3.4"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0.3.4",
+        "export": "<Version>1.0.3.4</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "create-1.0.3.4.5",
+      "input": {
+        "operation": "create",
+        "version": "1.0.3.4.5"
+      },
+      "output": {
+        "status": 400,
+        "error": "0x8004f01e Invalid number of components in version. Version: 1.0.3.4.5",
+        "stored": null,
+        "export": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "create-1.0.beta",
+      "input": {
+        "operation": "create",
+        "version": "1.0.beta"
+      },
+      "output": {
+        "status": 400,
+        "error": "0x8004f01e The version is in an invalid format. Version: 1.0.beta",
+        "stored": null,
+        "export": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "create-no-version",
+      "input": {
+        "operation": "create",
+        "version": null
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0",
+        "export": "<Version>1.0</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "update-1.0.3.4-to-2.0",
+      "input": {
+        "operation": "update",
+        "from": "1.0.3.4",
+        "version": "2.0"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "2.0",
+        "export": "<Version>2.0</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "update-2.0-to-2.0.1",
+      "input": {
+        "operation": "update",
+        "from": "2.0",
+        "version": "2.0.1"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "2.0.1",
+        "export": "<Version>2.0.1</Version>"
+      },
+      "volatile": []
+    },
+    {
+      "id": "update-2.0.1-to-1.0",
+      "input": {
+        "operation": "update",
+        "from": "2.0.1",
+        "version": "1.0"
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "stored": "1.0",
+        "export": "<Version>1.0</Version>"
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

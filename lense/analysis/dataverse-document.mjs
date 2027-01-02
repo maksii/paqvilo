@@ -76,7 +76,9 @@ export function xmlRows(root, table = null) {
     if (row.table && String(row.table).length > 512) throw new Error('Metadata identity budget');
     row.fetch ||= ['fetch', 'fetchxml'].includes(localName(row.node));
     rows.push(row);
-    for (let index = row.node.children.length - 1; index >= 0; index--)
+    for (let index = row.node.children.length - 1; index >= 0; index--) {
+      // What a differential form takes out of the layer below it is no part of any form.
+      if (row.node.children[index].attrs?.solutionaction === 'Removed') continue;
       pending.push({
         node: row.node.children[index],
         parent: row.node,
@@ -84,6 +86,7 @@ export function xmlRows(root, table = null) {
         depth: row.depth + 1,
         fetch: row.fetch,
       });
+    }
   }
   return rows;
 }

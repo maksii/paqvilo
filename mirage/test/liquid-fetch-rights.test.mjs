@@ -5,7 +5,6 @@ import { DataStore } from '../lib/data.mjs';
 import { createPortalRenderer } from '../lib/liquid.mjs';
 import { observedConfig } from '../lib/project-config.mjs';
 const observed = observedConfig({
-  liquidFetchExecution: 'lazy-query-drop',
   liquidFetchRights: 'native-classic',
   tablePermissionQueryPipeline: 'native-classic',
   evidence: 'Invented counterparts of separately recorded native HR and HR+IT rights probes',

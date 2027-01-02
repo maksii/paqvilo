@@ -44,7 +44,7 @@ export function browserProfileInfo(cfg, overrideDir) {
   if (b.profile) {
     const name = b.profile.toLowerCase();
     return {
-      kind: 'named',
+      kind: 'toolkit',
       name,
       channel: b.channel,
       userDataDir: path.join(base, 'named', b.channel, name),
@@ -60,7 +60,7 @@ export function browserProfileInfo(cfg, overrideDir) {
   // that same browser database: switching Edge/Chrome otherwise mutates a shared profile.
   const userDataDir =
     b.channel && b.channel !== 'msedge' ? path.join(base, 'default', b.channel, name) : path.join(base, name);
-  return { kind: 'legacy', name, channel: b.channel, userDataDir, profileDirectory: 'Default' };
+  return { kind: 'toolkit', name, channel: b.channel, userDataDir, profileDirectory: 'Default' };
 }
 
 /** The same user-data root is used by dev and verify --signed-in. */
@@ -205,13 +205,15 @@ export async function openAttachedProfilePage(browser, context, wanted, guardMs 
   }
 }
 
+/** The line a development command prints about its browser, before the ready line; `init --check` knows it. */
+export const browserLine = (text) => `browser     ${text}`;
+
 export function logBrowserProfile(attached, cfg, profile) {
   const profileName = profile.name ? ` profile ${profile.name}` : '';
   const profileDirectory =
     profile.profileDirectory && profile.kind === 'external' ? ` (${profile.profileDirectory})` : '';
   // Without a selected profile directory an attached browser opens the tab in the profile whose window was active last.
   const unselected = attached && !profile.profileDirectory ? ' (last active profile)' : '';
-  console.log(
-    `browser     ${attached ? 'attached browser' : cfg.browser.channel}; ${profile.kind === 'legacy' || profile.kind === 'named' ? 'toolkit' : profile.kind}${profileName}${profileDirectory}${unselected}`,
-  );
+  const browser = attached ? 'attached browser' : cfg.browser.channel;
+  console.log(browserLine(`${browser}; ${profile.kind}${profileName}${profileDirectory}${unselected}`));
 }

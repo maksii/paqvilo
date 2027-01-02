@@ -14,6 +14,12 @@ const INTERNAL = {
   'importPortal(sourceDir, options)': ['sources', 'modulePatches'],
   'loadConfig(options, env, resolution)': ['mirageLaunch', 'browser'],
 };
+// Options of loadCatalogue alone: these two refuse them before they hand their options to it, where the source shows a
+// read. test/config-include-local.test.mjs checks the refusal.
+const OF_LOAD_CATALOGUE = {
+  'loadConfig(options)': ['includeLocal'],
+  'loadDevTargets(options)': ['includeLocal'],
+};
 
 test('every check belongs to a public call, and every option that a function reads is one that it accepts', () => {
   // Both `settle` belong to observers of a browser: observeContext, observePageLifecycle and observeContextLifecycle.
@@ -25,7 +31,7 @@ test('every check belongs to a public call, and every option that a function rea
   assert.deepEqual([...LISTS.keys()].sort(), [...calls].sort());
   const problems = [];
   for (const [call, { accepted, read, complete }] of LISTS) {
-    const internal = INTERNAL[call] ?? [];
+    const internal = [...(INTERNAL[call] ?? []), ...(OF_LOAD_CATALOGUE[call] ?? [])];
     for (const name of read)
       if (!accepted.includes(name) && !internal.includes(name)) problems.push(`${call} reads ${name}, but refuses it`);
     for (const name of accepted)
@@ -63,15 +69,15 @@ async function problemsOf(call, run) {
 // The members of the walked objects that take no options object. A method that is new here needs a decision: a check of
 // its options and an entry in public-calls.mjs, or an entry in this list.
 const WITHOUT_OPTIONS = {
-  'Mirage.PowerPagesSimulator': 'identity settle pendingWork applyPreset close',
-  'Mirage.StandaloneSimulator': 'identity settle pendingWork close',
+  'Mirage.PowerPagesSimulator': 'identity status pendingWork applyPreset pageCoverage close',
+  'Mirage.StandaloneSimulator': 'identity pendingWork close',
   'Mirage.TraceMethods': 'tree span ancestry clear settings configure status flush',
   'Mirage.Scheduler': 'cancel pending dueUntil runDue advance drain beginClose close status',
   'Testing.RuntimeClient':
     'transportDiagnostics personaRuntimes stopPersonaRuntime status identity platformSettings setPlatformSettings ' +
     'resetPlatformSetting siteSettings setSiteSetting resetSiteSetting setSnippet resetSnippet experiments ' +
     'saveExperiment applyExperiment deleteExperiment signOut operations setOperation plugins setPluginRules ' +
-    'liveConnect liveDisconnect',
+    'liveConnect liveDisconnect pageCoverage',
   'Testing.RemoteTraceMethods': 'tree span ancestry settings status clear flush',
   'Testing.PortalSession': 'session signOut setRoles close toJSON',
 };
@@ -83,7 +89,8 @@ test('every method of a returned object refuses an option it does not know, befo
     const handle = handles[type];
     if (WITHOUT_OPTIONS[type]) {
       const methods = Object.keys(handle).filter((name) => typeof handle[name] === 'function');
-      const checked = Object.values(calls).map(([name]) => name);
+      // A method may have several calls, one for each object of options it takes.
+      const checked = [...new Set(Object.values(calls).map(([name]) => name))];
       assert.deepEqual(methods.sort(), [...checked, ...WITHOUT_OPTIONS[type].split(' ')].sort(), type);
     }
     for (const [call, [, run]] of Object.entries(calls)) {

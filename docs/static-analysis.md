@@ -17,7 +17,7 @@ Apps and Canvas sources, including standalone Dataverse/model-driven runtimes; `
 the portal source. Configuration selects inputs without importing packs or providers. Run
 `paqvilo analyze --help` for every option.
 
-For a standalone Dataverse or model-driven project, `--project` follows a local `extends` or `catalogue`
+For a standalone Dataverse or model-driven project, `--project` follows a local `extends`
 path relative to the project file. For example, the following project selects the `inventory` site.
 
 ```yaml
@@ -36,17 +36,55 @@ and replace the corresponding inherited list, including when empty: `portals: []
 review. The selected site's
 `analysis.limits` include catalogue defaults. Each `--analysis-limit` overrides just the named ceiling.
 
+The project also inherits what the site says about its findings: `acceptedFindings`, `corrections` and `deploymentProfiles`.
+So `--project` and `--site` judge the same sources alike, in `analyze` and in the Mirage commands `inspect`, `preflight`,
+`corrections --check` and `compare-profiles`. A key that the project states replaces the whole inherited one; the two are
+not merged. `acceptedFindings: null`, `corrections: null` and `deploymentProfiles: {}` leave the inherited one out. The
+`sites` and `environments` of an entry are compared with the name of the inherited site and the environment that a check of
+that site takes by itself. `lense doctor` has no `--project`: it checks a site, and the project that the site links.
+
+For literal credentials in variables and flows, see [Literal credentials](#literal-credentials).
+
+`DV-SOLUTION-001` reports a Solution version that is not two to four numeric parts: one part, five or more, or text.
+Dataverse imports such a version and keeps it as written, but creating the `solutions` row with it through the Web API is
+refused. `1.0` and `1.0.3` are not findings.
+
 ## Findings and gates
 
 `--fail-on` is `none`, `error`, `warning` or `hint`; `analyze` defaults to `error` and `doctor` to `none`,
 so doctor's operational verdict stays independent of source advice. With `error`, `warning` or `hint`, either a finding at or above the selected
-level or incomplete inspection of supported sources fails the check.
+level or incomplete inspection of supported sources fails the check. A finding in
+[code that nothing uses](#code-that-nothing-uses) counts only with `--fail-on-unreachable` (`failOnUnreachable` in the API).
 
 Each result has a `verdict`: `ready` (complete, no finding at the threshold), `incomplete` (inspection did
 not finish, whatever the threshold) or `error` (a finding reached the threshold). Text output uses it as
 the report heading; a report that fails before analysis, such as a configuration error, is headed ERROR.
 With `--fail-on none`, the gate reports `ready: true` even when the verdict is `incomplete`. Check `complete`
 and `coverage.exhaustedLimits` before relying on a report.
+
+To fail on chosen rules whatever their severity is, name them with `--fail-on-rule`, or for every run in the settings of the
+site:
+
+```yaml
+sites:
+  sample:
+    source: ../portal/site
+    environments:
+      dev: https://sample-dev.example.com
+    analysis:
+      failOnRules: [DV-ENV-001, FLOW-SEC-002, FLOW-SEC-005]
+```
+
+```sh
+npx --no-install paqvilo analyze --site sample --fail-on-rule DV-ENV-001,FLOW-SEC-002
+```
+
+`analyze` and `lense doctor` then fail on each open finding of these rules, also with `--fail-on none`; all other findings
+still follow `--fail-on`. Such a run is a gate: it also fails on incomplete inspection. `--fail-on-rule` replaces the list of
+the site, and `--fail-on-rule none` leaves it out. An unknown rule is refused. Findings that are
+[accepted](../mirage/docs/accepted-findings.md) do not count, so a gate can pass the known ones with their defect and fail on
+a new one: give the entry the `count` of what is known in the file, and one more finding fails the run. `mirage preflight`
+takes `--fail-on-rule` for the codes of its own findings.
 
 - **Error:** a proven invalid local source contract.
 - **Warning:** a concrete risk or inconsistency to review; intended configurations may be valid.
@@ -66,8 +104,9 @@ terminal controls escaped; `--json` keeps root-relative labels.
 enhanced component envelope with absent or unsupported record content gets `PAQ-SOURCE-002` and incomplete
 coverage. An empty `<content></content>` in an exported `powerpagecomponents/<guid>/powerpagecomponent.xml`
 whose component ID matches the folder is counted under `coverage.emptyComponents`. It supplies no record
-or setting. Loose files with empty payloads still need investigation. An explicitly empty or null setting
-in a supported record is valid.
+or setting. A site setting (component type 9) in such a file that has no `<content>` element, or only
+`<content/>`, is a setting without a value: an export writes it so. Loose files without a payload or with an
+empty one still need investigation. An explicitly empty or null setting in a supported record is valid.
 
 Locations are exact where text/YAML positions exist. In a JSON or YAML document read as data (flows,
 connectors, MCP registrations, Code Apps, package and mobile configuration, Dataverse deployment settings
@@ -76,6 +115,109 @@ merge keys resolve to the anchor's position. Content decoded from an embedded st
 `clientdata`) uses an approximate declaration anchor (`exactLocation: false`). A Dataverse XML finding
 points, approximately, at the child element its `field` names, else at the owning element. Finding
 IDs depend on rule and location: they are not waivers and change when source moves.
+
+A finding that has to stay for a while can be listed with its reason instead of lowering the gate:
+[accepted findings](../mirage/docs/accepted-findings.md).
+
+## Web API field lists
+
+`PP-API-006` (warning) compares the [Web API](https://learn.microsoft.com/power-pages/configure/web-api-overview) requests
+in web templates, web files, page copies and snippets with `Webapi/<table>/fields`. A request that names a column outside
+the list is refused as a whole with 403 `90040101`. There is one finding for each table and field list. It names the
+setting, all columns and relationships that the list lacks, and the requests that need them: the text lists file and line
+of each, and `requests` in JSON adds the methods and columns of each one. It suggests one [correction](../mirage/docs/corrections.md)
+for the table. The suggestion is refused until a person fills in its `defect`. A correction does not change the site: the
+portal's owner must add the columns there.
+
+- **Read:** `$select`, `$filter`, `$orderby`, `$expand` with its nested options, FetchXML, the keys of a JSON body,
+  `@odata.bind` names, `$ref` navigations and `PUT` to one column. A constant, a variable of the same function and the
+  branches of an `if` are followed. A read without `$select` is reported when the list names a lookup only by its logical
+  name and not as `_x_value`.
+- **Written names:** the keys of a body, `@odata.bind` names and `$ref` navigations need their exact name in the list, in the
+  same letter case. `_x_customer_value` in the list lets code read the lookup, not write it. A bound name that the list has
+  only in another letter case is left to `PP-API-005` when that rule reports it for the list. That rule reads the values of
+  the export, so a letter case that only the selected profile has is a finding of `PP-API-006`.
+- **Activities:** a read of a common column of a custom activity, such as `subject`, needs it in
+  `Webapi/activitypointer/fields`. A write needs every column in the list of the table itself, as Mirage does.
+- **Relationships:** the navigation property of a `$ref` request is in `relationships`, apart from `columns`.
+- **Not judged:** a table that is not enabled, a list that is `*`, empty, taken from a view or not resolved, `$apply` with
+  the `$orderby` beside it, an address that names a host (`https://…/_api/…`), and everything that the script builds at run time.
+- **Sent as data:** an address that is only part of what is sent is no request, and there is no finding. That holds for a
+  text in an argument or a body beside the address of a cloud flow (`sentToFlow` in the coverage), and for one in the `data`
+  or `body` of a request to any other address that stands there in full (`sentAsData`). A text in a content snippet or in
+  an entry of an object is followed through its name into the other sources. Every use has to be such a one: a text that is
+  also requested, goes to `/_api/$batch` or server logic, or has a use that the analysis cannot follow keeps its finding.
+- **Counted:** `coverage.webApiFields` and the text report give the number of requests, how many were compared, and the
+  reasons why others were not.
+- **Corrections:** a finding that the corrections of the judged profile resolve is marked `Corrected locally by <id>`, and
+  `correctedBy` in JSON lists the entries. That holds for an entry that changes the field list and for one that changes the
+  page code. The finding stays in the report, because the portal still has the defect, but it does not count for
+  `--fail-on`; `correctedCounts` has the numbers. The corrected requests are compared as a whole with the corrected lists:
+  an entry resolves nothing when it takes away another column that the requests of the table need, or when the corrected
+  code asks for another column that is not listed. An entry that lacks some of the columns, no longer fits the source or
+  belongs to another profile resolves nothing either, and the finding says which. `*` is a wildcard only as the whole
+  value, so `x_name,*` needs the entry like `x_name` does. `coverage.webApiFields.correctionsNotRead` says why refused
+  corrections files were not read.
+- **Other corrected settings:** the corrected site also has the corrected `Webapi/<table>/enabled` and `UseFieldsFromView`,
+  the settings that a correction switches on or off, and those that it adds. The finding stays open, and says why, when the
+  corrections disable the table, switch its list off or take its columns from a view that the list does not cover. A list
+  that a correction sets to `*` resolves writes only: the local run refuses reads of such a table (403 `90040122`), unless
+  the site has `observed.webApiWildcard: exempt`.
+- **Profile:** the values of the site settings are those of one deployment profile: `--deployment-profile <id>`, else the
+  one named like the environment, else the site's default. Only `PP-API-006` reads it. A profile file that is an `.mjs`
+  module is not run, because the analysis runs no project code, and is reported as not read.
+
+An [accepted finding](../mirage/docs/accepted-findings.md#requests-to-the-web-api) for this rule lists the requests that it
+accepts, with their file, methods, columns and relationships. A request that is added later opens the finding again. An
+entry that names only a file or a part of the message accepts nothing and is reported as `ACCEPTED_FINDING_BROAD`.
+
+The rule reads scripts without running them, and marks the findings in code that nothing uses.
+
+### Code that nothing uses
+
+A `PP-API-006` finding is marked when nothing in the sources leads to its code. The message then ends with, for example,
+`Not reachable: nothing in the sources calls the function loadOld.`, and the JSON report has:
+
+```json
+{ "reachable": false, "unreachable": { "kind": "function", "name": "loadOld" } }
+```
+
+Code that nothing uses has a finding of its own, apart from the requests of the same table that are in use. Such a finding
+stays in the report and in the counts. It does not count for `--fail-on` unless `--fail-on-unreachable` is
+given. A finding without `reachable` is not proven to be in use.
+
+| `kind`            | Marked when                                                                                 |
+| ----------------- | ------------------------------------------------------------------------------------------- |
+| `function`        | No script, markup or string names the function, also one that is an entry of a named object |
+| `object-key`      | Nothing names the key of a named object, or of a content snippet that is one object         |
+| `content-snippet` | No Liquid, script or record names the snippet                                               |
+| `web-template`    | No Liquid includes the template, and no page template, website or other record names it     |
+| `web-file`        | Nothing names the script file or its partial URL                                            |
+
+Code that only unused code names is unused too. A mention in a comment is no use. Any other mention counts as one, so some
+unused code stays unmarked. Nothing is marked in these cases:
+
+- a value of an entry that runs as the object is made, whoever reads the entry: `{ totals: fetch(url) }`, also with `await`,
+  `new` or a function that is called where it stands or handed to a call. An address or a function in such an entry is
+  marked;
+- a function name that a script or Liquid puts together and uses as a name, such as `window['load' + kind]()` or
+  `onclick="load{{ kind }}()"`. The text can also reach the brackets through a variable, an entry, a `data-` attribute, the
+  result of a function or an argument of one. A message that only ends with the same letters, such as
+  `'error in load' + code`, is no such use;
+- an object that is passed on, walked through or read with a variable key, also as `urls?.[kind]`. A call such as
+  `pick(urls, 'names')` only reads the entry `names` when every function `pick` of the sources does no more with the object
+  than read it by that key, as `urls[key]`. What such a function calls is not followed;
+- a snippet with a name that the pages of the platform read, such as `Account/…` or `Header/…`;
+- snippets or web templates, when one of them is looked up with a name from a variable;
+- everything, when a source file could not be read.
+
+Some names cannot be followed, and then code can be marked although it runs: a name that is put together and given to a
+function of a library that looks it up, collected in a list, built in more steps than above, or read from a service. Check
+a marked function for such a call before you delete it.
+
+Pages, basic forms, advanced form steps and lists have no references to follow: visitors open them. Only the functions in their
+scripts are checked. A method of a class is not checked. `coverage.webApiReachability` and the text report give the number of
+marked findings and the kinds that were not checked.
 
 ## Source domains
 
@@ -148,6 +290,79 @@ For HTTP actions, `FLOW-SEC-002` warns about literal
 outside a portal. In a portal source `top` bounds nothing: the portal never applies it, so the query returns every
 matching row. A portal source is a Liquid source or script of a portal root, of an export with its website record, or of
 a portal record field; server logic code is not one.
+
+## Literal credentials
+
+An export often holds secrets that somebody typed into a default value. These rules report them as warnings:
+
+| Rule           | Where                                                                                                                                                           |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DV-ENV-001`   | The default value and each current value of an environment variable, and the `EnvironmentVariables` in the settings files of all configured deployment profiles |
+| `FLOW-SEC-002` | The inputs of flow actions and triggers                                                                                                                         |
+| `FLOW-SEC-005` | Flow parameter defaults, `trackedProperties`, connection references, and the parameter values of a Logic App resource                                           |
+
+A literal counts for one of these reasons:
+
+- **Its name.** The name of a variable, a flow parameter or a tracked property has a whole word for a credential. Words end at
+  a change of case, a digit and any other character that is not a letter: `x_ClientSecret`, `x_apikey`, `x_OrdersAppKey`,
+  `x_appsec`, `x_SasToken` and `x_DbPwd` count, and `x_Secretariat`, `x_TokenLifetime`, `x_TranslationKey` and `x_TimeoutSec`
+  do not. The type Secret or SecureString counts like such a name. In action inputs a few exact names count everywhere, such
+  as `password` and `authorization`, also behind a path as in `body/password`. The word rule applies to the headers, body,
+  queries and authentication of an HTTP request, the body and headers of a child flow, the parameters of a connector action,
+  and the value of a flow variable, by the name of the variable. Lists and nested members count by the name of their parent.
+- **Its form**, whatever the name is: an address with a password, a signature (`sig=`), a key (`code=`, `subscription-key=`,
+  `api-key=`) or a token (`access_token=`), a connection string with `AccountKey=`, `SharedAccessKey=`, `Password=` or
+  `ClientSecret=`, a bearer or basic credential, a JSON Web Token, a private key, and a JSON object or list as text that has
+  a literal under such a name.
+- **Its form under an ordinary name.** `code`, `key`, `sig` and `signature`, the query parameters `invitation`,
+  `invitationcode` and every one that ends with `token`, and the members for paging have ordinary values too, so the value
+  has to have the form of a generated key. That is one rule for a member of JSON or of a flow input where the word rule
+  applies, for a pair such as `{ name: code, value: … }` and for a query parameter. Percent encoding is removed first. The
+  form is either 32 or more hexadecimal digits, with a letter and a digit among them, or a text of letters, digits and
+  `+ / - _ . ~`, with or without `=` at the end, that has capitals, small letters and digits. This second form needs 32
+  characters in a member or pair, 20 when the same object has an address in a member such as `url`, `uri`, `endpoint` or
+  `host`, 20 in a query parameter `key` or one that ends with `code`, and 8 in any other. A date, a readable name with up to
+  two short numbers in a word (`OrderStatus2030`, `page-0002`, `ORDER-STATUS-CHANGED-2`) and a shorter key of one letter
+  case only are not reported there.
+- **A GUID** counts as a credential under a name that means one and nothing else: `secret`, `client_secret`, `sas`, `apikey`
+  and every name that ends with `token`, such as `access_token` or `authToken`, except those for paging. It is an ID under
+  `key`, `sig`, `signature`, `code`, `invitation` and `id`. The names for paging are those that end with `pageToken` (also
+  `nextPageToken`), `continuationToken`, `skiptoken` or `deltatoken`, also with `_` or `-` before the last word. They say
+  where a list goes on, so a value there counts only with the form of a generated key. Under any other name that ends with
+  `token`, an ordinary text such as `required1` counts in a member or pair, where it can be a typed password, and not in a
+  query parameter, where it is often a plain marker.
+
+A default counts also when a current value replaces it, because it stays in the export. These are not findings:
+
+- The name of another variable, and an expression.
+- A Key Vault reference: `@Microsoft.KeyVault(…)`, or the address of a secret on `vault.azure.net`, `vault.azure.cn` or
+  `vault.usgovcloudapi.net`.
+- A placeholder that holds a name, such as `${API_KEY}`, `$(ApiKey)`, `#{ApiKey}#`, `[the key]` or `<your key>`. A random text
+  or one with symbols in such brackets is a finding.
+- A masked value such as `****` and a switch such as `true`.
+
+The name of a secret, such as `orders-app-client-secret`, is a finding under a name for a credential, because nothing tells it
+from a passphrase. [Accept a known finding](#findings-and-gates) with its count.
+
+The finding names the file, the place and the form, such as "Variable 'x_StartFlowUrl', default value: an address with a
+signature", and no part of the value. A name in the place that itself looks like a credential is shown as `<key>`. Replace the value, and rotate it when it was real: it stays in the history of the
+repository.
+
+A settings file of a deployment profile that cannot be read, or that has no `EnvironmentVariables` list, is reported as
+`DV-SOURCE-001` and makes the analysis incomplete, which fails a run with a threshold or a chosen rule.
+
+Files beside those of the profiles are read too, such as the values of an environment without a profile: each JSON or YAML
+file in the same folder whose `EnvironmentVariables` is a list of rows with a `SchemaName`. Any other file there is ignored.
+
+A file is never left out of this by a setting. To accept the findings of one file, write one
+[accepted finding](../mirage/docs/accepted-findings.md) with `code: DV-ENV-001`, the `file` and their `count`. One more finding
+in the file opens all of them again; a replaced value with the same count does not. Do not accept a file that must not be in
+the source: remove it, and rotate its values.
+
+Not read for literal credentials: value files in a folder that no profile uses, the `pages` and `connectionReferences` files
+of deployment profiles, the parameters of an Azure Resource Manager template, literals that an expression puts together from
+parts, a credential under a name without such a word and without a known form, canvas apps, plug-in and script code, and
+connector definitions. Site settings have rules of their own, `PP-SEC-003` and `PP-SEC-005`.
 
 ## Bounded local inventory
 
@@ -228,12 +443,14 @@ import { analyzeProject, analysisRules, analysisCapabilities } from 'paqvilo/len
 
 const report = analyzeProject('/absolute/project', {
   failOn: 'warning',
+  failOnRules: ['DV-ENV-001'],
   limits: { fileBytes: 1024 * 1024 },
   sourceRoots: [{ id: 'solution-1', path: '/absolute/solution', kind: 'solution' }],
 });
 ```
 
-`sourceRoots` adds separately declared sources; root IDs must be unique.
+`sourceRoots` adds separately declared sources; root IDs must be unique. `failOnRules` are the rules whose findings fail the
+report at every `failOn`. `settingsFiles` are the settings files of deployment profiles, as `{ file, path, text }`.
 
 ## Extending coverage
 

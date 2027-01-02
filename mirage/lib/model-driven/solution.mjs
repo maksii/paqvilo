@@ -553,12 +553,60 @@ function layoutCells(section) {
   return result;
 }
 
+function subgridOf(control) {
+  const parameter = (name) => descendants(control, name)[0]?.text.trim();
+  return {
+    entity: parameter('TargetEntityType')?.toLowerCase(),
+    view: id(parameter('ViewId')),
+    relationship: parameter('RelationshipName'),
+    pageSize: Number(parameter('RecordsPerPage')) || 10,
+    searchEnabled: parameter('EnableQuickFind') === 'true',
+    viewPickerEnabled: parameter('EnableViewPicker') === 'true',
+    views: parameter('ViewIds')
+      ?.split(',')
+      .map((value) => id(value.trim()))
+      .filter(Boolean),
+  };
+}
+
+/** The subgrids in the tabs of a form, without compiling it. */
+export const formSubgrids = (form) =>
+  (form.xml ? descendants(parseSolutionXml(form.xml), 'section') : [])
+    .flatMap((section) => descendants(section, 'control'))
+    .filter((control) => id(control.attrs.classid) === SUBGRID_CLASS)
+    .map(subgridOf);
+
+/** Why the grid cannot query a view (data.mjs): its FetchXML does not parse or reads another table. */
+export function viewRefusal({ fetchXml }, entity) {
+  if (!fetchXml) return undefined;
+  try {
+    const root = parseSolutionXml(fetchXml);
+    if (root.name === 'fetch' && child(root, 'entity')?.attrs.name === entity) return undefined;
+  } catch {
+    return 'The FetchXML of this view cannot be read.';
+  }
+  return 'The saved view does not target this table.';
+}
+
+/** Why the shell (renderSubgrid in app.mjs) draws no list for a subgrid of a form; undefined when it can. */
+export function subgridRefusal(subgrid, tables) {
+  const table = Object.hasOwn(tables, subgrid.entity ?? '') ? tables[subgrid.entity] : undefined;
+  if (!table) return 'The related table metadata is unavailable.';
+  const view = table.views.find((item) => item.id === subgrid.view);
+  return view ? viewRefusal(view, subgrid.entity) : 'The exported subgrid view is unavailable.';
+}
+
+/** The forms that the shell opens: active main forms. */
+export const isMainForm = (form) =>
+  form.active !== false &&
+  (form.systemFormType === undefined || form.systemFormType === 2) &&
+  (!form.formType || form.formType === 'main');
+
 /* NOSONAR */ function compileLayoutCell({ cell, position }, { custom, bindings, controlOrdinals, fields, lcid }) {
   const control = child(cell, 'control');
   if (!control) return [{ ...position, spacer: true, supported: true, visible: formBoolean(cell.attrs.visible, true) }];
   const name = control.attrs.datafieldname;
   if (id(control.attrs.classid) === SUBGRID_CLASS) {
-    const parameter = (name) => descendants(control, name)[0]?.text.trim();
     const datasetPcf =
       custom.has(id(control.attrs.uniqueid)) || custom.has(id(control.attrs.id))
         ? pcfBinding(control, bindings)
@@ -571,18 +619,7 @@ function layoutCells(section) {
         visible: formBoolean(cell.attrs.visible, true) && formBoolean(control.attrs.visible, true),
         ...(datasetPcf ? { pcf: datasetPcf } : {}),
         supported: true,
-        subgrid: {
-          entity: parameter('TargetEntityType')?.toLowerCase(),
-          view: id(parameter('ViewId')),
-          relationship: parameter('RelationshipName'),
-          pageSize: Number(parameter('RecordsPerPage')) || 10,
-          searchEnabled: parameter('EnableQuickFind') === 'true',
-          viewPickerEnabled: parameter('EnableViewPicker') === 'true',
-          views: parameter('ViewIds')
-            ?.split(',')
-            .map((value) => id(value.trim()))
-            .filter(Boolean),
-        },
+        subgrid: subgridOf(control),
       },
     ];
   }

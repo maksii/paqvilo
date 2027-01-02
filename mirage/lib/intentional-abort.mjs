@@ -1,3 +1,5 @@
+import { failureUrl } from './acceptance-evidence.mjs';
+
 /**
  * Observe authored XHR cancellation without changing its return value or timing. It runs in the page, which reports
  * each cancellation to the exposed `binding`; a document is prepared once per binding.
@@ -60,13 +62,14 @@ export function observeReadAborts(binding = '__simObserveReadAbort') {
   };
 }
 
-/** A portal page answers its slash-less path with a redirect to the trailing-slash
- * page, and the browser records the redirected read under its final path. */
-const comparablePath = (value) => String(value ?? '').replace(/\/(?=\?|$)/, '');
+/** One spelling for the address of a failure (failureUrl) and of a browser record, which keeps what the script wrote:
+ * `$top` and `%24top`, or `%20` and `+`, are the same query. A portal page answers its slash-less path with a redirect to
+ * the trailing-slash page, and the browser records the redirected read under its final path. */
+const comparableUrl = (value, origin) => failureUrl(new URL(value ?? '', origin).href).replace(/\/(?=\?|$)/, '');
 /** jQuery `cache: false` gives every send of the same read its own numeric `_` parameter, so a reload's replacement read
  * differs from the aborted one only there. */
 const comparableRead = (value) => {
-  const path = comparablePath(value);
+  const path = String(value ?? '').replace(/\/(?=\?|$)/, '');
   const mark = path.indexOf('?');
   if (mark < 0) return path;
   const route = path.slice(0, mark);
@@ -146,12 +149,12 @@ export function reconcileIntentionalReadAbort(failure, { resources, cdpRecords, 
   if (url.origin !== origin || url.pathname.startsWith('/__sim/')) return null;
   const resource = resources.find((row) => String(row.order) === failure.requestKey);
   if (resource?.type !== 'xhr' || resource.finished !== false) return null;
-  const fullPath = comparablePath(url.pathname + url.search);
+  const address = comparableUrl(url.href, origin);
   const cancelled = cdpRecords.filter(
     (row) =>
-      comparablePath(row.path) === fullPath &&
       row.method === failure.method &&
       row.failure === 'net::ERR_ABORTED' &&
+      comparableUrl(row.path, origin) === address &&
       recordedAfterSend(resource, row),
   );
   if (cancelled.length !== 1) return null;
@@ -165,7 +168,7 @@ export function reconcileIntentionalReadAbort(failure, { resources, cdpRecords, 
   // that start on its own.
   const observed = sourceAborts.filter(
     (row) =>
-      row.url === url.href &&
+      comparableUrl(row.url, origin) === address &&
       row.method === failure.method &&
       row.readyState > 0 &&
       row.readyState < 4 &&

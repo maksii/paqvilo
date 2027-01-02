@@ -46,7 +46,10 @@ export interface Catalogue extends JsonObject {
 }
 /** Every site and environment. It selects none. */
 export function loadCatalogue(
-  options?: CatalogueOptions,
+  options?: CatalogueOptions & {
+    /** False leaves paqvilo.config.local.yml out. `.env` and PAQVILO_ variables still apply. */
+    includeLocal?: boolean;
+  },
   env?: Environment,
   readText?: (file: string) => string,
 ): Catalogue;
@@ -87,12 +90,31 @@ export function resolveMirageConfig(
 
 export interface AnalysisFinding extends JsonObject {
   message: string;
+  /** Set when nothing in the sources uses the code of the finding; without it nothing is known. */
+  reachable?: false;
+  unreachable?: { kind: 'function' | 'object-key' | 'content-snippet' | 'web-template' | 'web-file'; name: string };
+  /** The corrections that resolve the finding in the local run. The site keeps the defect; `failOn` does not count it. */
+  correctedBy?: string[];
+  /** Every request that the finding is about (`PP-API-006`), with its methods and the columns and relationships that it lacks. */
+  requests?: {
+    file: string;
+    line: number;
+    column: number;
+    /** The methods in capitals; empty when the code does not show them. */
+    methods: string[];
+    columns: string[];
+    relationships: string[];
+    reachable?: false;
+    unreachable?: NonNullable<AnalysisFinding['unreachable']>;
+  }[];
 }
 export interface AnalysisReport extends JsonObject {
   schemaVersion: 1;
   ready: boolean;
   complete: boolean;
   findings: AnalysisFinding[];
+  /** The findings by severity that corrections resolve in the local run; present when there are any. */
+  correctedCounts?: { error: number; warning: number; hint: number };
   coverage: JsonObject;
 }
 /** Static analysis of local sources. */
@@ -100,9 +122,19 @@ export function analyzeProject(
   sourceDir: string,
   options?: {
     failOn?: 'none' | 'error' | 'warning' | 'hint';
+    /** Findings in code that is not reachable count for `failOn` too. */
+    failOnUnreachable?: boolean;
+    /** The rules whose findings fail the run at every `failOn`, also `none`. */
+    failOnRules?: string[];
+    /** Settings files of deployment profiles, read for literal credentials; `text` is null for an unreadable one. */
+    settingsFiles?: { file: string; path?: string; text: string | null }[];
     limits?: JsonObject;
     limitSources?: JsonObject;
     sourceRoots?: any;
+    settingsProfile?: JsonObject | null;
+    corrections?: JsonObject | null;
+    /** The accepted findings of the run, as `lense analyze` reads them from the settings of a site. */
+    accepted?: JsonObject | null;
   },
 ): AnalysisReport;
 export const analysisRules: readonly (JsonObject & { id: string; domain: string; references: readonly string[] })[];

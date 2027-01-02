@@ -7,6 +7,7 @@ import { cpSync } from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { parseDemoOptions, prepareDemo } from '../lense/commands/demo.mjs';
+import { readyLine } from '../lense/dev-messages.mjs';
 import { tempDir, withoutToolkitEnvironment } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { ownStartedRuntimes } from './helpers/mirage-runtimes.mjs';
@@ -74,9 +75,7 @@ test(
       if (task.dependsOn) assert.ok(labels.has(task.dependsOn));
       if (task.isBackground)
         assert.ok(
-          new RegExp(task.problemMatcher.background.endsPattern).test(
-            'edit a file under the sources and the browser follows.',
-          ),
+          new RegExp(task.problemMatcher.background.endsPattern).test(readyLine('lense', 'https://dev.example.test/')),
         );
     }
     await fs.writeFile(path.join(directory, '.vscode/tasks.json'), '{"myTask":true}');

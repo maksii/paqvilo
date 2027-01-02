@@ -1,14 +1,15 @@
 import { assertDatasetPermissionWebsite } from './dataset-permissions.mjs';
 import { DATASET_ERRORS, datasetError, nameList } from './dataset-error.mjs';
+import { FILE_PACK, readDatasetFile } from './dataset-file.mjs';
 import { flattenRows } from './flat-text.mjs';
 import { recordSources } from './record-sources.mjs';
 
-// Older checkpoints only have the ordered list. When a receipt also records the source,
-// never let one pack silently claim the slice another pack already applied.
+// Never let one pack silently claim the slice another pack already applied.
 export function datasetApplied(state, item, portal) {
   if (!state.provenance?.datasetSlices?.includes(item.id)) return false;
-  const source = state.provenance.datasetSliceDetails?.[item.id]?.packId;
-  if (source && item.pack && source !== item.pack)
+  const source = state.provenance.datasetSliceDetails[item.id].packId;
+  const pack = item.file ? FILE_PACK : item.pack;
+  if (pack && source !== pack)
     throw datasetError(
       DATASET_ERRORS.conflict,
       'Dataset ' + item.id + ' already came from pack ' + source + '. Use a distinct slice ID.',
@@ -98,6 +99,7 @@ export async function startupDataset(packs, item, { portal, metadata, records = 
 
 // The pack and the named slice of an item (undefined for a dataset() profile), without running either.
 function findDataset(packs, item) {
+  if (item.file) return { pack: { id: FILE_PACK }, ...readDatasetFile(item) };
   const pack = selectPack(packs, item);
   const { profile } = item;
   if (namedSlice(pack, profile)) {
@@ -111,6 +113,12 @@ function findDataset(packs, item) {
     );
   assertDatasetProfile(pack, profile);
   return { pack, version: Object.hasOwn(pack.profiles ?? {}, profile) ? pack.profiles[profile]?.version : undefined };
+}
+
+/** The fragment of a startup slice that is declared as data, or null for one that only a function of the pack makes. */
+export function declaredDataset(packs, item) {
+  const { slice } = findDataset(packs, item);
+  return slice === undefined || typeof slice === 'function' ? null : slice;
 }
 
 /** The version of a slice in the loaded pack. The function runs only when the pack declares no version beside it. */

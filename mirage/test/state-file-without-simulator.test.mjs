@@ -16,10 +16,7 @@ test('a state file without the simulator block starts with the default simulator
     'adx_websiteid: 77777777-7777-4777-8777-0000000000f6\nadx_name: Invented',
   );
   const stateFile = path.join(root, 'state.json');
-  await fs.writeFile(
-    stateFile,
-    JSON.stringify({ version: 1, mappings: {}, tables: {}, settings: { permissionMode: 'enforce' } }),
-  );
+  await fs.writeFile(stateFile, JSON.stringify({ mappings: {}, tables: {}, settings: { permissionMode: 'enforce' } }));
   const sim = await createSimulator({
     sourceDir: path.join(root, 'portal'),
     projectRoot: root,

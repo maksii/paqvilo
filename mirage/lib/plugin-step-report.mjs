@@ -7,6 +7,7 @@ import { runWithPackRegistries } from './extensions.mjs';
 import { projectSummary } from './project-config.mjs';
 
 const UNSUPPORTED = 'PLUGIN_STEP_UNSUPPORTED';
+const BY_RECORD = 'PLUGIN_STEP_BY_RECORD';
 const TYPE_MISSING = 'PLUGIN_TYPE_NOT_IN_ASSEMBLY';
 const pluginSteps = (operations) => operations.filter((item) => item.kind === 'plugin-step');
 
@@ -22,6 +23,7 @@ export function pluginStepRows(operations) {
       entity: item.entity ?? null,
       status,
       mode: item.mode,
+      ...(item.cases ? { cases: item.cases } : {}),
       message: operationMessage(item, status),
       sourceFile: item.sourceFile ?? null,
     };
@@ -50,17 +52,20 @@ export const withStepVerdicts = (diagnostics, operations) => [
 
 // The codes a runtime records when it skips such a step.
 const notRunCode = (item, status) => {
-  if (status !== 'placeholder') return { unsupported: UNSUPPORTED, disabled: 'PLUGIN_STEP_DISABLED' }[status];
+  if (status !== 'placeholder')
+    return { unsupported: UNSUPPORTED, disabled: 'PLUGIN_STEP_DISABLED', satisfied: BY_RECORD }[status];
   return item.mode === 'mock' ? 'PLUGIN_STEP_SIMULATED' : 'PLUGIN_STEP_PLACEHOLDER';
 };
 const disabledMessage = (item) =>
   item.enabled === false ? 'The registration of the step is disabled.' : 'The configuration disables the step.';
 
-function notRunFinding(item) {
+// A step that does not run its logic, or runs it for some records only.
+function stepFinding(item) {
   const status = operationStatus(item);
   return {
     code: notRunCode(item, status),
-    ...(status === 'disabled' ? { severity: 'info' } : {}),
+    ...(['disabled', 'satisfied'].includes(status) ? { severity: 'info' } : {}),
+    ...(item.cases ? { cases: item.cases } : {}),
     stepId: item.id,
     name: item.name ?? null,
     mode: item.mode,
@@ -76,10 +81,12 @@ export const STEP_CODES = new Set([
   'PLUGIN_STEP_PLACEHOLDER',
   'PLUGIN_STEP_SIMULATED',
   TYPE_MISSING,
+  BY_RECORD,
 ]);
 
 /**
- * The importer's `diagnostics` with one finding for each step that does not run its logic, for whatever reason: the
+ * The importer's `diagnostics` with one finding for each step that does not run its logic, for whatever reason, or runs
+ * it for some records only: the
  * bootstrap report and inspect name them all. A step whose type is missing keeps the importer's finding, with its mode.
  */
 export function withStepsNotRun(diagnostics, operations) {
@@ -91,8 +98,8 @@ export function withStepsNotRun(diagnostics, operations) {
   return [
     ...diagnostics.filter((item) => item.code !== UNSUPPORTED).map(named),
     ...[...steps.values()]
-      .filter((item) => operationStatus(item) !== 'satisfied' && !item.typeMissingFrom)
-      .map(notRunFinding),
+      .filter((item) => (operationStatus(item) !== 'satisfied' || item.cases) && !item.typeMissingFrom)
+      .map(stepFinding),
   ];
 }
 
@@ -120,7 +127,8 @@ export function hostInputs(args, { project = null, portal = null, catalogue = nu
 
 /**
  * The operation catalogue a fresh runtime of these sources starts with, composed without listeners or state as preflight
- * composes it, and `sourceFindings(diagnostics)`, which leaves out what its packs and registrations settle. A pack or
+ * composes it, and `sourceFindings(diagnostics)`, which leaves out what its packs and registrations settle and adds
+ * what is wrong with the cases of its steps. A pack or
  * definition that cannot be loaded is a finding of the report: the steps are then judged from the Solution files alone.
  */
 export async function resolvedOperations({
@@ -150,7 +158,11 @@ export async function resolvedOperations({
         config,
       });
       await description.close();
-      return { operations: description.operations, sourceFindings: description.sourceFindings, diagnostics: [] };
+      return {
+        operations: description.operations,
+        sourceFindings: (diagnostics) => [...description.sourceFindings(diagnostics), ...description.stepCaseFindings],
+        diagnostics: [],
+      };
     });
   } catch (error) {
     return {

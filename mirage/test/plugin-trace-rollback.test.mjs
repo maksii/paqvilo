@@ -47,6 +47,8 @@ test('a rejected plugin leaves its correlated trace queryable over Web API while
   await store.transact(() => {
     store.tableRows('organization')[0].plugintracelogsetting = 1;
   });
+  const before = structuredClone(store.tableRows('x_item'));
+  assert.deepEqual(before, [{ ...seed().tables.x_item[0], versionnumber: before[0].versionnumber }]);
   const handlers = pluginHandlers([
     {
       id: 'trace-probe',
@@ -110,7 +112,7 @@ test('a rejected plugin leaves its correlated trace queryable over Web API while
   );
   assert.equal(logs.value[0].depth, 1);
   assert.equal(logs.value[0].mode, 0);
-  assert.deepEqual(store.tableRows('x_item'), seed().tables.x_item);
+  assert.deepEqual(store.tableRows('x_item'), before);
 });
 
 for (const isolated of [false, true])

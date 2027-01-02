@@ -1040,6 +1040,17 @@ function redactHeaders(headers, origin = null) {
 /** Source of the runner for a sandbox that cannot import modules. */
 export const pageRunnerSource = () => pageRunner.toString();
 
+/** The files of a scenario folder. */
+export const CAPTURE_FILES = [
+  'requests.json',
+  'dom.html',
+  'elements.json',
+  'frames.json',
+  'console.json',
+  'screenshot.png',
+  'meta.json',
+];
+
 /** Redact raw evidence and write the scenario folder. Returns the capture meta. */
 export async function writeCapture(
   { summary, raw },
@@ -1051,9 +1062,7 @@ export async function writeCapture(
   // Evidence of another scenario (a late post of an abandoned bridge run) never lands in this folder.
   if (scenarioId && summary?.id !== scenarioId)
     throw new Error(`Capture of ${summary?.id ?? '(unknown)'} refused for scenario ${scenarioId}`);
-  await ensureCaptureDestination(outDir, outputRoot, {
-    files: ['requests.json', 'dom.html', 'elements.json', 'frames.json', 'console.json', 'screenshot.png', 'meta.json'],
-  });
+  await ensureCaptureDestination(outDir, outputRoot, { files: CAPTURE_FILES });
   const origins = [origin];
   // Mirage's own instrumentation (/__sim/ event stream, readiness probes) is not portal traffic and is not evidence.
   const bodyHashOf = (response) => {

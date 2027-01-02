@@ -1,0 +1,854 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "flow-definition",
+  "suite": "name-letter-case",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Automate cloud flow with a recurrence trigger",
+    "version": "hosted environment, 2026-12-31",
+    "scope": "Whether a cloud flow whose expression or runAfter names an action, variable or parameter in another letter case, or one that the flow does not have, can be turned on, and the message that its Terminate action ends with. Recorded 2026-12-31 in two runs."
+  },
+  "captures": [
+    {
+      "id": "flow-names-a",
+      "sha256": "26d8d99dac8dee881079f0bcf2abf36a257e89e0084570a2a2a5a631328e9e94",
+      "capturedAt": "2026-12-31"
+    },
+    {
+      "id": "flow-names-b",
+      "sha256": "0cf709590e871b0bf120583d6d2dd49e89388a49a1e2a4ac7cd1897acf6d7953",
+      "capturedAt": "2026-12-31"
+    }
+  ],
+  "cases": [
+    {
+      "id": "case-outputs-exact",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Get_row": {
+              "type": "Compose",
+              "inputs": "row one",
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{outputs('Get_row')}]"
+                }
+              },
+              "runAfter": {
+                "Get_row": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [row one]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-outputs",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Get_row": {
+              "type": "Compose",
+              "inputs": "row one",
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{outputs('get_row')}]"
+                }
+              },
+              "runAfter": {
+                "Get_row": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [row one]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-body",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "compose_1": {
+              "type": "Compose",
+              "inputs": {
+                "v": "one"
+              },
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{body('Compose_1')}]"
+                }
+              },
+              "runAfter": {
+                "compose_1": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value []"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-body-exact",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "compose_1": {
+              "type": "Compose",
+              "inputs": {
+                "v": "one"
+              },
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{body('compose_1')}]"
+                }
+              },
+              "runAfter": {
+                "compose_1": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value []"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-actions",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Get_row": {
+              "type": "Compose",
+              "inputs": "row one",
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{actions('GET_ROW')?['status']}]"
+                }
+              },
+              "runAfter": {
+                "Get_row": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [Succeeded]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-variables",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Set_up": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "total",
+                    "type": "integer",
+                    "value": 7
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{variables('Total')}]"
+                }
+              },
+              "runAfter": {
+                "Set_up": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [7]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-variables-exact",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Set_up": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "total",
+                    "type": "integer",
+                    "value": 7
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{variables('total')}]"
+                }
+              },
+              "runAfter": {
+                "Set_up": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [7]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-parameters",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{parameters('REGION')}]"
+                }
+              },
+              "runAfter": {}
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [north]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-parameters-exact",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{parameters('region')}]"
+                }
+              },
+              "runAfter": {}
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [north]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-run-after",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Get_row": {
+              "type": "Compose",
+              "inputs": "row one",
+              "runAfter": {}
+            },
+            "Next": {
+              "type": "Compose",
+              "inputs": "next",
+              "runAfter": {
+                "get_row": ["Succeeded"]
+              }
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{outputs('Next')}]"
+                }
+              },
+              "runAfter": {
+                "Next": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [next]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "case-compose-uses",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Get_row": {
+              "type": "Compose",
+              "inputs": "row one",
+              "runAfter": {}
+            },
+            "Use_it": {
+              "type": "Compose",
+              "inputs": "@outputs('get_row')",
+              "runAfter": {
+                "Get_row": ["Succeeded"]
+              }
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{outputs('Use_it')}]"
+                }
+              },
+              "runAfter": {
+                "Use_it": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": true,
+        "refusal": null,
+        "run": {
+          "status": "Failed",
+          "message": "value [row one]"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "missing-action",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Get_row": {
+              "type": "Compose",
+              "inputs": "row one",
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{outputs('Get_other')}]"
+                }
+              },
+              "runAfter": {
+                "Get_row": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": false,
+        "refusal": "The template validation failed: 'The action(s) 'Get_other' referenced by 'inputs' in action 'Finish' are not defined in the template.'.",
+        "run": null
+      },
+      "volatile": []
+    },
+    {
+      "id": "missing-variable",
+      "input": {
+        "lane": "terminate",
+        "definition": {
+          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+          "contentVersion": "1.0.0.0",
+          "parameters": {
+            "$connections": {
+              "defaultValue": {},
+              "type": "Object"
+            },
+            "$authentication": {
+              "defaultValue": {},
+              "type": "SecureObject"
+            },
+            "region": {
+              "defaultValue": "north",
+              "type": "String"
+            }
+          },
+          "triggers": {
+            "Recurrence": {
+              "type": "Recurrence",
+              "recurrence": {
+                "frequency": "Hour",
+                "interval": 1
+              }
+            }
+          },
+          "actions": {
+            "Set_up": {
+              "type": "InitializeVariable",
+              "inputs": {
+                "variables": [
+                  {
+                    "name": "total",
+                    "type": "integer",
+                    "value": 7
+                  }
+                ]
+              },
+              "runAfter": {}
+            },
+            "Finish": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "probe",
+                  "message": "value [@{variables('other')}]"
+                }
+              },
+              "runAfter": {
+                "Set_up": ["Succeeded"]
+              }
+            }
+          }
+        }
+      },
+      "output": {
+        "turnedOn": false,
+        "refusal": "The inputs of workflow run action 'Finish' of type 'Terminate' are not valid. The variable 'other' must be initialized before it can be used inside action 'Finish'.",
+        "run": null
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

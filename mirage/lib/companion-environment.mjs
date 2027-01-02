@@ -15,17 +15,22 @@ function localEnvironment(dir) {
   }
 }
 
-export function companionEnvironment(service) {
-  const { passEnv } = companionProcessOptions({ ...service, env: service.devServer.env }, service.name);
+/** The values of the names in `passEnv`: from the caller's environment, else from the .env file in `dir`. */
+export function forwardedValues(passEnv, dir) {
   const selected = Object.create(null);
   let local;
   for (const key of passEnv) {
     if (Object.hasOwn(process.env, key)) selected[key] = process.env[key];
     else {
-      local ??= localEnvironment(service.dir);
+      local ??= localEnvironment(dir);
       const value = environmentValue(local, key);
       if (value !== undefined) selected[key] = value;
     }
   }
   return selected;
+}
+
+export function companionEnvironment(service) {
+  const { passEnv } = companionProcessOptions({ ...service, env: service.devServer.env }, service.name);
+  return forwardedValues(passEnv, service.dir);
 }

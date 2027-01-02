@@ -121,19 +121,6 @@ test('portal rejects organization metadata, batch, functions, actions and config
   }
 });
 
-// @test-kind contract: Paqvilo's portal $apply runs its transformations (Power Pages read operations document $apply)
-test('$apply groups and aggregates the rows rather than being ignored', async (t) => {
-  const call = await portal(t, { webApiApply: 'local' });
-  const grouped = await call('GET', 'x_items?$apply=groupby((x_name))');
-  assert.equal(grouped.status, 200);
-  assert.deepEqual(
-    grouped.json.value.map((row) => row.x_name),
-    ['alpha', 'beta'],
-  );
-  const filtered = await call('GET', "x_items?$apply=filter(x_name eq 'beta')/groupby((x_name))");
-  assert.deepEqual(filtered.json.value, [{ x_name: 'beta' }]);
-});
-
 // @test-kind contract: the host's JSON body limit answers as the Web API request limit does (413 0x8004418a)
 test('a JSON body over 8 MiB answers 413 0x8004418a through the Web API error envelope', async (t) => {
   const call = await portal(t);

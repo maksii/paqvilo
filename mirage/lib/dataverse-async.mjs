@@ -719,20 +719,9 @@ function checkBackgroundSystemWrite(operation, data, existing) {
   Object.assign(data, CANCEL_PATCH);
 }
 
-// A job that its COUNT holds, after a restart: it has no run to finish, and start() waits for its next day. An earlier
-// version left a paused one at Pausing, where nothing finished it.
-function recoverHeldJob(row, held) {
-  if (row.statuscode !== PAUSING) return true;
-  if (row.recurrencepattern) Object.assign(row, pausedHeldJob(row, held));
-  else row.statuscode = STATUS.InProgress;
-  return false;
-}
-
-// One asyncoperation row after a restart. Returns true when the row is Ready again and its job must be started.
 function recoverAsyncOperation(row, stamp) {
   if (row.statecode !== STATE.Ready && row.statecode !== STATE.Locked) return false;
-  const held = heldUntil(row);
-  if (held) return recoverHeldJob(row, held);
+  if (heldUntil(row)) return true; // held by its COUNT: it has no run to finish, and start() waits for its next day
   // A durable committed-event job keeps its kind and event in data; its own runner recovers it (committed-work.mjs).
   if (row.data != null) return false;
   if (!row.submission && !storedObject(row.savedwork).work) {
@@ -1390,8 +1379,7 @@ export async function install(
   // is not recorded. The last run of a COUNT completes the job itself.
   async function waitForNextRun(jobId, submission) {
     const job = rowOf(store, 'asyncoperation', jobId);
-    // A job saved by an earlier release keeps its pattern, also one in lower case or with another frequency than daily.
-    const rule = parseRecurrence(job.recurrencepattern.toUpperCase());
+    const rule = parseRecurrence(job.recurrencepattern);
     const { runs = 1 } = submission;
     if (rule.count !== null && runs >= rule.count) return;
     const start = Date.parse(job.recurrencestarttime ?? stamp());

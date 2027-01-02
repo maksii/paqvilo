@@ -5,7 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import vm from 'node:vm';
 import { createSimulator } from '../server.mjs';
-import { localResourceSettings } from '../lib/local-resources.mjs';
+import { createLocalResources, localResourceSettings } from '../lib/local-resources.mjs';
 import { profileFixture } from './fixtures/deployment-profiles.mjs';
 
 const PAGE = `<html><head>
@@ -44,6 +44,17 @@ const MAP = [
   { url: 'https://reports.contoso.test/embed', file: 'local/report.html' },
   { standIn: 'telemetry' },
 ];
+
+test('the client precedes the first script of a document with an implied head and leaves fragments alone', () => {
+  const { localize } = createLocalResources([{ standIn: 'telemetry' }], {});
+  const fragment = '<p title="<head>">Example</p><!-- </body> --><script>window.note = "</body>"</script>';
+  assert.equal(localize(fragment), fragment);
+  const prefix = '<html><body>';
+  const client = '<script data-sim-local-only="resources" src="/_sim-local/resources/client.js"></script>';
+  const document = localize(prefix + fragment + '</body></html>');
+  assert.equal(document, prefix + client + fragment + '</body></html>');
+  assert.equal(localize(document), document);
+});
 
 test('mapped scripts, style sheets and frames load from the runtime under the unchanged policy', async (t) => {
   const { app, diagnostics } = await site(t, MAP);
@@ -202,7 +213,7 @@ test('an element a page script creates is mapped by its property, setAttribute a
     ...Object.fromEntries(
       ['Node', 'CharacterData', 'DocumentFragment', 'Range', 'Document'].map((name) => [name, markupType()]),
     ),
-    document: { implementation: { createHTMLDocument() {} } },
+    document: { implementation: { createHTMLDocument() {} }, addEventListener() {} },
     URL,
     fetch() {},
     XMLHttpRequest: markupType(),
@@ -317,6 +328,63 @@ test('the derived stand-ins need confinement and leave admitted external content
   assert.match(html, /src="https:\/\/www\.googletagmanager\.com/);
 });
 
+const FILE = { url: 'https://cdn.contoso.test/lib.js', file: 'local/lib.js' };
+
+test('mapping files keeps the derived stand-ins; a mapped file wins over the stand-in of its address', async (t) => {
+  const tag = { url: 'https://www.googletagmanager.com/gtag/js', file: 'local/lib.js' };
+  const { app, diagnostics } = await site(t, [FILE, tag]);
+  const html = await (await fetch(app.url + '/')).text();
+  assert.match(html, /src="\/_sim-local\/resources\/0\/script\?v=2"/);
+  assert.match(html, /<script src="\/_sim-local\/resources\/1\/script\?id=G-1">/);
+  const { localResources } = await (await fetch(app.url + '/_sim/api/status')).json();
+  assert.deepEqual(
+    localResources.map(({ url, standIn, derived }) => url ?? [standIn, derived]),
+    [FILE.url, tag.url, ['telemetry', true], ['report-embed', true]],
+  );
+  // Page scripts get the derived stand-ins too. Nothing derived was needed by this page, so nothing is reported.
+  const client = await (await fetch(app.url + '/_sim-local/resources/client.js')).text();
+  assert.match(client, /js\.monitor\.azure\.com/);
+  assert.equal((await diagnostics()).filter(({ code }) => code === 'LOCAL_RESOURCE_STAND_IN').length, 0);
+});
+
+test('a derived stand-in that answers beside mapped files is reported with its own switch', async (t) => {
+  const { app, diagnostics } = await site(t, [FILE]);
+  const html = await (await fetch(app.url + '/')).text();
+  assert.match(html, /<script src="\/_sim-local\/resources\/1\/script\?id=G-1">/);
+  const found = (await diagnostics()).filter(({ code }) => code === 'LOCAL_RESOURCE_STAND_IN');
+  assert.deepEqual(
+    found.map(({ standIn }) => standIn),
+    ['telemetry, report-embed'],
+  );
+  assert.match(found[0].message, /\{ standIn: none \} entry in localResources switches it off/);
+});
+
+test('an empty list or a stand-in entry is the whole choice, and nothing is listed twice', async (t) => {
+  for (const [stated, expected] of [
+    [[], []],
+    [[{ standIn: 'none' }], []],
+    [[FILE, { standIn: 'none' }], [FILE.url]],
+    [
+      [FILE, { standIn: 'telemetry' }],
+      [FILE.url, 'telemetry'],
+    ],
+  ]) {
+    const { app } = await site(t, stated);
+    const html = await (await fetch(app.url + '/')).text();
+    const { localResources } = await (await fetch(app.url + '/_sim/api/status')).json();
+    assert.deepEqual(
+      localResources.map(({ url, standIn, derived }) => url ?? (derived ? 'derived' : standIn)),
+      expected,
+      JSON.stringify(stated),
+    );
+    assert.equal(/src="https:\/\/www\.googletagmanager\.com/.test(html), !expected.includes('telemetry'));
+  }
+  assert.throws(
+    () => localResourceSettings([{ standIn: 'none' }, { standIn: 'telemetry' }]),
+    /none cannot be listed with another stand-in/,
+  );
+});
+
 test('a page without mapped resources is served unchanged', async (t) => {
   const { app } = await site(t, []);
   const html = await (await fetch(app.url + '/')).text();
@@ -326,7 +394,11 @@ test('a page without mapped resources is served unchanged', async (t) => {
 
 // @test-kind security: a request selects a configured entry and cannot name a file; a link out of the file's folder is refused
 test('requests cannot reach a file the setting does not name', async (t) => {
-  const { app, root } = await site(t, [{ url: 'https://cdn.contoso.test/lib.js', file: 'local/linked.js' }]);
+  // Without stand-ins, so that no other entry answers at any number.
+  const { app, root } = await site(t, [
+    { url: 'https://cdn.contoso.test/lib.js', file: 'local/linked.js' },
+    { standIn: 'none' },
+  ]);
   await fs.writeFile(path.join(root, 'secret.txt'), 'secret text');
   await fs.symlink(path.join(root, 'secret.txt'), path.join(root, 'local/linked.js')).catch((error) => {
     // Windows lets only some users make a link to a file; the names are checked without it.

@@ -68,29 +68,33 @@ function selectPlugins(site, worktree, label, { configDir }) {
 
 const selectComponent = { portal: selectPortal, solutions: selectSolutions, plugins: selectPlugins };
 
-// Only sourceRoot entries opt into relocation. The same repo can have separate selected branches for builds,
-// Solutions and the portal. Prefer the selected build's checkout when the source belongs to more than one.
+/** Only sourceRoot entries follow a checkout. Plain paths keep their anchor at the configuration file. */
+export function mapPluginSources(sources, resolve) {
+  const relocate = (entry) => (typeof entry === 'string' ? entry : resolve(entry.sourceRoot));
+  const relocateAll = (entries) => (Array.isArray(entries) ? entries.map(relocate) : relocate(entries));
+  const { folders, exclude } = sources;
+  return folders
+    ? { ...sources, folders: relocateAll(folders), ...(exclude && { exclude: relocateAll(exclude) }) }
+    : relocateAll(sources);
+}
+
+// The same repo can have separate selected branches for builds, Solutions and the portal.
+// Prefer the selected build's checkout when the source belongs to more than one.
 function selectPluginSources(site, sourceRoot, selection) {
   const sources = site.mirage?.pluginAssemblySources;
   if (!sources) return;
   const { plugins, solutions, portal } = selection;
   const selected = [plugins, solutions, portal].filter(Boolean);
-  const relocate = (entry) => {
-    if (typeof entry === 'string') return entry;
-    const original = path.resolve(sourceRoot, entry.sourceRoot);
+  const pluginAssemblySources = mapPluginSources(sources, (folder) => {
+    const original = path.resolve(sourceRoot, folder);
     for (const worktree of selected) {
       const relative = relativeToRepo(worktree.repo, original);
       if (relative != null) return containedSourcePath(worktree.root, relative, 'mirage.pluginAssemblySources');
     }
     // Parallel sets of sibling repositories can use the same ../Solution/src layout in each checkout.
     const anchor = portal ?? solutions ?? plugins;
-    return path.resolve(anchor?.root ?? sourceRoot, entry.sourceRoot);
-  };
-  const relocateAll = (entries) => (Array.isArray(entries) ? entries.map(relocate) : relocate(entries));
-  const { folders, exclude } = sources;
-  const pluginAssemblySources = folders
-    ? { ...sources, folders: relocateAll(folders), ...(exclude && { exclude: relocateAll(exclude) }) }
-    : relocateAll(sources);
+    return path.resolve(anchor?.root ?? sourceRoot, folder);
+  });
   site.mirage = { ...site.mirage, pluginAssemblySources };
 }
 

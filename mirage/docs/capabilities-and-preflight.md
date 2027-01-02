@@ -74,7 +74,9 @@ report's `runtime.capabilities` is `summary()` itself, so every entry there is a
 
 ```text
 paqvilo mirage preflight (--project FILE [--portal ID] | --config FILE --site ID [--env ID] | --source DIR [--solution-root DIR ...])
-                         [--runtime power-pages|model-driven|dataverse-api] [--preset ID] [--scenario FILE] [--strict] [--summary] [--json]
+                         [--runtime power-pages|model-driven|dataverse-api] [--preset ID] [--profile ID] [--deployment-profile ID]
+                         [--scenario FILE] [--strict] [--fail-on none|error|warning|hint]
+                         [--fail-on-rule CODE[,CODE]] [--summary] [--json]
 ```
 
 Choose the example that matches your project, catalogue entry or exported sources. Replace the sample paths and site ID
@@ -89,8 +91,23 @@ npx --no-install paqvilo mirage preflight --source ./portal-export --solution-ro
 The text lists blocking requirements and errors first, then the other unsatisfied requirements and warnings. `--summary`
 prints only the counts and those errors ([findings](../../docs/cli.md#findings)).
 
+The exit status depends on requirements, not on findings:
+
+| Option                           | Exit 1 when                                                                                        |
+| -------------------------------- | -------------------------------------------------------------------------------------------------- |
+| none                             | a requirement blocks in every mode, or one that the `--scenario` file names is not satisfied       |
+| `--strict`                       | also when any other requirement in scope is not satisfied. A finding in `diagnostics` never counts |
+| `--fail-on error\|warning\|hint` | also when a finding of that severity or a higher one is reported. The default is `none`            |
+| `--fail-on-rule CODE[,CODE]`     | also when a finding with one of these codes is reported, whatever its severity is                  |
+
+`--strict`, `--fail-on` and `--fail-on-rule` can be combined. With `--fail-on` the JSON report has `failOn`: the severity and the number of
+findings that reached it. `mirage inspect` takes the same `--fail-on`; an information finding counts as a hint. With `--fail-on-rule` the
+report has `failOnRules`: the number of open findings of each code. The rules of `paqvilo analyze` are refused there, because
+preflight does not run that analysis.
+
 The command resolves inputs like `serve`, loads the sources once and starts no listener. With `--profile` it uses the
-settings of that startup profile, `nodeHeapMb` included. It runs no
+settings of that startup profile, `nodeHeapMb` included. `--deployment-profile` selects one of the site's
+[deployment profiles](deployment-profiles.md#select-a-profile-locally) for the report. It runs no
 [`preStart` command](../../docs/configuration.md#start-commands-and-limits): create generated sources first. `composeHostDescription()`
 composes the host over an in-memory store exactly as a running host of that configuration does, so its records match
 `GET /_sim/api/preflight` of that host. Differences: operation modes are the source defaults (no `/_sim/` overrides).
@@ -99,12 +116,12 @@ complete preset holds: plug-in assemblies, types and steps, service endpoints, c
 or `createOwned` only when an exported step names a handler that no Solution holds. Otherwise the finding
 `PRESET_REGISTRATIONS_NOT_READ` (information) says that what the preset registers is not in the report. Declared `localServices` are probed on loopback; each instantiated storage and messaging provider is probed
 through its `preflight()` (see [storage providers](storage-providers.md#contract)); the portal is imported and the source
-graph is bound with the active deployment profile (the one pinned in the saved state, else the default), so a `pages`
+graph is bound with the active deployment profile (`--deployment-profile`, else the one pinned in the saved state, else the default), so a `pages`
 file or module that stops a start stops preflight as well (exit 2).
 
 `preflight(options)` from `paqvilo/mirage` returns the same report without exiting. It takes the `createSimulator`
 options (including `connections`, `secrets`, `canvas`, `dataverse`, `projectRoot` and `packs`; already loaded packs go
-in `loadedPacks`) plus `scenario`, `strict`, `env` and `preset`, and needs `sourceDir` or a non-empty `solutionRoots`.
+in `loadedPacks`) plus `selectedProfile` (a configured deployment profile), `scenario`, `strict`, `env` and `preset`, and needs `sourceDir` or a non-empty `solutionRoots`.
 It can also read a configuration: `config` and `site`, with an optional `profile`, or `projectFile`
 ([start a configured site or project](../../docs/public-api.md#start-a-configured-site-or-project)).
 Without either it throws `TypeError`: `preflight(options) requires sourceDir (the exported portal directory) or
@@ -176,7 +193,12 @@ at `behaviour` or above, else `unsupported`), else reported `missing`. A scenari
   },
   "sources": {
     "graphFingerprint": "…",
-    "portal": { "sourceDir": "…", "layout": "standard-yaml", "dataModel": "standard" },
+    "portal": {
+      "sourceDir": "…",
+      "layout": "standard-yaml",
+      "dataModel": "standard",
+      "platformFacts": {/* each fact: value, source, decides, settings, selects, infers */},
+    },
     "layers": [{ "index": 0, "solution": "InventedCore", "version": "1.0.0.0", "type": "xml", "input": "…" }],
   },
   "modules": [/* registry.list() records; an inventory record takes its source-graph node's level and reason */],
@@ -221,6 +243,14 @@ component renders, else its entry `dashboard:<Name>` keeps `inventory` with `MD_
 | `secret`      | A Secret environment variable (`ENVIRONMENT_VARIABLE_SECRET`); the [secret resolver](deployment-profiles.md#environment-variable-types-effective-values-and-secrets) satisfies it at run time and preflight never reads its value.                                                                                                                                          |
 | `unknown`     | A provider probe ended by the idle guard (`PROVIDER_PREFLIGHT_TIMEOUT`).                                                                                                                                                                                                                                                                                                    |
 
+Each [local correction](corrections.md) of the active profile is a `correction:<id>` row: `satisfied` when it applies, and
+`missing` with `CORRECTION_NOT_NEEDED`, `CORRECTION_SOURCE_CHANGED` or `CORRECTION_TARGET_MISSING` when it no longer
+matches the source. A correction that only a running Mirage can check, such as the roles of a contact, has no row.
+
+A declared environment variable or connection reference that any configured profile leaves
+[without a value](deployment-profiles.md#variables-and-connections-without-a-value) is a finding with those profiles and
+what reads it.
+
 A source that could not be loaded is a `solution-source:<hash>` row (hash of path and code, never of contents) whose
 `reason` is the loader code: `SOLUTION_ROOT_READ_FAILED`, `SOLUTION_ROOT_UNSUPPORTED`, `SOLUTION_FOLDER_READ_FAILED`,
 `SOLUTION_XML_READ_FAILED`, `SOLUTION_XML_TOO_LARGE`, `SOLUTION_XML_INVALID` (including a corrupt ZIP),
@@ -261,7 +291,8 @@ start with it. Its row names the path in `root`, and its `reason` says why: an a
 permission, a corrupt ZIP or a malformed manifest. A root that holds no Solution (`SOLUTION_ROOT_EMPTY`) is a warning; its
 row blocks only with a scenario or `--strict`.
 An unreachable local service declared `required: true` is `blocking` in every mode, even outside a scenario's scope.
-So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run. Other differences between the state
+So is `state:pack-rules`, a saved state with a rule that the loaded packs cannot run, and `state:datasets`, one
+whose datasets this start would change although the state does not say what they wrote. Other differences between the state
 and the packs are `diagnostics` ([changed packs and kept state](data-packs.md#changed-packs-and-kept-state)).
 Any other requirement is `blocking` only when it is in scope, not satisfied, and a scenario or `--strict` asks for
 blocking. Without a scenario every requirement is in scope; with one, unused unsupported features do not block.
@@ -275,7 +306,8 @@ absent, and a probe message names the variable or loopback origin, never its val
 ### Flow grants
 
 A `cloud-flow` row of a flow with Dataverse steps carries `details`, the grants its flow identity needs (a pack
-`flowIdentities` entry or a connection principal; a local user's roles cover them instead):
+`flowIdentities` entry or a connection principal; a local user's roles cover them instead). `mirage inspect` says for each
+activated flow [what else it needs](operations.md#what-an-exported-flow-needs):
 
 ```json
 {
@@ -288,10 +320,17 @@ A `cloud-flow` row of a flow with Dataverse steps carries `details`, the grants 
 }
 ```
 
-The list covers the row trigger's table, the tables each action reads or writes (lookup binds, `$expand` and FetchXML
+The list covers the row trigger's table, the tables each action reads or writes (lookup binds, related rows and the rows that activity parties bind, `$expand` and FetchXML
 tables, both sides of a relationship and its intersect table) and the messages of bound and unbound actions. Mocked and
-disabled actions need none. A table, relationship or action name that an expression decides is in `unresolved`. Grants
+disabled actions need none. A table, relationship, action name or whole row that only the run knows is in `unresolved`; a fixed
+expression and the inputs of a Compose are read. Grants
 that only the run can require (cascades, plug-ins) are not listed.
+
+`operations` is the full list, under which every action has its grants. `"onlyWhenMissing": ["create"]` marks the ones of it that only
+an "Update a row" without a row needs: the action creates the row when no row has the id. A project whose rows always exist may
+leave a marked operation out of its identity. `onlyWhenBound` marks in the same way what only a bind needs that an expression
+builds and that can be null. A bind needs `read` on the table of the
+bound row; explicit grants have no operation for Append and Append To.
 
 ### Exit codes
 

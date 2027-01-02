@@ -28,7 +28,7 @@ test('context import reuse ends at bootstrap: Solution data is reimported on rel
   assert.equal(app.store.snapshot().mappings.sample_item.entitySet, 'sample_after');
 });
 
-test('a context runtime honours a legacy deployment-profile override instead of its cached portal', async (t) => {
+test('a context runtime honours a deployment profile of the export instead of its cached portal', async (t) => {
   const fixture = await profileFixture(t);
   await fs.mkdir(path.join(fixture.sourceDir, 'deployment-profiles'));
   await fs.copyFile(

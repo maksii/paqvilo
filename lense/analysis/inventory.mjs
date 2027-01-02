@@ -4,7 +4,13 @@ import path from 'node:path';
 import YAML from '../yaml-lazy.mjs';
 import { createHash } from 'node:crypto';
 import { readLocalFileSync, realLocalPath, stripByteOrderMark, withRootAdmission } from '../local-file.mjs';
-import { componentPayload, componentContentSpan, componentIdentity, componentEnvelope } from '../portal-model.mjs';
+import {
+  componentPayload,
+  componentContentSpan,
+  componentIdentity,
+  componentEnvelope,
+  isExportedComponent,
+} from '../portal-model.mjs';
 import { COMPONENT_KINDS } from '../../mirage/lib/portal-component-types.mjs';
 import {
   readSolutionAssetEntries,
@@ -109,7 +115,7 @@ function parseComponent(state, text, file) {
     return;
   }
   const payload = componentPayload(text, file);
-  const fields = payload.value;
+  let fields = payload.value;
   const span = componentContentSpan(text);
   const envelope = componentEnvelope(text);
   const kind = COMPONENT_KINDS[Number(envelope?.powerpagecomponenttype)];
@@ -126,6 +132,8 @@ function parseComponent(state, text, file) {
     skip(state, file, 'unsupported-component-type');
     return;
   }
+  // An export leaves <content> out for a column without a value: the setting is there, with no value.
+  if (kind === 'sitesetting' && payload.status === 'absent' && isExportedComponent(text, file)) fields = {};
   if (!fields) {
     if (payload.status === 'invalid') {
       state.syntax.push({ file, line: 1, column: 1 });
@@ -136,8 +144,7 @@ function parseComponent(state, text, file) {
     skip(state, file, `component-payload-${payload.status}`);
     return;
   }
-  const start = span.contentStart;
-  const before = text.slice(0, start).split('\n');
+  const before = text.slice(0, span?.contentStart ?? 0).split('\n');
   const normalized = normalizeFields(fields);
   normalized.name ??= envelope.name;
   normalized.id = componentIdentity(text) ?? normalized.id;
