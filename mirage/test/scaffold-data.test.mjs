@@ -8,11 +8,12 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
-import { scaffoldDataCommand } from '../lib/data-generation.mjs';
+import { applyStartupDatasets, scaffoldDataCommand } from '../lib/data-generation.mjs';
 import { importSolutionData } from '../lib/solution-data.mjs';
 import { referencedTables, scaffoldData, scaffoldId } from '../lib/scaffold-data.mjs';
 import { schemaFieldIndex, schemaViolations, formatViolations } from '../lib/schema-validation.mjs';
 import { DataStore } from '../lib/data.mjs';
+import { createSimulator } from '../server.mjs';
 import YAML from '../../test/helpers/yaml.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -248,8 +249,119 @@ async function workspace(t) {
   return dir;
 }
 
+// @test-kind contract: a scaffold must not append rows missing the primary key of an edited mapping.
+test('a scaffold leaves an edited primary key intact and refuses rows that do not have it', async (t) => {
+  const dir = await workspace(t);
+  const source = await writePortal(path.join(dir, 'portal'));
+  const solution = await writeSolution(path.join(dir, 'solution'));
+  const state = path.join(dir, 'state.json');
+  const options = { state, source, solutionRoots: [solution] };
+  await scaffoldDataCommand({ ...options, rowsPerTable: 0 });
+  const saved = JSON.parse(await fs.readFile(state, 'utf8'));
+  Object.assign(saved.mappings.x_case, { idColumn: 'x_customid', userConfigured: true });
+  const before = JSON.stringify(saved);
+  await fs.writeFile(state, before);
+  await assert.rejects(scaffoldDataCommand(options), { code: 'DATASET_KEY_CONFLICT' });
+  assert.equal(await fs.readFile(state, 'utf8'), before);
+});
+
+test('a later scaffold prefers kept pack rows but never temporary or inactive rows, and leaves edited lookups alone', async (t) => {
+  const dir = await workspace(t);
+  const source = await writePortal(path.join(dir, 'portal'));
+  const solution = await writeSolution(path.join(dir, 'solution'));
+  const state = path.join(dir, 'state.json');
+  const options = { state, source, solutionRoots: [solution] };
+  await scaffoldDataCommand({ ...options, rowsPerTable: 1 });
+  const saved = JSON.parse(await fs.readFile(state, 'utf8'));
+  const category = (name, statecode) => ({ x_categoryid: scaffoldId('pack', name), x_name: name, statecode });
+  const permanent = category('Permanent', 0);
+  const datasets = {
+    session: { tables: { x_category: [category('Session', 0)] } },
+    catalog: { tables: { x_category: [category('Retired', 1), permanent] } },
+  };
+  const items = Object.keys(datasets).map((id) => ({ id, profile: id, temporary: id === 'session' }));
+  await applyStartupDatasets(saved, items, { packs: [{ id: 'sample', datasets }], records: {} });
+  const edited = { ...saved.tables.x_case[0].x_category, name: 'Local edit' };
+  saved.tables.x_case[0].x_category = edited;
+  await fs.writeFile(state, JSON.stringify(saved));
+  await scaffoldDataCommand(options);
+  const after = JSON.parse(await fs.readFile(state, 'utf8'));
+  const lookup = { id: permanent.x_categoryid, name: 'Permanent', logical_name: 'x_category' };
+  assert.deepEqual(
+    after.tables.x_case.map((row) => row.x_category),
+    [edited, lookup, lookup],
+  );
+});
+
 // Each case spawns the CLI in its own workspace; the process start dominates, so the cases run side by side.
 describe('data scaffold CLI portal resolution', { concurrency: true }, () => {
+  test('a fresh scaffold uses local startup files for lookup IDs and display names', async (t) => {
+    const dir = await workspace(t);
+    const source = await writePortal(path.join(dir, 'portal'));
+    await fs.writeFile(
+      path.join(source, 'web-pages', 'Home.webpage.yml'),
+      'adx_isroot: true\nadx_name: Home\nadx_partialurl: /\nadx_webpageid: 44444444-4444-4444-8444-444444444444\n',
+    );
+    await writeSolution(path.join(dir, 'solution'));
+    const config = path.join(dir, 'paqvilo.config.yml');
+    const state = path.join(dir, 'state.json');
+    const tables = { x_category: { columns: ['x_name', 'statecode'] } };
+    const hostedData = {
+      disabled: { file: 'disabled.json', tables, atStart: false },
+      missing: { file: 'missing.json', tables },
+      categories: { file: 'categories.json', tables },
+    };
+    const mirage = { solutionRoots: ['solution'], hostedData };
+    const site = { source: 'portal', environments: { dev: 'https://portal.example.test' }, mirage };
+    await fs.writeFile(config, JSON.stringify({ sourceRoot: '.', sites: { sample: site } }));
+    await fs.writeFile(path.join(dir, 'disabled.json'), 'not a dataset');
+    const categories = ['Closed', 'Red', 'Blue'].map((x_name, index) => ({
+      x_categoryid: scaffoldId('catalogue', x_name),
+      x_name,
+      statecode: index === 0 ? 1 : 0,
+    }));
+    const mappings = { x_category: { entitySet: 'x_categories', idColumn: 'x_categoryid', nameColumn: 'x_name' } };
+    await fs.writeFile(
+      path.join(dir, 'categories.json'),
+      JSON.stringify({ mappings, tables: { x_category: categories } }),
+    );
+    const args = ['--config', config, '--site', 'sample', '--env', 'dev', '--state', state];
+    await scaffoldCli(args);
+    const saved = JSON.parse(await fs.readFile(state, 'utf8'));
+    assert.deepEqual(
+      saved.tables.x_case.map((row) => row.x_category),
+      [1, 2, 1].map((i) => ({
+        id: categories[i].x_categoryid,
+        name: categories[i].x_name,
+        logical_name: 'x_category',
+      })),
+    );
+    assert.deepEqual(saved.provenance.datasetSlices, ['categories']);
+    for (const row of categories)
+      assert.ok(saved.tables.x_category.some((item) => item.x_categoryid === row.x_categoryid));
+    // Only a start may layer another file over rows that are already there.
+    await fs.writeFile(
+      path.join(dir, 'missing.json'),
+      JSON.stringify({ mappings, tables: { x_category: [{ ...categories[1], x_name: 'Changed' }] } }),
+    );
+    await scaffoldCli([...args, '--rows', '5']);
+    const kept = JSON.parse(await fs.readFile(state, 'utf8'));
+    assert.deepEqual(kept.provenance.datasetSlices, ['categories']);
+    assert.deepEqual(kept.tables.x_case[4].x_category, saved.tables.x_case[0].x_category);
+    const app = await createSimulator({ config, site: 'sample', stateFile: state, port: 0, watch: false });
+    try {
+      const { x_case: cases, x_category: rows } = app.store.state.tables;
+      assert.deepEqual(
+        cases.map((row) => row.x_category.id),
+        kept.tables.x_case.map((row) => row.x_category.id),
+      );
+      for (const row of categories)
+        assert.equal(rows.filter((item) => item.x_categoryid === row.x_categoryid).length, 1);
+    } finally {
+      await app.close();
+    }
+  });
+
   test('data scaffold preserves an explicit zero row count', async (t) => {
     const dir = await workspace(t);
     const source = await writePortal(path.join(dir, 'portal'));

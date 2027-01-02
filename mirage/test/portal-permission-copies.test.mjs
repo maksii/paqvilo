@@ -253,7 +253,7 @@ test('a preset of local rules under the exported grants leaves each site its cop
   assert.deepEqual(await runtime.open(), { contoso: 'x_a1 x_a2 x_b1', fabrikam: 'x_b1 x_b2' });
 });
 
-test('a site without copies in a state of an earlier release gets them once', async (t) => {
+test('a site that joins the state of one website gets its copies once', async (t) => {
   const { start, stateFile } = await fixture(t);
   let runtime = await start('contoso');
   await runtime.admin('contoso', 'DELETE', route('x_a1'));

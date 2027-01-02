@@ -455,3 +455,128 @@ test('a date picker part built in the browser is its column on both targets', as
     assert.notEqual((await owner('#sample_other_datepicker_description', mirage))[0], 'exact', `mirage=${mirage}`);
   }
 });
+
+test("Mirage's own form record names the form of a generic wrapper, on Mirage pages only", async (t) => {
+  const page = await browser.page(t);
+  await page.route('http://127.0.0.1:11892/**', (route) =>
+    route.fulfill({ contentType: 'text/html', body: '<iframe id="modal"></iframe>' }),
+  );
+  await page.goto('http://127.0.0.1:11892/');
+  const frame = await navigateFrame(page, '#modal', '/_portal/modal-form-template-path/site');
+  await frame.locator('body').waitFor();
+  const forms = [
+    { id: 'entry-form', kind: 'basic-form', entity: 'sample_entry', formXml: { id: 'entry-xml', name: 'Entry' } },
+    { id: 'other-form', kind: 'basic-form', entity: 'sample_entry', formXml: { id: 'other-xml', name: 'Other' } },
+    {
+      id: 'wizard',
+      kind: 'advanced-form',
+      configuredEntities: ['sample_entry', 'sample_child'],
+      formLayouts: [
+        { id: 'step-one', entity: 'sample_entry', name: 'First step' },
+        { id: 'step-two', entity: 'sample_child', name: 'Second step' },
+      ],
+    },
+    {
+      id: 'same-table',
+      kind: 'advanced-form',
+      configuredEntities: ['sample_child'],
+      formLayouts: [
+        { id: 'child-one', entity: 'sample_child', name: 'First form', stepIds: ['step-a', 'step-c'] },
+        { id: 'child-two', entity: 'sample_child', name: 'Second form', stepIds: ['step-b'] },
+      ],
+    },
+  ];
+  const scope = { documentId: 'modal-document', frameId: 'modal', uiEpoch: 1, sourceRevision: 'source' };
+  const read = new Function(
+    'data',
+    `return (${observePortalNode.toString()})(document.querySelector(data.selector),data.options);`,
+  );
+  const script = (text) => `<script type="application/json" data-paqvilo-mirage-form-config>${text}</script>`;
+  const record = (formId, kind = 'entityform', stepId = null) =>
+    script(JSON.stringify({ kind, formId, stepId, fields: [] }));
+  const emptyLayout = (table) =>
+    `<span data-form-layout='{"Id":"00000000-0000-0000-0000-000000000000","EntityName":"${table}"}'></span>`;
+  const basic = (records, { wrapper = 'EntityFormControl', inner = '' } = {}) =>
+    `<div id="${wrapper}">${records}<div id="EntityFormPanel"><div id="${wrapper}_EntityFormView">${emptyLayout('sample_entry')}<input id="title" name="title">${inner}</div></div></div>`;
+  const multistep = (records) =>
+    `<div id="WebFormControl">${records}<div id="WebFormControl_ProgressIndicator"><span id="step">1</span></div><div id="WebFormPanel"><div id="EntityFormView">${emptyLayout('sample_child')}<input id="title" name="title"></div></div></div>`;
+  const observe = async (body, { mirage = true, selector = '#title' } = {}) => {
+    await frame.evaluate((html) => (document.body.innerHTML = html), body);
+    const packet = await frame.evaluate(read, {
+      selector,
+      options: { scope, bindings: { forms, columns: [], mirage }, sourceRefs: [] },
+    });
+    return {
+      enclosing: packet.facts.filter((fact) => fact.dimension === 'enclosing').map((fact) => fact.binding.key),
+      conflicts: packet.facts.filter((fact) => fact.kind === 'binding-conflict').map((fact) => fact.reason),
+      reasons: packet.availability.map((item) => item.reason),
+    };
+  };
+  const named = ['form:entry-xml', 'table:sample_entry', 'basic-form:entry-form'];
+
+  assert.deepEqual((await observe(basic(record('entry-form')))).enclosing, named);
+  assert.deepEqual((await observe(basic(record('{ENTRY-FORM}')))).enclosing, named, 'an ID is compared without case');
+  const hosted = await observe(basic(record('entry-form')), { mirage: false });
+  assert.deepEqual(hosted.enclosing, ['table:sample_entry'], "a hosted page's own script names no form");
+  assert.deepEqual(hosted, await observe(basic(''), { mirage: false }));
+  for (const text of ['{invalid', 'x'.repeat(1048577)])
+    assert.deepEqual(await observe(basic(script(text)), { mirage: false }), hosted);
+
+  const wizard = await observe(multistep(record('wizard', 'webform')));
+  assert.deepEqual(wizard.enclosing, ['form:step-two', 'table:sample_child', 'advanced-form:wizard']);
+  const progress = await observe(multistep(record('wizard', 'webform')), { selector: '#step' });
+  assert.ok(progress.enclosing.includes('advanced-form:wizard'));
+  assert.ok(
+    !(await observe(multistep(record('wizard', 'webform')), { mirage: false })).enclosing.includes(
+      'advanced-form:wizard',
+    ),
+  );
+
+  // Two steps on one table: the step Mirage rendered names its FormXml, a step without one names none.
+  for (const [stepId, stepForm] of [
+    ['step-a', ['form:child-one']],
+    ['{STEP-B}', ['form:child-two']],
+    ['step-c', ['form:child-one']],
+    ['step-without-form', []],
+    [null, []],
+  ])
+    assert.deepEqual(
+      (await observe(multistep(record('same-table', 'webform', stepId)))).enclosing,
+      [...stepForm, 'table:sample_child', 'advanced-form:same-table'],
+      String(stepId),
+    );
+  assert.deepEqual(
+    (await observe(multistep(record('wizard', 'webform', 'step-without-form')))).enclosing,
+    ['table:sample_child', 'advanced-form:wizard'],
+    "a step without a FormXml does not borrow another step's",
+  );
+
+  const unnamed = async (body, reason) => {
+    const result = await observe(body);
+    assert.deepEqual([result.enclosing, result.conflicts], [[], []], reason);
+    assert.ok(result.reasons.includes(reason), `${reason}: ${result.reasons}`);
+  };
+  await unnamed(basic(record('not-exported')), 'nearest-component-definition-missing');
+  await unnamed(basic(record('entry-form') + record('other-form')), 'ambiguous-rendered-component-id');
+  for (const text of [
+    '{invalid',
+    'null',
+    '{}',
+    '{"kind":"entityform"}',
+    '{"kind":"constructor","formId":"entry-form"}',
+    JSON.stringify({ kind: 'entityform', formId: 'entry-form', padding: 'x'.repeat(1048576) }),
+  ])
+    await unnamed(basic(script(text)), 'invalid-rendered-form-record');
+
+  const typed = { wrapper: 'EntityFormControl_entryform' };
+  assert.deepEqual((await observe(basic(record('entry-form'), typed))).enclosing, named);
+  for (const body of [basic(record('other-form'), typed), basic(record('wizard', 'webform'))])
+    assert.deepEqual((await observe(body)).conflicts, ['conflicting-rendered-form-identifiers']);
+
+  const nested = basic('', { inner: `<div id="ReadOnlyFormView_sample_entry">${record('other-form')}</div>` });
+  assert.deepEqual(
+    (await observe(nested)).enclosing,
+    ['table:sample_entry'],
+    "a record deeper in the form is not the wrapper's own",
+  );
+});

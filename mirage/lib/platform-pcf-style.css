@@ -1,0 +1,22 @@
+/* Toolkit-authored equivalent of the general rules in the platform's control stylesheet, which every page links. They
+   also reach the markup of a site: a class that begins with "check-" or "checkbox-" gets the box of a control's tick.
+   The rules of the multi-select control are in platform-msos.css; those of controls that are not simulated are left out. */
+.flexbox {
+  display: flex;
+  width: 100%;
+}
+[class*='checkMark-'],
+[class^='check-'],
+[class^='checkbox-'] {
+  box-sizing: border-box;
+  display: flex !important;
+  align-items: center;
+  justify-content: center;
+  width: 42px !important;
+  height: 42px !important;
+  border: none !important;
+  cursor: pointer;
+}
+.ms-Label {
+  background-color: transparent !important;
+}

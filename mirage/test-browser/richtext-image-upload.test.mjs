@@ -80,7 +80,6 @@ async function open(
       // The Web API answers of the recorded site.
       observed: {
         webApiInnerError: 'all-errors',
-        webApiMutationPermissionText: 'table',
         webApiWriteResponse: 'portal-empty-204',
         evidence: 'Invented observation',
       },

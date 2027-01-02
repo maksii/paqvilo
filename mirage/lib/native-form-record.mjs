@@ -2,15 +2,44 @@
 import { canonicalId, componentError, scalarValue, fieldOf, truthy } from './native-component-settings.mjs';
 import { nativeControlKind } from './native-form-fields.mjs';
 
+const savedStep = (session, stepId) =>
+  session?.history.find((entry) => canonicalId(entry.stepId) === canonicalId(stepId));
+
 export function sessionRecord(session, stepId) {
-  return session?.history.find((entry) => canonicalId(entry.stepId) === canonicalId(stepId))?.recordId ?? null;
+  return savedStep(session, stepId)?.recordId ?? null;
+}
+/** The steps this session saved before `stepId` (every saved step when it has not saved that one). */
+function stepsSavedBefore(session, stepId) {
+  const history = session?.history ?? [];
+  const index = history.findIndex((entry) => canonicalId(entry.stepId) === canonicalId(stepId));
+  return index >= 0 ? history.slice(0, index) : history;
 }
 /** The record of the step saved before `stepId` (or the latest saved step) in this session. */
 function previousSessionRecord(session, stepId) {
-  const history = session?.history ?? [];
-  const index = history.findIndex((entry) => canonicalId(entry.stepId) === canonicalId(stepId));
-  const earlier = index >= 0 ? history.slice(0, index) : history;
-  return [...earlier].reverse().find((entry) => entry.recordId)?.recordId ?? null;
+  return [...stepsSavedBefore(session, stepId)].reverse().find((entry) => entry.recordId)?.recordId ?? null;
+}
+/** What the first step of the session saved ({ stepId, recordId, entity, inserts }), for a step after it; else null. */
+function firstSavedStep(session, schema) {
+  const [first] = stepsSavedBefore(session, schema.stepId);
+  return first?.recordId ? first : null;
+}
+/**
+ * The row an insert step edits instead of making one: the row it saved already, or the one of an inserting first step on
+ * the same table (recorded 2027-01-02, two runs each on two hosted sites, with Edit Existing Record Permitted on).
+ */
+export function insertStepRecord(session, schema) {
+  const own = sessionRecord(session, schema.stepId);
+  if (own) return own;
+  const first = firstSavedStep(session, schema);
+  const sameTable = first?.inserts && canonicalId(first.entity) === canonicalId(schema.entity);
+  const permitted = String(fieldOf(schema.metadata ?? {}, 'editexistingrecordpermitted') ?? true);
+  return sameTable && !/^(?:false|0)$/i.test(permitted) ? first.recordId : null;
+}
+/** A query parameter of a multistep form page; the letter case of its name does not matter. */
+function stepParameter(params, name) {
+  if (params[name] != null) return params[name];
+  const wanted = name.toLowerCase();
+  return Object.entries(params).find(([key]) => key.toLowerCase() === wanted)?.[1];
 }
 
 export const FORM_MODE = { insert: 100000000, edit: 100000001, readOnly: 100000002 };
@@ -34,16 +63,21 @@ export const FORM_MODE = { insert: 100000000, edit: 100000001, readOnly: 1000000
   if (schema.recordId) return { mode, id: schema.recordId };
   if (kind === 'webform') {
     // A step already saved in this session is edited rather than inserted again.
-    const own = sessionRecord(session, schema.stepId);
-    if (own) return { mode: mode === FORM_MODE.insert ? FORM_MODE.edit : mode, id: own };
-    if (mode === FORM_MODE.insert) return { mode, id: null };
+    // No parameter names a session's row (queryName ''), so a redirect keeps another row's ID of the address as it is.
+    if (mode === FORM_MODE.insert) {
+      const id = insertStepRecord(session, schema);
+      return id ? { mode: FORM_MODE.edit, id, queryName: '' } : { mode, id: null };
+    }
+    // Previous can return to a read-only step that showed the first step's row from another table.
+    const own = savedStep(session, schema.stepId);
+    if (own?.recordId) return { mode, id: own.recordId, entity: own.entity, queryName: '' };
     // WebForm.cs: a later step whose source is "Result From Previous Step" (or
     // that declares no source) edits the record saved by the previous step.
     const sourceType = Number(fieldOf(component, 'entitysourcetype') ?? 100000003);
     if (sourceType === 100000003) {
       const sourceStep = fieldOf(component, 'entitysourcestep');
       const previous = sourceStep ? sessionRecord(session, sourceStep) : previousSessionRecord(session, schema.stepId);
-      return { mode, id: previous ?? params.id ?? null, queryName: 'id' };
+      return previous ? { mode, id: previous, queryName: '' } : { mode, id: params.id ?? null, queryName: 'id' };
     }
   }
   if (mode === FORM_MODE.insert) return { mode, id: null };
@@ -86,17 +120,15 @@ export const FORM_MODE = { insert: 100000000, edit: 100000001, readOnly: 1000000
       return { mode: FORM_MODE.insert, id: null, createOnNull: true };
     return { mode, id, sourceType };
   }
-  const id = params[queryName] ?? (modal ? params.id : undefined) ?? (kind === 'webform' ? params.id : undefined);
-  // An advanced form step whose own parameter is absent binds the page's `id` (the step reached by Next keeps it).
-  const own = params[queryName] != null;
-  const fallback = kind === 'webform' && !own && id != null;
-  return {
-    mode,
-    id: id ?? null,
-    queryName,
-    ...(fallback ? { idFallback: true } : {}),
-    ...(kind === 'webform' && own ? { ownParameter: true } : {}),
-  };
+  if (kind !== 'webform') return { mode, id: params[queryName] ?? (modal ? params.id : undefined) ?? null, queryName };
+  const named = stepParameter(params, queryName);
+  if (named != null) return { mode, id: named, queryName, ownParameter: true };
+  // A step whose own parameter is absent binds the page's `id` (the step reached by Next keeps it).
+  const pageId = stepParameter(params, 'id');
+  if (pageId != null) return { mode, id: pageId, queryName, idFallback: true };
+  // Without an ID the step takes the row of the session's first step, also when it is in another table (`entity`).
+  const first = firstSavedStep(session, schema);
+  return first ? { mode, id: first.recordId, entity: first.entity, queryName: '' } : { mode, id: null, queryName };
 }
 
 /** The lookup field and value a form's Set Entity Reference query parameter supplies, or null. */

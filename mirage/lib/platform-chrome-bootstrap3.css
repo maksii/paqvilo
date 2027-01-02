@@ -1,0 +1,132 @@
+/* Toolkit-authored: what only the preform bundle of a Bootstrap 3 site has, or has with another value than that of a
+   Bootstrap 5 site. Served after platform-chrome.css on a Bootstrap 3 site; captured styles replace both. */
+/* The left progress column of a multistep form (2027-01): a tablet stacks it above the form, a wider page keeps it on
+   the left also in a right-to-left language. */
+@media (min-width: 768px) and (max-width: 991.98px) {
+  html[dir='ltr'] .div-left {
+    float: none !important;
+  }
+  html[dir='rtl'] .div-left {
+    margin-right: auto;
+    float: none !important;
+  }
+}
+@media (min-width: 992px) {
+  html[dir='rtl'] .div-left {
+    float: left !important;
+  }
+}
+@media (min-width: 768px) and (max-width: 991.98px) {
+  html[dir] .progress:is(.left, .right) {
+    float: none;
+  }
+  html[dir='rtl'] .progress.left {
+    margin-right: auto;
+  }
+  html[dir='rtl'] .progress.right {
+    right: 0;
+  }
+  div.div-left.col-md-push-10 {
+    left: 0;
+  }
+}
+@media (min-width: 992px) {
+  html[dir='rtl'] .progress.left {
+    float: left;
+  }
+  html[dir='rtl'] .progress.right {
+    right: 0;
+  }
+}
+html[dir='rtl'] .col-md-push-10.div-right {
+  right: 0;
+}
+/* The steps of a progress list stand beside each other as floats; a phone stacks those above or below the form. */
+ol.progress:where(.list-group.top, .list-group.bottom) {
+  display: block;
+}
+html[dir] ol.progress:is(.top, .bottom) li {
+  float: inline-start;
+}
+@media (max-width: 767px) {
+  html[dir] ol.progress:is(.left, .right) li {
+    float: inline-start;
+  }
+  ol.progress:is(.top, .bottom) li {
+    float: none !important;
+  }
+  .page-header > .pull-right {
+    float: none !important;
+    margin: 0 0 20px !important;
+  }
+}
+.crmEntityFormView .cell input[type='text'],
+.crmEntityFormView .cell select,
+.crmEntityFormView .cell textarea {
+  width: 100%;
+}
+label.control-label.required {
+  word-break: break-all;
+}
+label.control-label.required:before {
+  content: '* ';
+  color: red;
+  white-space: nowrap;
+}
+.close {
+  opacity: 0.6;
+}
+.dropdown-menu > .active > a,
+.dropdown-menu > li > a:is(:hover, :focus) {
+  padding: 1px 18px;
+  border: 2px solid rgba(0, 0, 0, 0.15);
+}
+.entity-associate .selected-records .item {
+  margin-right: 10px;
+  margin-bottom: 10px;
+  cursor: default;
+}
+.entity-associate .selected-records .item .remove {
+  cursor: pointer;
+}
+.entity-lookup .selected-records .item .name {
+  cursor: default;
+}
+html[dir] .entity-lookup .selected-records .item .name {
+  padding-inline-end: 8px;
+}
+.content-panel > .panel-heading :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.content-panel > .panel-heading img {
+  vertical-align: baseline;
+}
+.content-panel .list-group-item .list-group-item-heading,
+.content-panel .panel-body p:last-child,
+.content-panel .panel-body > .alert:last-child {
+  margin-bottom: 0;
+}
+.retrygenericdiv {
+  width: 4px;
+  height: 2px;
+  margin-left: -9px;
+}
+.alert-danger {
+  background-color: #f9f1f1 !important;
+}
+.btn-default:focus {
+  color: #000;
+}
+.label-default {
+  background-color: #666 !important;
+}
+.navbar-toggle .icon-bar {
+  border: 1px solid #fff;
+}
+.crmEntityFormView .cell.crmquickform-cell .info {
+  color: #333;
+}
+html[dir] ol.progress li span.glyphicon.glyphicon-ok {
+  padding-inline-start: 10px;
+}

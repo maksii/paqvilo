@@ -84,17 +84,20 @@ test('a step reached by Next whose own parameter is absent renders empty, bound 
   assert.match(html, /window\.stepScript=1;/);
 });
 
-// @test-kind unproven: not captured: a step reached by Next whose page id names a row of its own table keeps rendering that row, and one whose own parameter names a missing row keeps the earlier not-found text
-test('a step reached by Next keeps its record and its not-found message', async () => {
+// @test-kind unproven: not captured: a step reached by Next whose own parameter is absent and whose page id names a row of its own table
+test('a step reached by Next keeps the record of the page id', async () => {
   const existing = await reachedByNext({ id: PRESENT });
   assert.match(existing.html, /Saved note/);
   assert.doesNotMatch(existing.html, /<input[^>]*id="note"[^>]*readonly/);
   assert.match(existing.html, /id="NextButton"/);
   assert.equal(hiddenValue(existing.html, 'EntityID'), PRESENT);
-  const missing = await reachedByNext({ fid: ABSENT });
-  assert.equal(missing.redirect, null);
-  assert.match(missing.html, new RegExp(`Entity &#39;answer&#39; With Id = ${ABSENT} Does Not Exist`));
-  assert.doesNotMatch(missing.html, /<input[^>]*id="note"/);
+});
+
+// @test-kind observation: recorded 2027-01-02 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each, on a step whose parameter is `id`
+test('a step reached by Next whose own parameter names no row is an empty form control', async () => {
+  const { html, redirect } = await reachedByNext({ fid: ABSENT });
+  assert.equal(redirect, null);
+  assert.equal(html, '<!--pp-native-form--><div id="WebFormControl_survey"></div>');
 });
 
 for (const [name, params] of [

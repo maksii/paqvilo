@@ -1,5 +1,6 @@
 // One browser can visit many configured origins. Each gets its own sources, baseline and controls,
 // but interception is installed once per tab so CDP handlers cannot race to answer one request.
+import { hostedCorrections } from './hosted-corrections.mjs';
 import { OverlaySession } from './session.mjs';
 import { interceptOrigins } from './intercept.mjs';
 import { createInspectionProvenanceTransport } from './inspection-provenance-transport.mjs';
@@ -43,6 +44,7 @@ async function initializeDevelopmentTarget(origin, context) {
   const cfg = developmentTargetConfig(context.configs, origin, context.devTargets);
   const log = context.log;
   const session = await OverlaySession.create(cfg);
+  cfg.localCorrections = await hostedCorrections(cfg);
   session.provenanceSlot = context.provenance.slot;
   session.domProvenanceSlot = context.provenance.domSlot;
   // A script the page runs that is byte for byte a script of the export is followed to that file, whoever served it.

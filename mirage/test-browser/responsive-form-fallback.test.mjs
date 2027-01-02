@@ -78,18 +78,14 @@ test('readonly values and labels remain readable without editable borders or sel
   const facts = await page.evaluate(() => ({
     labels: [...document.querySelectorAll('.info label')].map((n) => Number(getComputedStyle(n).fontWeight)),
     controls: [...document.querySelectorAll('.form-control')].map((n) => ({
-      border: getComputedStyle(n).borderColor,
+      border: getComputedStyle(n).borderWidth,
       background: getComputedStyle(n).backgroundColor,
     })),
     appearance: getComputedStyle(document.querySelector('select')).appearance,
     resize: getComputedStyle(document.querySelector('textarea')).resize,
   }));
   assert.ok(facts.labels.every((weight) => weight >= 600));
-  assert.ok(
-    facts.controls.every(
-      (control) => control.border === 'rgba(0, 0, 0, 0)' && control.background === 'rgba(0, 0, 0, 0)',
-    ),
-  );
+  assert.ok(facts.controls.every((control) => control.border === '0px' && control.background === 'rgba(0, 0, 0, 0)'));
   assert.equal(facts.appearance, 'none');
   assert.equal(facts.resize, 'none');
   // The editable state is read directly: a timed fill reports its own deadline, not the field, on a busy host.
@@ -111,7 +107,8 @@ test('ordered step indicators expose every label and wrap vertically on narrow s
             const r = n.getBoundingClientRect();
             return {
               height: r.height,
-              overflow: getComputedStyle(n).overflow,
+              // Bootstrap's .progress hides what does not fit, online as well: nothing may be cut.
+              cut: n.scrollWidth > n.clientWidth || n.scrollHeight > n.clientHeight,
               items: [...n.children].map((c) => {
                 const a = c.getBoundingClientRect();
                 return { x: a.x, y: a.y, height: a.height, bottom: a.bottom };
@@ -122,7 +119,7 @@ test('ordered step indicators expose every label and wrap vertically on narrow s
         );
         for (const list of lists) {
           assert.ok(list.height > 16);
-          assert.equal(list.overflow, 'visible');
+          assert.equal(list.cut, false);
           assert.ok(list.items.every((item) => item.bottom <= list.bottom + 1));
         }
         for (const list of lists.slice(0, 2)) {

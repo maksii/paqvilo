@@ -97,7 +97,7 @@ test('observed listed join keys are checked as columns', async (t) => {
 });
 
 test('observed structural join keys and ignored name attributes admit what the hosted portal admitted', async (t) => {
-  const query = await portal(t, { webApiFetchJoinFields: 'structural', webApiFetchNameAttributes: 'ignored' });
+  const query = await portal(t, { webApiFetchJoinFields: 'structural' });
   const joined = await query(join);
   assert.equal(joined.status, 200);
   assert.equal(joined.row['b.label'], 'Main');
@@ -119,8 +119,7 @@ test('observed structural join keys and ignored name attributes admit what the h
 
 // @test-kind observation: a hosted Power Pages site (2026-12-05, three captures of each query) answered a Web API FetchXML attribute naming a virtual display column (<lookup>name, statecodename) with 200, no property for it and a context URL that does not name it, whether or not Webapi/<table>/fields lists the name; a condition or an order on the name answered 200 when the list names it and 403 90040101 when it does not
 test('ignored name attributes return no value and stay out of the context URL, listed or not', async (t) => {
-  const observed = { webApiFetchNameAttributes: 'ignored' };
-  const unlisted = await portal(t, observed);
+  const unlisted = await portal(t);
   for (const name of ['deckidname', 'statecodename']) {
     const named = await unlisted(`<attribute name="title"/><attribute name="${name}"/>`);
     assert.equal(named.status, 200, name);
@@ -135,7 +134,7 @@ test('ignored name attributes return no value and stay out of the context URL, l
     assert.equal(refused.status, 403, body);
     assert.equal(refused.code, '90040101', body);
   }
-  const listed = await portal(t, observed, 'cardid,title,deckid,deckidname');
+  const listed = await portal(t, undefined, 'cardid,title,deckid,deckidname');
   const named = await listed('<attribute name="title"/><attribute name="deckidname"/>');
   assert.equal(named.status, 200);
   assert.equal(named.context, 'cards(cardid,title)');
@@ -178,11 +177,35 @@ test('a name attribute with an alias or of a linked table needs a listing', asyn
   assert.equal((await listed(linked)).row['same.deckidname'], 'Main');
 });
 
-// @test-kind contract: observed.webApiFetchNameAttributes is accepted without an effect: no recorded site returns a listed name attribute
-test('the former value checked returns no listed name column either', async (t) => {
-  const query = await portal(t, { webApiFetchNameAttributes: 'checked' }, 'cardid,title,deckid,deckidname');
-  const named = await query('<attribute name="title"/><attribute name="deckidname"/>');
-  assert.equal(named.status, 200);
-  assert.equal(named.context, 'cards(cardid,title)');
-  assert.equal(Object.hasOwn(named.row, 'deckidname'), false);
+// @test-kind unproven: assumes that the display column of a choice in a link-entity follows the rule recorded for the queried table (200, no value, no listing needed); no hosted site was asked for one in a link, where 200 with the label and 403 90040101 for an unlisted name are possible too
+test('the display column of a choice in a link is accepted without a value, listed or not', async (t) => {
+  const link = (attributes) =>
+    `<link-entity name="card" from="cardid" to="cardid" alias="same">${attributes}</link-entity>`;
+  const body = link('<attribute name="title"/><attribute name="statecodename"/>');
+  for (const fields of ['cardid,title', 'cardid,title,statecodename']) {
+    const answer = await (await portal(t, undefined, fields))(body);
+    assert.equal(answer.status, 200, fields);
+    assert.deepEqual(
+      Object.keys(answer.row).filter((key) => key.startsWith('same.') && !key.includes('@')),
+      ['same.title'],
+      fields,
+    );
+  }
+});
+
+// @test-kind unproven: a name attribute with an alias, and a condition on a name in a link, are not recorded; the list decides, as for the condition recorded on the queried table, and a column that Dataverse has is never answered as unknown
+test('the display column of a choice with an alias or in a condition needs a listing', async (t) => {
+  const condition = '<filter><condition attribute="statecodename" operator="not-null"/></filter>';
+  const bodies = [
+    '<attribute name="statecodename" alias="shown"/>',
+    condition,
+    `<link-entity name="card" from="cardid" to="cardid" alias="same">${condition}</link-entity>`,
+  ];
+  const unlisted = await portal(t);
+  for (const body of bodies) {
+    const { status, code } = await unlisted(body);
+    assert.deepEqual([status, code], [403, '90040101'], body);
+  }
+  const listed = await portal(t, undefined, 'cardid,title,statecodename');
+  for (const body of bodies) assert.equal((await listed(body)).status, 200, body);
 });

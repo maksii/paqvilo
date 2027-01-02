@@ -7,10 +7,11 @@ import { assertSelectExpandText } from './dataverse-route-options.mjs';
 // Upload sessions live in memory, so a restart drops in-flight uploads.
 // Bytes: with a storage route (setFileStorage, set by dataverse-storage-routing.mjs) entries keep `key` (files/<fileId>) and the
 // provider holds the bytes; without one they stay in state JSON as base64 `data`.
-import { randomBytes, createHmac, timingSafeEqual, randomInt } from 'node:crypto';
+import { randomBytes, createHash, createHmac, timingSafeEqual, randomInt } from 'node:crypto';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { underPlatformMessage } from './plugin-operation-context.mjs';
 import { DataError } from './data-error.mjs';
+import { releaseBody } from './storage-provider.mjs';
 import {
   canonicalKey,
   contextUrl,
@@ -118,7 +119,7 @@ function assertCommittable(kind, def, blocks, total, received) {
   assertSize(kind, maxBytes(kind, def), received);
 }
 function restartSession(session) {
-  Object.assign(session, { received: 0, chunks: new Map(), fileId: undefined, key: undefined });
+  Object.assign(session, { received: 0, chunks: new Map(), joined: null, fileId: undefined, key: undefined });
 }
 // CSDL for the six actions, so $metadata lists their parameters and response types.
 const CSDL = {
@@ -787,6 +788,19 @@ export function createThroughPipeline(api, c, logical, data) {
 const sessionsByApi = new WeakMap();
 const sasInlineByApi = new WeakMap();
 
+/**
+ * The storage keys of the open upload sessions. After a refused commit the blocks of a session are in objects that no row names:
+ * the sweep (dataverse-storage-routing.mjs) keeps them while the session can still commit them.
+ */
+export function openUploadKeys(api) {
+  const keys = new Set();
+  for (const { mode, key, rest } of sessionsByApi.get(api)?.values() ?? []) {
+    if (mode === 'download') continue;
+    for (const held of [key, rest?.key]) keys.add(held);
+  }
+  return keys;
+}
+
 // In-memory only: a reset ends every open upload and download session. Files already stored on rows are kept.
 export function reset(api) {
   sessionsByApi.get(api)?.clear();
@@ -980,6 +994,32 @@ export function install(api) {
     if (session) session.touchedAt = clock();
     return session;
   };
+  // Ends what a session has received, by `end`. A change set that is taken back, as one that starts again after a wait for a
+  // row (data.mjs startAgainAfterWait), finds the session as it was before its first commit.
+  const endUpload = (token, session, end) => {
+    const { key, rest } = session;
+    const dropRest = () => rest && storage()?.released([rest.key]);
+    const inTransaction = store.inTransaction();
+    if (inTransaction && !session.before) {
+      const before = { ...session };
+      session.before = before;
+      // The sweep keeps what an open session names (openUploadKeys), and this one names it again after a rollback.
+      const unhold = [key, rest?.key].filter(Boolean).map((held) => hold(held));
+      const settle = () => {
+        session.before = null;
+        for (const release of unhold) release();
+      };
+      store.onRollback(() => {
+        sessions.set(token, Object.assign(session, before));
+        settle();
+      });
+      store.onCommit(settle);
+    }
+    session.rest = null;
+    end();
+    if (inTransaction) store.onCommit(dropRest);
+    else dropRest();
+  };
   // Note and attachment sessions follow the organization attachment rule (Base64 length); file and image columns follow MaxSizeInKB.
   const assertSessionSize = (session, size) =>
     session.role
@@ -1082,7 +1122,9 @@ export function install(api) {
   // <column>id in the Target, and one over another image sends no message and leaves the row version and modifiedon.
   // Every other route takes a new row version and modifiedon.
   const placeOn = (c, mapping, { id, column, kind, entry, fileId, messages = false }) =>
-    writeFiles((released) => {
+    writeFiles(async (released) => {
+      // The row is edited where it is, so a change of it during the wait would be a conflict.
+      await store.claimRows([[mapping.logicalName, id]], { readsAgain: true });
       const row = recordOf(store, mapping, id);
       if (messages && (kind === 'file' || row[column] == null)) {
         filesOf(store)[fileId] = entry;
@@ -1125,30 +1167,109 @@ export function install(api) {
   // ponytail: blocks of a session that expires or is reset stay in the provider's staging area, and the joined bytes of a
   // refused commit under their own key, which no row names; clear staging by age in
   // the provider if abandoned uploads pile up.
-  const stageBlock = async (session, blockId, body) => {
-    if (!routed(session.key)) return session.blocks.set(blockId, body);
-    const provider = providerOf(session.key);
-    await awaitStored(
-      () => provider.put(session.key, body, { blockId }),
+  const stagePart = (session, blockId, body) =>
+    awaitStored(
+      () => providerOf(session.key).put(session.key, body, { blockId }),
       () => failedWrite(session.entity ?? null, session.id ?? null, session.key),
     );
+  // Stages blocks again from the object `key`, which holds their bytes in this order.
+  const stageFrom = async (session, key, blocks) => {
+    let start = 0;
+    for (const [blockId, length] of blocks) {
+      const range = { start, end: start + length - 1 };
+      start += length;
+      const bytes = length ? await readStoredBytes(api, { key }, range) : Buffer.alloc(0);
+      await stagePart(session, blockId, bytes);
+    }
+  };
+  // A refused commit leaves a session its blocks. The provider has used them up, so each is staged again: the listed ones from
+  // the joined bytes, the others from the object that setAside made.
+  const stageAgain = async (session) => {
+    const { joined, rest } = session;
+    if (joined) await stageFrom(session, session.key, joined.blocks);
+    if (rest) await stageFrom(session, rest.key, rest.blocks);
+    forgetJoined(session);
+  };
+  const forgetJoined = (session) => {
+    const { rest } = session;
+    Object.assign(session, { joined: null, rest: null });
+    if (rest) storage()?.released([rest.key]);
+  };
+  const commitStaged = (session, blocks, options) =>
+    awaitStored(
+      () =>
+        providerOf(session.key).commit(
+          session.key,
+          blocks.map(([blockId]) => blockId),
+          options,
+        ),
+      () => failedWrite(session.entity ?? null, session.id ?? null, session.key),
+    );
+  // A provider's commit drops the staged blocks that its list does not name, and a refused commit must leave them too. Only a
+  // commit makes staged bytes readable, so all blocks are committed once, the others copied to an object of their own, and
+  // the listed ones staged again for the commit that the client asked for.
+  const setAside = async (session, listed, others) => {
+    const sizeOfAll = (blocks) => blocks.reduce((total, [, length]) => total + length, 0);
+    const blocks = [...listed, ...others];
+    await commitStaged(session, blocks);
+    session.joined = { blocks };
+    const key = `${session.key}-rest`;
+    const provider = providerOf(key);
+    const start = sizeOfAll(listed);
+    const length = sizeOfAll(others);
+    const copy = async () => {
+      if (!length) return provider.put(key, Buffer.alloc(0));
+      const { body } = await provider.get(session.key, { range: { start, end: start + length - 1 } });
+      try {
+        return await provider.put(key, body);
+      } finally {
+        releaseBody(body);
+      }
+    };
+    const unhold = hold(key);
+    try {
+      await awaitStored(copy, () => failedWrite(session.entity ?? null, session.id ?? null, key));
+      session.rest = { key, blocks: others };
+    } finally {
+      unhold();
+    }
+    session.joined = { blocks: listed };
+    await stageFrom(session, session.key, listed);
+  };
+  const stageBlock = async (session, blockId, body) => {
+    if (!routed(session.key)) return session.blocks.set(blockId, body);
+    await stageAgain(session);
+    await stagePart(session, blockId, body);
     session.blocks.set(blockId, body.length);
   };
+  // Waits until no other transaction holds the row that the joined bytes go to, before the provider commits them.
+  const rowIsFree = (mapping, id) => {
+    const claim = () => store.claimRows([[mapping.logicalName, id]]);
+    return store.inTransaction() ? claim() : store.tryPluginCallback(claim, { read: true });
+  };
   // Joins the listed blocks: committed by the provider (never joined in memory) or concatenated. Returns { size, head, bytes? }.
+  // A provider uses the blocks up when it commits them, so the session keeps the result for a message that starts again
+  // after a wait (data.mjs startAgainAfterWait).
   const joinBlocks = async (session, list, contentType) => {
     if (!routed(session.key)) {
       const bytes = Buffer.concat(list.map((blockId) => session.blocks.get(String(blockId))));
       return { size: bytes.length, head: bytes, bytes };
     }
+    const asked = JSON.stringify([list, contentType]);
     const provider = providerOf(session.key);
-    const { size } = await awaitStored(
-      () => provider.commit(session.key, list.map(String), { contentType }),
-      () => failedWrite(session.entity ?? null, session.id ?? null, session.key),
-    );
+    // Something other than Mirage can have deleted the object from the provider.
+    if (session.joined?.asked === asked && (await provider.head(session.key))) return session.joined;
+    await stageAgain(session);
+    const named = new Set(list.map(String));
+    const blocks = list.map((blockId) => [String(blockId), session.blocks.get(String(blockId))]);
+    const others = [...session.blocks].filter(([blockId]) => !named.has(blockId));
+    if (others.length) await setAside(session, blocks, others);
+    const { size } = await commitStaged(session, blocks, { contentType });
     const head = size
       ? await readStoredBytes(api, { key: session.key }, { start: 0, end: Math.min(size, 16) - 1 })
       : Buffer.alloc(0);
-    return { size, head };
+    session.joined = { asked, size, head, blocks };
+    return session.joined;
   };
   // c.authorized: the caller checked its own explicit grants (fileContentInternal); no role check then.
   const authorize = (c, mapping, operation, row) =>
@@ -1377,6 +1498,25 @@ export function install(api) {
     return { status: 204 };
   }
 
+  // `asked` names a last chunk. The provider has used the blocks up when it starts again after a wait for its row, so the
+  // session then keeps the joined bytes (joinBlocks).
+  const stageChunk = async (session, block, bytes, asked) => {
+    if (!routed(session.key)) return;
+    if (asked && session.joined?.asked === asked && (await providerOf(session.key).head(session.key))) return;
+    await stageAgain(session);
+    await stagePart(session, block, bytes);
+  };
+  const joinChunks = async (session, mapping, id, { asked, parts, contentType }) => {
+    if (session.joined) return;
+    await rowIsFree(mapping, id);
+    const names = parts.map(({ part }) => part);
+    await awaitStored(
+      () => providerOf(session.key).commit(session.key, names, { contentType }),
+      () => failedWrite(mapping.logicalName, id, session.key),
+    );
+    session.joined = { asked, blocks: parts.map(({ part, length }) => [part, length]) };
+  };
+
   async function chunk(c, { mapping, id, column, kind, def, token }) {
     const session = liveSession(token);
     // A token the service never issued does not decrypt (live cov-writes writes.chunk-bad-session-token).
@@ -1407,11 +1547,8 @@ export function install(api) {
     if (last && !session.name) throw invalid('x-ms-file-name is required.');
     const block = `r${start}`;
     reserve(session, received);
-    if (routed(session.key))
-      await awaitStored(
-        () => storage().files.put(session.key, bytes, { blockId: block }),
-        () => failedWrite(mapping.logicalName, id, session.key),
-      );
+    const asked = last ? JSON.stringify([start, mimeOf(c), createHash('sha256').update(bytes).digest('hex')]) : null;
+    await stageChunk(session, block, bytes, asked);
     session.chunks.set(start, {
       part: routed(session.key) ? block : bytes,
       length: bytes.length,
@@ -1442,21 +1579,13 @@ export function install(api) {
       if (data) entry.data = data.toString('base64');
       else {
         entry.key = session.key;
-        await awaitStored(
-          () =>
-            storage().files.commit(
-              session.key,
-              parts.map(({ part }) => part),
-              { contentType: entry.mimeType },
-            ),
-          () => failedWrite(mapping.logicalName, id, session.key),
-        );
+        await joinChunks(session, mapping, id, { asked, parts, contentType: entry.mimeType });
       }
       await placeOn(c, mapping, { id, column, kind, entry, fileId: session.fileId });
     } finally {
       unhold();
     }
-    restartSession(session);
+    endUpload(token, session, () => restartSession(session));
     return { status: 204, headers: { 'OData-Version': '4.0' } };
   }
 
@@ -2206,7 +2335,7 @@ export function install(api) {
       unhold();
     }
     const id = session.rowId;
-    sessions.delete(token);
+    endUpload(token, session, () => sessions.delete(token));
     // A note's answer names the row first, an attachment's its size first (live cov12-writes/1797712228306
     // writes.r12-note-blocks-update-existing.fresh and .attachment.fresh; cov9-writes/1797673579065
     // writes.r9-attachment-blocks-round-trip.commit).
@@ -2396,6 +2525,7 @@ export function install(api) {
         unhold = hold(session.key);
       let size;
       try {
+        if (mapping && routed(session.key)) await rowIsFree(mapping, session.id);
         const joined = await joinBlocks(session, list, input.MimeType);
         size = joined.size;
         const entry = prepared({
@@ -2431,7 +2561,16 @@ export function install(api) {
       // The token stays open for a new upload into a file of its own; the committed blocks are gone (live cov5-writes
       // writes.r5-blocks-token-after-commit: the same list again is refused, new blocks commit).
       const next = uuid();
-      Object.assign(session, { blocks: new Map(), bytes: 0, blockLength: null, fileId: next, key: fileKey(next) });
+      endUpload(token, session, () =>
+        Object.assign(session, {
+          blocks: new Map(),
+          bytes: 0,
+          blockLength: null,
+          joined: null,
+          fileId: next,
+          key: fileKey(next),
+        }),
+      );
       return reply(c, 'CommitFileBlocksUpload', { FileId: fileId, FileSizeInBytes: size });
     },
 
@@ -2773,6 +2912,7 @@ export function install(api) {
         }
         assertSessionSize(session, received);
         session.blocks.clear();
+        forgetJoined(session);
         session.blocks.set(blockId, block ?? received);
         session.bytes = received;
         session.blockLength = 3;

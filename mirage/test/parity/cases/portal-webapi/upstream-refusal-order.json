@@ -1,0 +1,3303 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-webapi",
+  "suite": "upstream-refusal-order",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Which refusal answers a $ref (POST to a many-to-many and a one-to-many collection, PUT and DELETE of a lookup, DELETE of a many-to-many link) or a PATCH with an @odata.bind of the portal Web API when the navigation is unknown, the row of the address or the named row is missing, or Webapi/<table>/fields does not name the navigation, with the links read back through the organization. A signed-in contact with every right on the three tables. Standard authorization, enhanced data model. Recorded 2026-12-31 and 2027-01-01 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-refusal-order-a",
+      "sha256": "6fdeab8e4d4cd9fc0afb29f12589397e61d22a7f1dfeac7cdcc963f9e069c757",
+      "capturedAt": "2026-12-31"
+    },
+    {
+      "id": "upstream-refusal-order-b",
+      "sha256": "5519be1d0b65611a357afa17d10c929c2ea686492bb303748aac01001967fd17",
+      "capturedAt": "2026-12-31"
+    }
+  ],
+  "cases": [
+    {
+      "id": "without:POST many: target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopic_notice in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST many: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST many: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST many: missing source and target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST many: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST many: unknown navigation, missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST child: target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008705)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST child: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:POST child: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008705)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PUT single: target",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopicid in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PUT single: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopicid in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PUT single: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PUT single: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE single: target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": null,
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE single: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopicid/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE single: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE many: target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": [],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE many: target not linked",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008703)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE many: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008799)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x80040217"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE many: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE many: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:DELETE many: by $id",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref?$id=<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008704)",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": [],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PATCH bind: target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopicid in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PATCH bind: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PATCH bind: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PATCH bind: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqnosuch@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnosuch in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "without:PATCH bind: unknown navigation, missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqnosuch@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnosuch in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST many: target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K1", "K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST many: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST many: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST many: missing source and target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST many: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST many: unknown navigation, missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST child: target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008705)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": "N1",
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST child: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:POST child: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008705)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PUT single: target",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K1",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PUT single: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x80040217"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PUT single: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PUT single: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE single: target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": null,
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE single: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopicid/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE single: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE many: target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": [],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE many: target not linked",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008703)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE many: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008799)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x80040217"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE many: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE many: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:DELETE many: by $id",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref?$id=<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008704)",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": [],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PATCH bind: target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K1",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PATCH bind: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PATCH bind: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PATCH bind: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqnosuch@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnosuch in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "with:PATCH bind: unknown navigation, missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqnosuch@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,ctso_upqtopicid,_ctso_upqtopicid_value,ctso_upqtopic_notice,ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnosuch in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST many: target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopic_notice in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST many: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST many: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST many: missing source and target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST many: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST many: unknown navigation, missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST child: target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008705)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST child: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:POST child: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "POST",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqnoticeid_ctso_upqnotice_ctso_upqchild/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqchilds(c5c5c5c5-0000-4000-8000-000000008705)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PUT single: target",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopicid in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PUT single: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopicid in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PUT single: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopicid/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PUT single: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "PUT",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "body": {
+          "@odata.id": "<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE single: target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopicid/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": null,
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE single: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopicid/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE single: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE many: target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": [],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE many: target not linked",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008703)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE many: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008799)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x80040217"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE many: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)/ctso_upqtopic_notice(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE many: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqnosuch(c5c5c5c5-0000-4000-8000-000000008704)/$ref",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 400,
+        "error": {
+          "code": "9004010A",
+          "message": "An unexpected error occurred while processing the request"
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:DELETE many: by $id",
+      "input": {
+        "lane": "refusal",
+        "method": "DELETE",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)/ctso_upqtopic_notice/$ref?$id=<origin>/_api/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008704)",
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 204,
+        "error": null,
+        "changed": true,
+        "after": {
+          "lookup": "K2",
+          "linked": [],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PATCH bind: target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqtopicid in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PATCH bind: missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PATCH bind: missing source",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008799)",
+        "body": {
+          "ctso_upqtopicid@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 404,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PATCH bind: unknown navigation",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqnosuch@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008703)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnosuch in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "withvalue:PATCH bind: unknown navigation, missing target",
+      "input": {
+        "lane": "refusal",
+        "method": "PATCH",
+        "path": "/_api/ctso_upqnotices(c5c5c5c5-0000-4000-8000-000000008702)",
+        "body": {
+          "ctso_upqnosuch@odata.bind": "/ctso_upqtopics(c5c5c5c5-0000-4000-8000-000000008799)"
+        },
+        "family": "refusals",
+        "settings": {
+          "Webapi/ctso_upqnotice/fields": "ctso_upqnoticeid,ctso_name,_ctso_upqtopicid_value"
+        },
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        }
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040101",
+          "message": "Attribute ctso_upqnosuch in table ctso_upqnotice is not enabled for Web Api."
+        },
+        "changed": false,
+        "after": {
+          "lookup": "K2",
+          "linked": ["K2"],
+          "child": null,
+          "missingRow": 404
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

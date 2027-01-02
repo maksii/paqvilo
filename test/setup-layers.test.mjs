@@ -4,6 +4,9 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import test from 'node:test';
 import { SetupStore } from '../lense/setup/store.mjs';
+import { targetOf, dataEdits } from '../lense/setup/quick.mjs';
+import { startupPresetChoice } from '../mirage/lib/config-keys.mjs';
+import { loadProjectConfig } from '../mirage/lib/project-config.mjs';
 import { PRIVATE, layeredWorkspace } from './helpers/setup-layers.mjs';
 
 const holdsNothingPrivate = (value, label) => {
@@ -158,4 +161,22 @@ test('a value that the team already shares for every site can be saved on one si
   const { save: saveProject } = await open(directory, { project });
   await saveProject(set(['solutions'], ['./solutions/core', './solutions/team']));
   assert.match(await fs.readFile(project, 'utf8'), /solutions\/team/);
+});
+
+// @test-kind contract: clearing the Quick setup selection survives the next project load.
+test('a project can clear a startup preset it inherits without changing its catalogue', async (t) => {
+  const { directory, config } = await layeredWorkspace(t);
+  await fs.mkdir(path.join(directory, 'solutions/core'), { recursive: true });
+  await fs.mkdir(path.join(directory, 'private-solutions'));
+  const catalogue = (await fs.readFile(config, 'utf8')) + '      preset: starter\n';
+  await fs.writeFile(config, catalogue);
+  const project = path.join(directory, 'api.project.yml');
+  await fs.writeFile(project, 'version: 2\nextends: ./paqvilo.config.yml\nsite: console\n');
+  const current = async () => startupPresetChoice({}, { project: await loadProjectConfig(project) }).preset;
+  const { store, state, save } = await open(directory, { project });
+  assert.equal(await current(), 'starter');
+  await save(dataEdits(targetOf(state), { preset: '' }));
+  assert.equal(await current(), null);
+  assert.equal(targetOf(await store.snapshot()).preset, null);
+  assert.equal(await fs.readFile(config, 'utf8'), catalogue);
 });

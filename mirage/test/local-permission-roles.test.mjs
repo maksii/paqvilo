@@ -89,7 +89,7 @@ async function fixture(t) {
     const lists = ({ roles, roleIds }) => ({ ...(roles && { roles }), ...(roleIds && { roleIds }) });
     return Object.fromEntries(TABLES.map((table) => [table, lists(kept.get(table))]));
   };
-  /** A state of an earlier release with these permissions. */
+  /** A state with these permissions. */
   const store = async (permissions) => {
     await (await start()).close();
     await editState((state) => {
@@ -131,6 +131,23 @@ test('a stored permission grants only the web roles that both lists name, and st
   assert.match(message, /Edit the permission in \/_sim\//);
   await app.close();
   assert.deepEqual(await written(), byTable(0));
+});
+
+test('a stored permission grants nobody once the export gives its web role another name', async (t) => {
+  const { root, start, store } = await fixture(t);
+  await store([]);
+  let app = await start();
+  const { roles, roleIds } = await app.set('/permissions', 'POST', { ...permission('x_gone'), roleIds: [THIRD] });
+  assert.deepEqual([roles, roleIds], [['Third'], [THIRD]]);
+  assert.deepEqual((await app.readers()).x_gone, 'Third');
+  await app.close();
+  const file = path.join(root, 'portal', 'webrole.yml');
+  await fs.writeFile(file, (await fs.readFile(file, 'utf8')).replace('Third', 'Fourth'));
+  app = await start();
+  assert.deepEqual(app.named(), ['x_gone']);
+  const { cookieHeader: cookie } = app.signIn(contactId(3));
+  const { status } = await fetch(`${app.url}/_api/x_gones?$select=x_name`, { headers: { cookie } });
+  assert.equal(status, 403);
 });
 
 /** The same ID as an export or a person can write it. */
@@ -220,7 +237,7 @@ test('an import, a preset and a dataset with lists that differ are refused befor
     await refused('/presets', 'POST', { id: 'own', permissions });
     await refused('/datasets/items/refresh', 'POST', {});
   }
-  // A state of an earlier release can hold such a preset.
+  // A state that a person wrote can hold such a preset.
   await app.set('/state/import', 'POST', { ...exported, presets: { ...exported.presets, old: { permissions } } });
   await refused('/presets/old/apply', 'POST', {});
   permissions = [permission('x_alike'), permission('x_onlyids')];

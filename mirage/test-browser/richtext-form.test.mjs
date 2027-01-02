@@ -14,6 +14,8 @@ import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.m
 const browser = sharedBrowser({ headless: true });
 
 const editorToolbar = (page) => page.getByRole('toolbar', { name: 'Editor', exact: true });
+/** A toolbar too narrow for the hosted buttons shows one row; "More items" opens the others in place. */
+const unfold = (page) => editorToolbar(page).getByRole('button', { name: 'More items', exact: true }).click();
 const editorBody = (page) => page.locator('.ck-editor__editable');
 async function fixture(
   t,
@@ -23,6 +25,7 @@ async function fixture(
     readOnly = false,
     script = null,
     capturedEditor,
+    sharedProps = { height: 185 },
     stylePolicy,
     observed = null,
   } = {},
@@ -92,7 +95,7 @@ async function fixture(
         status: 200,
         headers: { 'content-type': resource === config ? 'application/json' : 'application/javascript' },
         body: Buffer.from(
-          resource === config ? JSON.stringify({ defaultSupportedProps: { height: 185 } }) : capturedEditor,
+          resource === config ? JSON.stringify({ defaultSupportedProps: sharedProps }) : capturedEditor,
         ),
       }),
     });
@@ -198,6 +201,38 @@ for (const emptyValue of ['json-string', 'absent'])
     assert.deepEqual(errors, []);
   });
 
+// @test-kind observation: the settings and icons that the hosted RichTextEditorControl gives its editor, read once on a hosted form (2027-01-01) and repeated here with invented values
+test('a captured editor gets the plugins, placeholder and skin icons that the hosted control gives it', async (t) => {
+  const { app, page, errors } = await fixture(t, {
+    sharedProps: { height: 185, skin: 'superowa', extraPlugins: 'autogrow,font', removePlugins: 'scayt' },
+    capturedEditor: `window.CKEDITOR={skin:{icons:{bold:{path:'plugins/icons.png',offset:-264}}},addCss(css){window.editorCss=(window.editorCss??'')+css},replace(id,config){window.editorConfig=config;setTimeout(()=>window.editorReady?.(),0);return{getData:()=>'',on:(event,fn)=>{if(event==='instanceReady')window.editorReady=fn}}}};`,
+  });
+  await page.goto(app.url);
+  await page.locator('[data-sim-richtext-editor][data-mounted=ready]').waitFor();
+  const seen = await page.evaluate(() => ({
+    config: window.editorConfig,
+    css: window.editorCss,
+    icons: ['bold', 'undo', 'table'].map((name) => window.CKEDITOR.skin.icons[name]),
+  }));
+  const plugins = seen.config.extraPlugins.split(',');
+  for (const name of ['autogrow', 'font', 'rteplaceholder']) assert.ok(plugins.includes(name), name);
+  assert.deepEqual(seen.config.removePlugins.split(','), ['scayt', 'uploadfile', 'collapser']);
+  assert.equal(seen.config.rteplaceholder, 'Enter text...');
+  assert.equal(seen.config.autoGrow_minHeight, 185);
+  assert.equal(seen.config.resize_enabled, false);
+  assert.match(seen.css, /margin:8px/);
+  assert.deepEqual(
+    seen.icons.map(({ offset, bgsize }) => [offset, bgsize]),
+    [
+      [-24, '16px'],
+      [-2016, '16px'],
+      [-1920, '16px'],
+    ],
+  );
+  assert.match(seen.icons[0].path, /\/skins\/superowa\/icons_hidpi\.png$/);
+  assert.deepEqual(errors, []);
+});
+
 test('the compatibility toolbar fits a constrained form and its commands persist at desktop and narrow widths', async (t) => {
   const { app, page, errors } = await fixture(t, { compatibility: true, mode: 100000001 });
   const url = app.url + '/?id=11111111-1111-4111-8111-111111111111';
@@ -216,6 +251,7 @@ test('the compatibility toolbar fits a constrained form and its commands persist
     await page.goto(url);
     await control.waitFor();
     await page.addStyleTag({ content: '#EntityFormPanel { width: min(520px, 54vw); }' });
+    await unfold(page);
     const bounds = await control.boundingBox();
     assert.ok(bounds.width < width);
     for (const surface of [toolbar, body]) {
@@ -277,6 +313,52 @@ test('the compatibility toolbar fits a constrained form and its commands persist
   assert.deepEqual(errors, []);
 });
 
+// @test-kind observation: recorded 2027-01-01 on a standard and an enhanced Power Pages site, one reading each: the toolbar of the rich text control is one row at 1207 and at 342 pixels; at 342 the last button is "More items", which goes when it is pressed and leaves every item in rows
+test('a narrow toolbar shows one row with "More items", which opens the others in place', async (t) => {
+  const { app, page, errors } = await fixture(t, { compatibility: true });
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(app.url);
+  const toolbar = editorToolbar(page);
+  await toolbar.waitFor();
+  const more = toolbar.getByRole('button', { name: 'More items', exact: true });
+  const shown = () =>
+    toolbar.evaluate((element) => {
+      const buttons = [...element.children].filter((button) => button.getClientRects().length);
+      const inside = buttons.every(
+        (button) => button.getBoundingClientRect().right <= element.getBoundingClientRect().right,
+      );
+      const last = buttons.at(-1).getAttribute('aria-label');
+      return { count: buttons.length, rows: new Set(buttons.map((button) => button.offsetTop)).size, inside, last };
+    });
+  const names = await toolbar.getByRole('button').evaluateAll((all) => all.map((button) => button.ariaLabel));
+  assert.equal(await more.count(), 0, 'a wide toolbar has every button');
+  // The recorded buttons end at 830 pixels, so 839 with the padding and the border hold them all.
+  const wide = (width) =>
+    toolbar.evaluate((element, width) => {
+      element.style.boxSizing = 'border-box';
+      element.style.width = width && `${width}px`;
+    }, width);
+  await wide(838);
+  await more.waitFor();
+  await wide(839);
+  await more.waitFor({ state: 'detached' });
+  await wide('');
+  await page.setViewportSize({ width: 400, height: 900 });
+  await more.waitFor();
+  const folded = await shown();
+  assert.ok(folded.count > 1 && folded.count < names.length, `${folded.count} buttons`);
+  assert.deepEqual([folded.rows, folded.inside, folded.last], [1, true, 'More items']);
+  assert.deepEqual(
+    [await more.getAttribute('title'), await more.getAttribute('aria-haspopup')],
+    ['More items', 'menu'],
+  );
+  await more.click();
+  assert.equal(await more.count(), 0);
+  const open = await shown();
+  assert.deepEqual([open.count, open.rows > 1, open.inside], [names.length, true, true]);
+  assert.deepEqual(errors, []);
+});
+
 for (const styleSources of ["'self'", "'unsafe-inline'"]) {
   test(`the compatibility editor keeps responsive layout and visible focus under style-src ${styleSources}`, async (t) => {
     const stylePolicy = `script-src 'self' 'nonce'; style-src ${styleSources}`;
@@ -289,6 +371,7 @@ for (const styleSources of ["'self'", "'unsafe-inline'"]) {
     await control.evaluate((element) => {
       element.style.width = '76px';
     });
+    await unfold(page);
     const toolbar = editorToolbar(page);
     const toolbarLayout = await toolbar.evaluate((element) => {
       const style = getComputedStyle(element);

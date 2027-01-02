@@ -12,17 +12,36 @@ import { contentPolicyDefaults } from './content-policy-defaults.mjs';
 import { createHash } from 'node:crypto';
 import YAML from '../../lense/yaml-lazy.mjs';
 import { isSolutionRoot, SOLUTION_ROOT_KINDS } from '../solution-root-path.mjs';
-import { OBSERVED_CHOICES } from './observed-choices.mjs';
+import { OBSERVED_CHOICES, REMOVED_SETTINGS } from './observed-choices.mjs';
 import { configEvidenceFindings } from './config-evidence.mjs';
 import { isTenantAuthority } from './external-login.mjs';
 import { resolveDeploymentProfiles } from './deployment-profiles.mjs';
+import { resolveAcceptedFindings, resolveCorrectionFiles } from './corrections-settings.mjs';
+import { observedLayers, overlayObserved, withObservedLayers, withPluginSourceRoots } from './observed-profiles.mjs';
 import { parseSetting, projectKeys } from './config-keys.mjs';
-import { deepMerge, keepReplacing, withoutConfigEvidence, withoutEvidence } from './merge-settings.mjs';
+import { declaredFacts, platformFact } from './platform-facts.mjs';
+import {
+  copyObserved,
+  deepMerge,
+  keepReplacing,
+  mergedCorrections,
+  mergedByName,
+  withoutConfigEvidence,
+  withoutEvidence,
+} from './merge-settings.mjs';
+import {
+  chosenWorktreeSources,
+  mainCheckoutFinding,
+  mainCheckoutHint,
+  sourceFinder,
+} from '../../lense/source-worktree.mjs';
 import { withoutReplacedBrowser } from '../../lense/browser-settings.mjs';
 import { savedText } from '../../lense/local-file.mjs';
+import { withCompanionBuilds } from './launch-settings.mjs';
 import { expandOperationGroups } from './startup-profiles.mjs';
 import { jsonErrorPosition, withoutContent } from './path-options.mjs';
 import { nameChoices, expectedKeys } from './close-matches.mjs';
+import { refuseRemovedProjectKeys } from './removed-project-keys.mjs';
 import './settings-contracts.mjs';
 import { codeComponentGuid } from './pcf-sources.mjs';
 import { assertSigningKeyFiles } from './auth-token.mjs';
@@ -35,7 +54,6 @@ const idPattern = /^[a-z0-9][a-z0-9._-]*$/i;
 export const PROJECT_ONLY_KEYS = [
   'version',
   'extends',
-  'catalogue',
   'site',
   'defaultPortal',
   'default_portal',
@@ -46,6 +64,7 @@ export const PROJECT_ONLY_KEYS = [
   'presets',
   'lcid',
   'watch',
+  'worktreeSources',
   'stateDirectory',
   'state_directory',
 ];
@@ -60,6 +79,7 @@ const RESOLVED_SEPARATELY = new Set([
   'solutionOrder',
   'dataPacks',
   'deploymentProfiles',
+  'corrections',
   'confinePortalPages',
   'externalAssets',
   'externalFrameOrigins',
@@ -593,23 +613,17 @@ function applyObservedCorsPages(value, label, observed) {
     if (seen.has(path.toLowerCase())) throw new Error(`${label}.corsPages lists ${path} twice`);
     seen.add(path.toLowerCase());
   }
-  // A cross-origin page answer bypasses no private-site gate: the observation must also record a public site
-  // (applyObservedChoices has already read siteVisibility).
-  if (observed.siteVisibility !== 'public')
-    throw new Error(`${label}.corsPages requires siteVisibility public; set both or neither`);
   observed.corsPages = [...paths];
 }
+
+const WILDCARD_EXPIRY = 'an exempt wildcard and an ISO UTC timestamp';
 
 function applyObservedWildcardExpiry(value, label, observed) {
   if (!Object.hasOwn(value, 'webApiWildcardExpiresAt')) return;
   const expires = value.webApiWildcardExpiresAt;
   const instant = typeof expires === 'string' ? Date.parse(expires) : Number.NaN;
-  if (
-    observed.webApiWildcard !== 'exempt' ||
-    !Number.isFinite(instant) ||
-    new Date(instant).toISOString() !== expires.replace(/(:\d\d)Z$/, '$1.000Z')
-  )
-    throw new Error(`${label}.webApiWildcardExpiresAt requires an exempt wildcard and an ISO UTC timestamp`);
+  if (!Number.isFinite(instant) || new Date(instant).toISOString() !== expires.replace(/(:\d\d)Z$/, '$1.000Z'))
+    throw new Error(`${label}.webApiWildcardExpiresAt requires ${WILDCARD_EXPIRY}`);
   observed.webApiWildcardExpiresAt = expires;
 }
 
@@ -630,7 +644,7 @@ function applyServerLogicTimeout(value, label, observed) {
 }
 
 // The observed settings with a value of their own; OBSERVED_CHOICES names those that take one of a list.
-const OBSERVED_KEYS = [
+export const OBSERVED_KEYS = [
   'loginPath',
   'portalApplicationUser',
   'portalApplicationUserId',
@@ -673,14 +687,109 @@ const OBSERVED_KEYS = [
  * webApiInnerError and anonymousDataAccess are read by the Web API and data layers. Keys
  * that are not given stay absent so each consumer applies its own default.
  * An `evidence` text of an earlier version is left out; lib/config-evidence.mjs reports it once.
+ * `profiles` holds values of one deployment profile each, which lie over those of the site while that profile is active
+ * (observedForProfile). They stay as written here, and each profile is validated together with the site's values.
+ * With `deploymentProfiles`, a profile that is not configured there is refused. Without them it is unknown what a
+ * profile inherits, so only its values that stand alone are checked; observedForProfile checks the merged settings.
+ * `complete: false` checks a part of the configuration that others lie over: what one value requires can stand there.
  */
-export function observedConfig(value, label = 'observed') {
+export function observedConfig(value, label = 'observed', { deploymentProfiles, complete = true } = {}) {
   if (value == null) return null;
   if (typeof value !== 'object' || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  // Without profiles the settings are read as given: a copy would run an accessor, which is refused below.
+  const layered = Object.hasOwn(value, 'profiles');
+  const { profiles, ...others } = layered ? value : {};
+  const site = layered ? others : value;
   const known = [...OBSERVED_KEYS, ...Object.keys(OBSERVED_CHOICES)];
+  assertObservedKeys(site, label, [...known, 'profiles']);
+  const observed = observedValues(site, label, complete);
+  if (profiles == null) return observed;
+  if (!isPlainObject(profiles))
+    throw new Error(`${label}.profiles must map deployment profile IDs to observed settings`);
+  if (deploymentProfiles) assertObservedProfiles(Object.keys(profiles), deploymentProfiles, label);
+  const own = {};
+  for (const [id, values] of Object.entries(profiles)) {
+    if (!isPlainObject(values)) throw new Error(`${label}.profiles.${id} must be an object`);
+    assertObservedKeys(values, `${label}.profiles.${id}`, known);
+    own[id] = copyObserved(withoutEvidence(values));
+  }
+  if (!Object.keys(own).length) return observed;
+  const result = { ...observed, profiles: own };
+  for (const [id, values] of Object.entries(own))
+    if (deploymentProfiles) observedForProfile(result, deploymentProfiles, id, label);
+    else checkLoneValues(values, `${label}.profiles.${id}`);
+  return result;
+}
+
+/** Checks the values of a profile whose parents are unknown: a mapping can be completed by a parent, another value not. */
+function checkLoneValues(values, label) {
+  for (const [key, value] of Object.entries(values))
+    if (value !== null && !isPlainObject(value)) readObserved({ [key]: value }, label);
+}
+
+function assertObservedKeys(value, label, known) {
+  const removed = Object.keys(value).filter((key) => REMOVED_SETTINGS.has(key));
+  const names = removed.map((key) => `${label}.${key}`).join(', ');
+  if (removed.length)
+    throw new Error(
+      `Mirage no longer has ${names}: it always answers as the recorded sites do. Delete ${removed.length > 1 ? 'these lines' : 'the line'}.`,
+    );
   for (const key of Object.keys(value))
     if (key !== 'evidence' && !known.includes(key))
       throw new Error(`Unknown ${label} key '${key}'${expectedKeys(known)}`);
+}
+
+function assertObservedProfiles(ids, deploymentProfiles, label) {
+  const configured = Object.keys(deploymentProfiles.profiles ?? {});
+  const unknown = ids.find((id) => !configured.includes(id));
+  if (unknown === undefined) return;
+  const choices = nameChoices(unknown, configured, 'deployment profiles');
+  throw new Error(`${label}.profiles names the unknown deployment profile '${unknown}'. ${choices}`);
+}
+
+/**
+ * The observed settings in force while deployment profile `profile` is active (null: none): those of the site, with the
+ * values of the profiles it extends and then its own over them. `observed` is an observedConfig() result.
+ */
+export function observedForProfile(observed, deploymentProfiles, profile, label = 'observed') {
+  if (!observed) return null;
+  // Without values per profile the profiles still share those of the site, which a finding about a removal names.
+  if (!observed.profiles && !Object.keys(deploymentProfiles?.profiles ?? {}).length) return observed;
+  const { profiles, ...site } = observed; // NOSONAR: left out of the settings in force
+  const layers = observedLayers(observed, deploymentProfiles, profile);
+  const from = { site, layers, configured: observed, deploymentProfiles };
+  if (!layers.length) return Object.keys(site).length ? withObservedLayers({ ...site }, from) : null;
+  const applied = observedValues(overlayObserved(site, layers), `${label}.profiles.${layers.at(-1).profile}`);
+  return withObservedLayers(applied, from);
+}
+
+/** The settings of the site alone, for a runtime that starts without the deployment profiles of its configuration. */
+export const observedWithoutProfiles = (observed) => observedForProfile(observedConfig(observed), undefined, null);
+
+/** What one setting requires of another. Only merged settings answer it: the site or a parent can hold the other one. */
+function assertObservedTogether(observed, label) {
+  // A cross-origin page answer bypasses no private-site gate: the observation must also record a public site.
+  if (observed.corsPages && observed.siteVisibility !== 'public')
+    throw new Error(`${label}.corsPages requires siteVisibility public; set both or neither`);
+  if (observed.webApiWildcardExpiresAt !== undefined && observed.webApiWildcard !== 'exempt')
+    throw new Error(`${label}.webApiWildcardExpiresAt requires ${WILDCARD_EXPIRY}`);
+  // A denied native Liquid right answers an empty result only in the native table-permission pipeline, so the
+  // observation is refused without it.
+  if (observed.liquidFetchRights === 'native-classic' && observed.tablePermissionQueryPipeline !== 'native-classic')
+    throw new Error(
+      `${label}.liquidFetchRights native-classic requires tablePermissionQueryPipeline native-classic; set both or neither`,
+    );
+}
+
+/** The checked settings of the site, or of a profile with everything it inherits. */
+function observedValues(value, label, complete = true) {
+  const observed = readObserved(value, label);
+  if (!Object.keys(observed).length) return null;
+  if (complete) assertObservedTogether(observed, label);
+  return keepReplacing(observed, value);
+}
+
+function readObserved(value, label) {
   const observed = {};
   if (Object.hasOwn(value, 'dataverseAttributeErrorContexts')) {
     const property = Object.getOwnPropertyDescriptor(value, 'dataverseAttributeErrorContexts');
@@ -718,15 +827,9 @@ export function observedConfig(value, label = 'observed') {
   applyObservedCorsPages(value, label, observed);
   applyObservedStrictTransportSecurity(value, label, observed);
   applyObservedEdge(value, label, observed);
-  if (!Object.keys(observed).length) return null;
-  // A denied native Liquid right answers an empty result only in the native table-permission pipeline, so the
-  // observation is refused without it.
-  if (observed.liquidFetchRights === 'native-classic' && observed.tablePermissionQueryPipeline !== 'native-classic')
-    throw new Error(
-      `${label}.liquidFetchRights native-classic requires tablePermissionQueryPipeline native-classic; set both or neither`,
-    );
-  return keepReplacing(observed, value);
+  return observed;
 }
+
 function normalizePortal(entry, index) {
   if (typeof entry === 'string') entry = { path: entry };
   if (!entry || typeof entry !== 'object' || Array.isArray(entry))
@@ -742,6 +845,8 @@ function normalizePortal(entry, index) {
     origin: entry.origin == null ? null : validateOrigin(entry.origin, `portals[${index}].origin`),
     deploymentProfile: entry.deploymentProfile ?? entry.deployment_profile ?? null,
     deploymentProfiles: entry.deploymentProfiles,
+    corrections: entry.corrections,
+    ...(entry.acceptedFindings != null && { acceptedFindings: entry.acceptedFindings }),
     platform: entry.platform,
     // The public names of this portal; the setting's row checks them (config-keys.mjs publicOrigins).
     ...(entry.publicOrigins != null && { publicOrigins: entry.publicOrigins }),
@@ -750,13 +855,17 @@ function normalizePortal(entry, index) {
     reference: entry.reference == null ? null : String(entry.reference),
     observed: observedConfig(entry.observed, `portals[${index}].observed`),
     // The site's data model when the source does not record it (lib/importer.mjs dataModel).
-    dataModel: dataModelOf(entry.dataModel, `portals[${index}].dataModel`),
+    dataModel: platformFact('dataModel', entry.dataModel, `portals[${index}].dataModel`),
+    // The other facts that a source can leave out (platform-facts.mjs).
+    ...declaredFacts({
+      authorizationModel: platformFact(
+        'authorizationModel',
+        entry.authorizationModel,
+        `portals[${index}].authorizationModel`,
+      ),
+      bootstrapVersion: platformFact('bootstrapVersion', entry.bootstrapVersion, `portals[${index}].bootstrapVersion`),
+    }),
   };
-}
-function dataModelOf(value, label) {
-  if (value == null) return null;
-  if (!['standard', 'enhanced'].includes(value)) throw new Error(`${label} must be standard or enhanced`);
-  return value;
 }
 
 function normalizeSolution(entry, index) {
@@ -857,7 +966,6 @@ const SAME_SETTING = [
   ['stateFile', 'stateDirectory', 'state_directory'],
   ['references', 'referenceEnvironments'],
   ['dataPacks', 'presets'],
-  ['catalogue', 'extends'],
 ];
 
 /** The document of a project's local file, checked on its own: an empty file changes nothing. */
@@ -865,6 +973,7 @@ function localProjectDocument({ file, source }, version) {
   const local = parseProjectText(source, file) ?? {};
   const name = path.basename(file);
   if (!isPlainObject(local)) throw new Error(`${name} must be a mapping of project settings`);
+  refuseRemovedProjectKeys(local, name);
   const unknown = Object.keys(local).find((key) => !KNOWN_KEYS.has(key));
   if (unknown !== undefined)
     throw new Error(`Unknown project configuration key '${unknown}' in ${name}${expectedKeys(KNOWN_KEYS)}`);
@@ -873,14 +982,17 @@ function localProjectDocument({ file, source }, version) {
   return local;
 }
 
-function mergeProjectLocal(raw, local) {
+/** The project file without the answers that the local file gives under another name. */
+function belowProjectLocal(raw, local) {
   const shared = { ...raw };
   for (const names of SAME_SETTING)
     if (names.some((key) => Object.hasOwn(local, key)))
       for (const key of names) if (!Object.hasOwn(local, key)) delete shared[key];
   if (shared.browser) shared.browser = withoutReplacedBrowser(shared.browser, local.browser);
-  return deepMerge(shared, local);
+  return shared;
 }
+
+const mergeProjectLocal = (raw, local) => deepMerge(belowProjectLocal(raw, local), local);
 
 /**
  * Parse and validate a source-only Mirage project file (YAML or JSON).
@@ -889,16 +1001,23 @@ function mergeProjectLocal(raw, local) {
  * directory override, solution order, local environment-variable values and the
  * personal settings of `<name>.local.yml` beside the file.
  * A file that `extends` a catalogue inherits that site's settings. Options: `checkSources: false` resolves paths
- * without reading them; `allowMissingSolutions: true` accepts missing Solution folders.
+ * without reading them; `allowMissingSolutions: true` accepts missing Solution folders; `includeLocal: false` leaves
+ * `<name>.local.yml` and the extended catalogue's personal file out.
  */
 export async function loadProjectConfig(
   configFile = requiredArgument('loadProjectConfig(configFile)', 'a project file path'),
   options,
 ) {
-  assertKnownOptions('loadProjectConfig(configFile, options)', options, ['checkSources', 'allowMissingSolutions']);
+  assertKnownOptions('loadProjectConfig(configFile, options)', options, [
+    'checkSources',
+    'allowMissingSolutions',
+    'includeLocal',
+  ]);
+  if (options?.includeLocal !== undefined && typeof options.includeLocal !== 'boolean')
+    throw new Error('loadProjectConfig(configFile, options).includeLocal must be true or false');
   const absoluteConfig = path.resolve(configFile instanceof URL ? fileURLToPath(configFile) : configFile);
   const raw = parseProjectText(await fs.readFile(absoluteConfig, 'utf8'), absoluteConfig);
-  const local = await readProjectLocal(absoluteConfig);
+  const local = options?.includeLocal === false ? null : await readProjectLocal(absoluteConfig);
   try {
     return await resolveProjectConfig(raw, absoluteConfig, { ...options, local });
   } catch (error) {
@@ -909,8 +1028,24 @@ export async function loadProjectConfig(
   }
 }
 
+/**
+ * A project file and its local file as they are written: where a setting stands, not what it resolves to. `personal` is
+ * null without a `localFile`.
+ */
+export async function readProjectDocuments(configFile) {
+  const shared = parseProjectText(await fs.readFile(configFile, 'utf8'), configFile);
+  const local = shared?.version === 2 ? await readProjectLocal(configFile) : null;
+  if (!local) return { shared, personal: null, localFile: null };
+  return { shared, personal: localProjectDocument(local, shared.version), localFile: local.file };
+}
+
+/** These documents (readProjectDocuments) in the order in which they answer, without what another name replaces. */
+export const projectLayers = ({ shared, personal }) =>
+  personal ? [personal, belowProjectLocal(shared, personal)] : [shared];
+
 /** Setup validates structure separately from source readiness, without importing packs. */
 function checkProjectConfigKeys(raw, diagnostics) {
+  refuseRemovedProjectKeys(raw);
   for (const key of Object.keys(raw)) {
     if (!unknownKey(key, raw.version)) continue;
     if (raw.version >= 2) throw new Error(`Unknown project configuration key '${key}'${expectedKeys(KNOWN_KEYS)}`);
@@ -938,14 +1073,16 @@ function assertRuntimeSettings(raw, portalEntries, runtime) {
     throw new Error('At least one portal source is required');
 }
 
-async function resolveProjectSource(base, checkSources, sourcePath, kind, id) {
-  const resolved = path.resolve(base, sourcePath);
+async function resolveProjectSource(base, checkSources, finder, sourcePath, kind, id) {
+  const resolved = finder.find(path.resolve(base, sourcePath));
   if (!checkSources) return resolved;
   let stat;
   try {
     stat = await fs.stat(resolved);
   } catch {
-    throw new Error(`${kind} '${id}' source directory does not exist: ${resolved}`);
+    throw new Error(
+      `${kind} '${id}' source directory does not exist: ${resolved}${mainCheckoutHint(base, resolved, 'its path')}`,
+    );
   }
   // Portal sources are folders; a Solution can also be the ZIP or metadata file that the loader reads.
   if (kind === 'Solution' && !isSolutionRoot(resolved))
@@ -983,34 +1120,51 @@ async function resolveProjectPortal({
   if (portal.reference && !references.some((ref) => ref.id === portal.reference))
     throw new Error(`Portal '${portal.id}' selects unknown reference '${portal.reference}'`);
   const selected = (solutionIds ?? solutions.map((solution) => solution.id)).map((solutionId) => byId.get(solutionId));
-  if (portal.observed?.pluginSources)
-    portal.observed.pluginSources = Object.fromEntries(
-      Object.entries(portal.observed.pluginSources).map(([name, source]) => [
-        name,
-        { ...source, root: source.root ? path.resolve(base, source.root) : base },
-      ]),
-    );
   // Standalone profiles retain portal selections for later use, without
   // requiring that unused export to be present on this machine.
   const sourceDir =
     runtime.kind === 'power-pages'
       ? await resolveSource(portal.sourcePath, 'Portal', portal.id)
       : path.resolve(base, portal.sourcePath);
+  const deploymentProfiles = resolveDeploymentProfiles(portal.deploymentProfiles ?? raw.deploymentProfiles, base, {
+    sourceDir,
+    sourceRoot: base,
+  });
   return {
     ...portal,
+    observed: portalObservations(portal, raw, runtime, base, deploymentProfiles),
     ...contentPolicyDefaults(raw),
     ...contentPolicyDefaults(portal),
     platform: withoutEvidence(
       parseSetting('platform', portal.platform ?? raw.platform, { label: `portals.${portal.id}.platform` }),
     ),
-    deploymentProfiles: resolveDeploymentProfiles(portal.deploymentProfiles ?? raw.deploymentProfiles, base, {
-      sourceDir,
-      sourceRoot: base,
+    deploymentProfiles,
+    corrections: resolveCorrectionFiles(
+      mergedCorrections(raw.corrections, portal.corrections),
+      base,
+      portal.corrections ? `portals.${portal.id}.corrections` : 'corrections',
+    ),
+    ...(portal.acceptedFindings && {
+      acceptedFindings: resolveAcceptedFindings(portal.acceptedFindings, base, `portals.${portal.id}.acceptedFindings`),
     }),
     sourceDir,
     solutions: selected.map((solution) => solution.id),
     solutionRoots: selected.map((solution) => solution.root),
   };
+}
+
+// A portal without its own block reads the project's. Only plug-in mappings need a portal-specific copy:
+// whether a path inherits a root depends on the profiles that this portal extends.
+function portalObservations(portal, raw, runtime, base, deploymentProfiles) {
+  if (portal.observed) {
+    observedConfig(portal.observed, `portals.${portal.id}.observed`, { deploymentProfiles });
+    return withPluginSourceRoots(portal.observed, base, deploymentProfiles);
+  }
+  if (runtime.kind !== 'power-pages') return null;
+  const shared = observedConfig(raw.observed, 'observed', { deploymentProfiles });
+  if (!shared?.pluginSources && !Object.values(shared?.profiles ?? {}).some((values) => values.pluginSources))
+    return null;
+  return withPluginSourceRoots(shared, base, deploymentProfiles);
 }
 
 async function resolveDataPack(pack, base, checkSources) {
@@ -1037,10 +1191,18 @@ function resolveProjectSettings(raw, runtime, base, diagnostics, inherited) {
     if (value === undefined) continue;
     settings[key] = parseSetting(key, value, { base, diagnostics });
   }
-  if (settings.observed) settings.observed = observedConfig(settings.observed);
-  expandOperationGroups(settings, 'project');
+  Object.assign(settings, withCompanionBuilds(expandOperationGroups(settings, 'project'), 'project'));
   if (runtime.kind !== 'power-pages') resolveStandaloneSettings(settings, raw, base, inherited);
+  if (settings.observed) settings.observed = projectObserved(settings, raw, runtime, base);
   return withoutConfigEvidence(settings);
+}
+
+// Without portals the profiles are those of the project; a portal checks its own (resolveProjectPortal).
+function projectObserved({ observed, deploymentProfiles }, raw, runtime, base) {
+  if (runtime.kind === 'power-pages') return observedConfig(observed, 'observed', { deploymentProfiles: undefined });
+  const checked = observedConfig(observed, 'observed', { deploymentProfiles: deploymentProfiles ?? {} });
+  // Inherited catalogue mappings already resolve against the catalogue's sourceRoot.
+  return raw.observed ? withPluginSourceRoots(checked, base, deploymentProfiles) : checked;
 }
 
 function resolveStandaloneSettings(settings, raw, base, inherited) {
@@ -1049,6 +1211,9 @@ function resolveStandaloneSettings(settings, raw, base, inherited) {
       raw.deploymentProfiles === undefined
         ? inherited.deploymentProfiles
         : resolveDeploymentProfiles(raw.deploymentProfiles, base);
+  const corrections =
+    raw.corrections === undefined ? inherited.corrections : resolveCorrectionFiles(raw.corrections, base);
+  if (corrections) settings.corrections = corrections;
   if (inherited.analysisLimits) settings.analysisLimits = inherited.analysisLimits;
 }
 
@@ -1064,24 +1229,17 @@ function validateModelDrivenTargets(settings, references) {
 
 // Catalogue paths (including personal settings and PAQVILO_REPO) resolve at the declaring file.
 // Only project settings cross this boundary, never the site's own project link.
-async function inheritedProjectSettings(raw, base, processEnv) {
-  if (raw.catalogue === undefined && raw.extends === undefined) {
-    if (raw.site !== undefined) throw new Error('Project site requires catalogue or extends');
+async function inheritedProjectSettings(raw, base, { processEnv, readText, includeLocal }) {
+  if (raw.extends === undefined) {
+    if (raw.site !== undefined) throw new Error('Project site requires extends');
     return {};
   }
-  if (raw.catalogue !== undefined && raw.extends !== undefined)
-    throw new Error('Use either catalogue or extends in a project');
-  const file = raw.catalogue ?? raw.extends;
-  if (typeof file !== 'string' || !file.trim()) throw new Error('Project catalogue must be a file path');
-  const { loadCatalogue, resolveMirageConfig } = await import('../../lense/config.mjs');
-  const catalogue = loadCatalogue({ config: path.resolve(base, file) }, processEnv);
-  const name =
-    raw.site ?? catalogue.settings.values.PAQVILO_SITE ?? catalogue.root.defaultSite ?? Object.keys(catalogue.sites)[0];
-  if (typeof name !== 'string' || !Object.hasOwn(catalogue.sites, name))
-    throw new Error(
-      `Unknown site '${name}' in project catalogue ${catalogue.configFile}. ${nameChoices(name, Object.keys(catalogue.sites), 'sites')}`,
-    );
-  const site = catalogue.sites[name];
+  const { inheritedCatalogueSite, resolveMirageConfig } = await import('../../lense/config.mjs');
+  const { catalogue, name, site, environment } = inheritedCatalogueSite(raw, base, {
+    processEnv,
+    readText,
+    options: () => ({ includeLocal }),
+  });
   if ((raw.runtime?.kind ?? site.mirage?.runtime?.kind ?? 'power-pages') === 'power-pages')
     throw new Error('Project catalogue inheritance requires a standalone runtime (dataverse-api or model-driven)');
   const { port, ...settings } = resolveMirageConfig(site.mirage, {
@@ -1091,7 +1249,8 @@ async function inheritedProjectSettings(raw, base, processEnv) {
     analysis: site.analysis,
   });
   // Kept apart, so that the site that links the project still sets its own port (projectPort).
-  return { ...settings, portSetting: port == null || unknownKey('port', raw.version) ? {} : { inheritedPort: port } };
+  const portSetting = port == null || unknownKey('port', raw.version) ? {} : { inheritedPort: port };
+  return { ...settings, ofSite: { ...portSetting, inheritedSite: { name, environment, file: catalogue.configFile } } };
 }
 
 /**
@@ -1135,8 +1294,7 @@ export async function resolveProjectConfig(raw, configFile, { local = null, ...o
 
 /** One finding for each file with an `evidence` text: the project file, its local file and the catalogue it extends. */
 function fileEvidenceFindings(raw, base, documents, inherited) {
-  const catalogue = raw.catalogue ?? raw.extends;
-  return [...documents, [inherited, catalogue && path.resolve(base, catalogue)]].flatMap(([document, file]) =>
+  return [...documents, [inherited, raw.extends && path.resolve(base, raw.extends)]].flatMap(([document, file]) =>
     configEvidenceFindings(document, file),
   );
 }
@@ -1144,15 +1302,15 @@ function fileEvidenceFindings(raw, base, documents, inherited) {
 /**
  * `resolve(raw, local?)` of one project file: the document with the personal document over it, and what that resolves to
  * without reading sources. `localFile` is the path of the personal document. A catalogue that the document extends is
- * read once.
+ * read once, with `readText` as for loadCatalogue.
  */
-export function projectResolver(configFile, localFile, processEnv = process.env) {
+export function projectResolver(configFile, localFile, { processEnv = process.env, readText } = {}) {
   const absoluteConfig = path.resolve(configFile);
   const catalogues = new Map();
   const inheritedBy = (raw) => {
-    const key = JSON.stringify([raw.catalogue, raw.extends, raw.site, raw.runtime, raw.version]);
+    const key = JSON.stringify([raw.extends, raw.site, raw.runtime, raw.version]);
     if (!catalogues.has(key))
-      catalogues.set(key, inheritedProjectSettings(raw, path.dirname(absoluteConfig), processEnv));
+      catalogues.set(key, inheritedProjectSettings(raw, path.dirname(absoluteConfig), { processEnv, readText }));
     return catalogues.get(key);
   };
   return async (raw, local) => {
@@ -1176,6 +1334,7 @@ async function resolveProject(
     processEnv = process.env,
     documents = [[raw, absoluteConfig]],
     inherited: given,
+    includeLocal,
   },
 ) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('Project configuration must be an object');
@@ -1185,7 +1344,7 @@ async function resolveProject(
   const diagnostics = [];
   checkProjectConfigKeys(raw, diagnostics);
   const base = path.dirname(absoluteConfig);
-  const inherited = given ?? (await inheritedProjectSettings(raw, base, processEnv));
+  const inherited = given ?? (await inheritedProjectSettings(raw, base, { processEnv, includeLocal }));
   diagnostics.push(...fileEvidenceFindings(raw, base, documents, inherited));
   const portalEntries = list(raw.portals, 'portals').map((entry, index) => normalizePortal(entry, index));
   const runtime = parseSetting('runtime', raw.runtime ?? inherited.runtime);
@@ -1195,8 +1354,11 @@ async function resolveProject(
   );
   assertUniqueEntries(portalEntries, 'portal');
   assertUniqueEntries(solutionEntries, 'solution');
-  const resolveSource = (sourcePath, kind, id) =>
-    resolveProjectSource(base, checkSources && !(allowMissingSolutions && kind === 'Solution'), sourcePath, kind, id);
+  const finder = sourceFinder(base, chosenWorktreeSources(processEnv, raw.worktreeSources));
+  const resolveSource = (sourcePath, kind, id) => {
+    const checked = checkSources && !(allowMissingSolutions && kind === 'Solution');
+    return resolveProjectSource(base, checked, finder, sourcePath, kind, id);
+  };
   const solutions = await Promise.all(solutionEntries.map((solution) => resolveSolutionEntry(solution, resolveSource)));
   const byId = new Map(solutions.map((solution) => [solution.id, solution]));
   const references = list(raw.references ?? raw.referenceEnvironments, 'references').map((ref, index) =>
@@ -1210,6 +1372,7 @@ async function resolveProject(
       resolveProjectPortal({ solutionIds, portal, byId, references, solutions, raw, runtime, base, resolveSource }),
     ),
   );
+  diagnostics.push(...finder.used.map((source) => mainCheckoutFinding(source)));
   const defaultPortal = raw.defaultPortal ?? raw.default_portal ?? portals[0]?.id ?? null;
   if (defaultPortal !== null && !portals.some((portal) => portal.id === defaultPortal))
     throw new Error(`defaultPortal '${defaultPortal}' is not configured`);
@@ -1233,7 +1396,10 @@ async function resolveProject(
   const stateDirectoryValue = raw.stateDirectory ?? raw.state_directory;
   if (stateDirectoryValue !== undefined && (typeof stateDirectoryValue !== 'string' || !stateDirectoryValue.trim()))
     throw new Error('stateDirectory must be a path');
-  const environmentVariables = parseSetting('environmentVariables', raw.environmentVariables ?? {});
+  const environmentVariables = mergedByName(
+    inherited.environmentVariables,
+    parseSetting('environmentVariables', raw.environmentVariables ?? {}),
+  );
   const settings = resolveProjectSettings(raw, runtime, base, diagnostics, inherited);
   validateModelDrivenTargets(settings, references);
   if (checkSources)
@@ -1252,7 +1418,7 @@ async function resolveProject(
     version: raw.version,
     runtime,
     ...settings,
-    ...inherited.portSetting,
+    ...inherited.ofSite,
     defaultPortal,
     lcid,
     watch: raw.watch ?? null,
@@ -1318,21 +1484,26 @@ export function projectSummary(project, portalId = null) {
         origin,
         deploymentProfile,
         deploymentProfiles,
+        corrections,
         platform,
         solutions,
         reference,
         observed,
         dataModel,
+        authorizationModel,
+        bootstrapVersion,
       }) => ({
         id,
         sourceDir,
         origin: origin ?? projectOrigin(project, { origin, reference }),
         deploymentProfile,
         deploymentProfiles,
+        ...(corrections ? { corrections } : {}),
         solutions,
         reference,
         observed: observed ?? null,
         dataModel: dataModel ?? null,
+        ...declaredFacts({ authorizationModel, bootstrapVersion }),
         ...(platform ? { platform } : {}),
       }),
     ),

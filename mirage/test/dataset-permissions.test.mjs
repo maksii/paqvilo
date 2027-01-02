@@ -5,6 +5,7 @@ import test from 'node:test';
 import { createSimulator } from '../api.mjs';
 import { DataStore } from '../lib/data.mjs';
 import { mergeDataset } from '../lib/data-generation.mjs';
+import { inactiveDatasetPermissions } from '../lib/dataset-permissions.mjs';
 import { buildPermissionModel } from '../lib/permissions.mjs';
 import { ownedClose } from '../testing/owned-fixture.mjs';
 import { sourceFixture } from './fixtures/source-site.mjs';
@@ -152,6 +153,7 @@ function fixturePack() {
 }
 
 const dataset = (id) => ({ id, pack: 'examples', profile: id, counts: {}, additivePermissions: id !== 'ordinary' });
+const inactive = (app) => app.state().diagnostics.filter(({ code }) => code === 'DATASET_PERMISSIONS_INACTIVE');
 const profile = (...names) => ({ name: 'review', datasets: names.map(dataset) });
 async function verify(app, expected) {
   assert.equal(app.state().status.permissionModel.source, 'exported');
@@ -197,6 +199,15 @@ test('slice permissions survive reload and restart, without crossing shared webs
   const expected = ['first', 'second', 'native'];
   await verify(app, expected);
   await verify(app.additionalPortals[0], ['native', 'sibling']);
+  // Only the slice without additivePermissions is named, with its two grants.
+  const [finding, ...others] = inactive(app);
+  assert.deepEqual(others, []);
+  assert.equal(finding.severity, 'info');
+  assert.deepEqual([finding.dataset, finding.pack, finding.count], ['ordinary', 'examples', 2]);
+  assert.match(
+    finding.message,
+    /'ordinary' brought 2 local table permissions that do not count.*additivePermissions: true/,
+  );
   await app.reload();
   await verify(app, expected);
   await app.close();
@@ -210,6 +221,28 @@ test('slice permissions survive reload and restart, without crossing shared webs
   await reversed.applyPreset('core');
   await verify(reversed, ['native']);
   await verify(reversed.additionalPortals[0], ['native']);
+  assert.deepEqual(inactive(reversed), []);
   assert.equal(reversed.store.state.datasetPermissions, undefined);
   assert.equal(reversed.store.state.provenance?.datasetSliceDetails, undefined);
+});
+
+// @test-kind contract: the finding follows the grant source and leaves out grants that would not count anyway
+test('grants of a slice are reported as inactive only where another grant source would count them', () => {
+  const applied = {
+    ...state(),
+    permissions: [grant('legacy', 'contact'), grant('one', 'account'), { ...grant('off', 'account'), enabled: false }],
+    provenance: {
+      datasetSlices: ['plain', 'empty'],
+      datasetSliceDetails: {
+        plain: { packId: 'examples', added: { rows: {}, permissions: ['one', 'off'] } },
+        empty: {},
+      },
+    },
+  };
+  const [finding, ...others] = inactiveDatasetPermissions(applied, 'exported');
+  assert.deepEqual([finding.dataset, finding.count, others], ['plain', 1, []]);
+  assert.match(finding.message, /brought 1 local table permission that does not count/);
+  for (const source of ['configured', 'combined']) assert.deepEqual(inactiveDatasetPermissions(applied, source), []);
+  const additive = { ...applied, datasetPermissions: { plain: { websiteId: 'alpha', permissions: [] } } };
+  assert.deepEqual(inactiveDatasetPermissions(additive, 'exported'), []);
 });

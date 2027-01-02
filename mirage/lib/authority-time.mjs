@@ -4,7 +4,8 @@ import { onClockChange, realNow, tokenNow } from './runtime-clock.mjs';
 
 /** The answer with the public keys carries the time that tokens get, when it is not the time of the computer. */
 export const TOKEN_TIME_HEADER = 'x-mirage-token-time';
-const TOLERANCE_MS = 300_000;
+/** How far the clocks of a token's issuer and reader may stand apart. */
+export const TOKEN_SKEW_MS = 300_000;
 const SETTLE_MS = 200;
 
 /** The headers of the key answer; none while tokens have the time of the computer. */
@@ -24,7 +25,7 @@ export function watchAuthorityTime({ clock, authority, read, report }) {
   const compare = (time) => {
     const own = tokenNow(clock),
       apart = Math.round((own - (time ?? realNow(clock))) / 1000);
-    const differs = Math.abs(apart) * 1000 > TOLERANCE_MS,
+    const differs = Math.abs(apart) * 1000 > TOKEN_SKEW_MS,
       minutes = differs ? Math.round(apart / 60) : 0,
       told = last === minutes;
     last = minutes;

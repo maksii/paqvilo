@@ -207,6 +207,40 @@ import { definitionQuery } from './definition-query.mjs';
       'EntityFormControl_EntityFormView',
       'WebFormControl_ProgressIndicator',
     ].includes(id);
+  // The form Mirage says it rendered: its form record is a direct child of the form's wrapper, and the form view and the
+  // progress indicator are parts of that wrapper. A portal never writes the record, so it is read on Mirage pages only.
+  // Returns null without a record, else the form's kind, ID and step, or the reason why the record names no form.
+  const WRAPPER = /^(?:EntityFormControl|WebFormControl)(?:_|$)/;
+  const recordHost = (element) => {
+    const id = idOf(element);
+    if (id === 'EntityFormView')
+      return ancestors.slice(ancestors.indexOf(element) + 1).find((item) => WRAPPER.test(idOf(item)));
+    if (!WRAPPER.test(id) || FORM_STATE.test(id)) return null;
+    const wrapperId = id.replace(/_(?:EntityFormView|ProgressIndicator)$/, '');
+    return wrapperId === id ? element : ancestors.find((item) => idOf(item) === wrapperId);
+  };
+  const renderedForm = (element) => {
+    const host = mirage ? recordHost(element) : null;
+    const records = host
+      ? [...call(host, 'querySelectorAll', ':scope > script[data-paqvilo-mirage-form-config]')].slice(0, 2)
+      : [];
+    if (!records.length) return null;
+    if (records.length > 1) return { reason: 'ambiguous-rendered-component-id' };
+    try {
+      // The record lists every posted field, so its bound is wider than a layout's.
+      const text = get(records[0], 'textContent');
+      const record = text.length <= 1048576 ? JSON.parse(text) : null;
+      const kind = new Map([
+        ['entityform', 'basic-form'],
+        ['webform', 'advanced-form'],
+      ]).get(record?.kind);
+      if (kind && typeof record.formId === 'string' && record.formId)
+        return { kind, id: record.formId, stepId: norm(record.stepId) };
+    } catch {
+      /* Reported below like any record that names no form. */
+    }
+    return { reason: 'invalid-rendered-form-record' };
+  };
   let boundary = null,
     declaredTable = '',
     chosenForm = null,
@@ -439,6 +473,11 @@ import { definitionQuery } from './definition-query.mjs';
       result.availability.push({ reason: 'invalid-rendered-form-layout' });
       break;
     }
+    const rendered = renderedForm(current);
+    if (rendered?.reason) {
+      result.availability.push({ reason: rendered.reason });
+      break;
+    }
     // A list row names its table (tr[data-entity]); Mirage's own renderers also write data-entityname. A quick-view
     // frame's data-entityname is the platform's attribute on both targets and names the framed form's table, not the
     // table of the form the frame stands in.
@@ -473,6 +512,10 @@ import { definitionQuery } from './definition-query.mjs';
         ),
       ),
     );
+    if (rendered)
+      declaredForms.push(
+        forms.filter((form) => formKind(form) === rendered.kind && componentId(form) === norm(rendered.id)),
+      );
     const nativeForms = nativeFormsFor(current);
     const outerWrapper = genericView
       ? ancestors
@@ -519,10 +562,14 @@ import { definitionQuery } from './definition-query.mjs';
         let renderedLayouts = (chosenForm.formLayouts ?? []).filter((layout) =>
           layouts.some((observed) => norm(observed.Id) === norm(layout.id)),
         );
-        // The portal renders a step's layout with the empty GUID: the step's form is then the only step form on the
-        // table the layout names.
+        // The portal renders a step's layout with the empty GUID: the step's form is then the one of the step Mirage's
+        // record names, else the only step form on the table the layout names.
         const layoutTables = [...new Set(layouts.map((observed) => tableName(observed.EntityName)).filter(Boolean))];
-        if (!renderedLayouts.length && layoutTables.length === 1)
+        if (!renderedLayouts.length && layoutTables.length === 1 && rendered?.stepId)
+          renderedLayouts = (chosenForm.formLayouts ?? []).filter((layout) =>
+            (layout.stepIds ?? []).some((id) => norm(id) === rendered.stepId),
+          );
+        else if (!renderedLayouts.length && layoutTables.length === 1)
           renderedLayouts = (chosenForm.formLayouts ?? []).filter((layout) => layout.entity === layoutTables[0]);
         if (renderedLayouts.length === 1) {
           if (declaredTable && declaredTable !== renderedLayouts[0].entity) conflict = true;

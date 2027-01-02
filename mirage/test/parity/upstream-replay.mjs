@@ -3,16 +3,23 @@
 // suites belong to call openUpstreamReplay; the capture converter uses the projections below, so both sides read an
 // answer the same way. Only `input` drives Mirage; `observed` and `settings` are the site's, the same for a whole suite
 // unless the recording changed a setting between its phases.
-//   { lane: 'page', page, source, query }          a page of that web template, read with the query -> its labelled parts,
-//                                                  or only the status of a page that failed
+//   { lane: 'page', page, source, query }          a page of that web template, read with the query, its names and values or
+//                                                  the text as it stands in the address -> its labelled parts, or only the
+//                                                  status of a page that failed
 //   { lane: 'subgrid', page, query, sort }         the grid request of the subgrid on that form page -> its rows
 //   { lane: 'portal' | 'organization', path, user } one read -> status, error, counts and rows
+//   { lane: 'rows', path }                          one read through the portal Web API -> status, error and rows
 //   { lane: 'sdk', fetchXml | condition, user }     one RetrieveMultiple of a plug-in -> error or rows
 //   { lane: 'bind', via, method, body }             a write whose body binds ctso_region, then its row read back
 //   { lane: 'update-multiple', via, targets }       UpdateMultiple whose targets are all one row, then the row
 //   { lane: 'update-child', message, before, targets } the same, or UpsertMultiple, on a child row with two text columns;
 //                                                  without `before` on a row that does not exist
 //   { lane: 'ref', target }                         PUT of the child's parent $ref, then its parent
+//   { lane: 'refusal', method, path, body }         a $ref or @odata.bind of the portal Web API (family `refusals`) ->
+//                                                  status, whole error, and the links of the rows afterwards
+//   { lane: 'bind-rights', method, path, body, names } a create, update or read of the portal Web API (families `binds-*`, on a
+//                                                  site of that `dataModel`) -> status, whole error, and the written rows;
+//                                                  of a read the status and, with `names`, the names
 //   { lane: 'message', method, path, body }         one unbound or bound message of the Dataverse Web API
 //   { lane: 'soap', request, envelope, rows, table } one SOAP Execute over the named rows -> its result or fault, and
 //                                                  after a delete the names of the rows left
@@ -29,10 +36,20 @@
 //   { lane: 'request', method, path, body, signedIn } one page request -> status, and what kind of error page it is
 //   { lane: 'answer', path }                        one read of one row, or with a count, through the portal Web API ->
 //                                                  status, error, counts and the row or rows
+//   { lane: 'record', path, columns, anonymous }    one read of one row through the portal Web API -> status, error and
+//                                                  those columns
+//   { lane: 'create', path, body, table }           one create through the portal Web API, whose body has a name of its own
+//                                                  -> its answer and how many rows of the table have that name
+//   { lane: 'list', page }                          the data request of the list on that page -> whether the visitor may
+//                                                  see it, and the names of the recording's rows
 //   { lane: 'write', method, path, body, row }      one write through the portal Web API -> its answer, and whether that
 //                                                  row holds the sent text (PATCH) or exists (POST)
 //   { lane: 'grid', page, query, grid, request }    the data request of a page's list or of its subgrid number `grid`, with
 //                                                  the sort, search and paging of `request` -> counts and whole rows
+//   { lane: 'shown', joined, … }                    the same request -> counts, the name and the joined column `joined` of
+//                                                  every row, and the first row up to that column
+//   { lane: 'assessed', … }                         the same request -> counts, whole rows and the rights and states that the
+//                                                  rows report, or that the page has no such grid
 //   { lane: 'owner', privileges, method, body }     one create or, on a row of the member, update of the Dataverse Web API
 //                                                  by a member of a team who holds, like the team, one role with exactly
 //                                                  those privileges -> status, error with what is lacking, and the
@@ -42,13 +59,24 @@
 //                                                  organization service of a plug-in; `sent` is the parent, null, or
 //                                                  absent when only the name is sent -> error with what is lacking, and
 //                                                  the parent the row holds afterwards
+//   { lane: 'reference-name', via, before, envelope | message + row | method + path + body, reads } a row, created with
+//                                                  `before` when that is there (or one for each entry of a list), whose
+//                                                  lookup is written with a reference that names some table, by one SOAP
+//                                                  Execute, by the organization service of a plug-in or by a bind of the
+//                                                  Dataverse Web API -> its fault, what an upsert created, what a plug-in
+//                                                  reads back, and what each row of `reads` holds over the Web API,
+//                                                  $expand and a FetchXML join of each table; <administrator> and <team>
+//                                                  are the caller and the default team, which holds no role
 // A case may name the parent and child tables' permissions (`family`), the visitor's web roles (`roles`) and the rows of
-// the later recording (`named`).
+// the later recording (`named`). `anonymous` sends the request of the lanes `page`, `rows` and `answer` without a
+// sign-in.
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { xmlInfoset } from './adapters/xml-infoset.mjs';
 import { openUpstreamSite, registerReferenceApis, upstreamId } from './upstream-fixture-site.mjs';
+import { sendBind } from './upstream-bind-site.mjs';
+import { refusalState, resetRefusals } from './upstream-refusal-site.mjs';
 
 /**
  * The labelled parts a recorded page printed (`A[…] B[…]`, `ROWS[…] XML[…]`) and, as `text`, what it printed before
@@ -83,6 +111,25 @@ export function projectRead(status, body) {
     ),
   };
 }
+
+/** The same without the counts, for the recordings that kept only the rows. */
+export function projectRows(status, body) {
+  const { error, rows } = projectRead(status, body);
+  return error ? { status, error } : { status, error, rows };
+}
+
+/** One row of the portal Web API with the columns that were asked for. */
+export function projectRecord(status, body, columns) {
+  const error = errorOf(body);
+  if (error) return { status, error };
+  return { status, error, row: Object.fromEntries(columns.map((column) => [column, body[column] ?? null])) };
+}
+/** The data request of a list; the recorded table held rows of other recordings too, so only `ctso up` names count. */
+export const projectList = (status, denied, names) => ({
+  status,
+  denied,
+  names: names.filter((name) => name.startsWith('ctso up ')),
+});
 
 /** A refusal of the member's write: its code, and the privilege or right its text names. */
 export function projectLack({ code, message }) {
@@ -162,6 +209,26 @@ export const projectGridRows = (status, body) => ({
     })) ?? null,
 });
 
+/**
+ * What the page of a list shows: each row's own name and the joined one, and the first row of the data request up to the
+ * joined column, where the recorder cut the answer off.
+ */
+const projectShownRows = (status, body, joined) => {
+  const { itemCount, moreRecords, rows } = projectGridRows(status, body);
+  const valueOf = ({ columns }, name) => columns.find(([own]) => own === name)?.[2] ?? null;
+  const upTo = ({ entity, columns }) => {
+    const last = columns.findIndex(([name]) => name === joined);
+    return { entity, columns: last < 0 ? columns : columns.slice(0, last + 1) };
+  };
+  return {
+    status,
+    itemCount,
+    moreRecords,
+    shown: rows?.map((row) => [valueOf(row, 'ctso_name'), valueOf(row, joined)]) ?? null,
+    first: rows?.length ? upTo(rows[0]) : null,
+  };
+};
+
 // The probe plug-in answered each row as its code and name; a column the entity does not hold is absent.
 const sdkRow = ({ attributes }) => ({
   code: attributes.ctso_code ?? null,
@@ -173,12 +240,38 @@ const attributeOf = (markup, name) =>
 
 const PRINTED = /<pre id="recorded">([\s\S]*?)<\/pre>/;
 
+/** What the records of a grid's answer say about the visitor's rights and the state of the row, each combination once. */
+const assessments = (records) => [
+  ...new Set(
+    records.map(({ CanRead, CanWrite, CanDelete, CanAppend, CanAppendTo, StateCode, StatusCode }) =>
+      JSON.stringify({ CanRead, CanWrite, CanDelete, CanAppend, CanAppendTo, StateCode, StatusCode }),
+    ),
+  ),
+];
+
+/** The data request of the list or subgrid number `grid` on a page, or null when `optional` and the page has no such grid. */
+async function gridAnswer(site, input, optional = false) {
+  const { text } = await site.page(input.page, input.query);
+  const holder = [...text.matchAll(/<div[^>]*\sdata-view-layouts="[^>]*>/g)][input.grid]?.[0] ?? '';
+  if (!holder && optional) return null;
+  const [layout] = JSON.parse(Buffer.from(attributeOf(holder, 'data-view-layouts') ?? '', 'base64').toString());
+  const owner = attributeOf(holder, 'data-ref-entity');
+  return site.portal('POST', attributeOf(holder, 'data-get-url'), {
+    base64SecureConfiguration: layout.Base64SecureConfiguration,
+    ...input.request,
+    ...(owner ? { entityName: owner, entityId: attributeOf(holder, 'data-ref-id') } : {}),
+  });
+}
+
 const lanes = {
   async page(site, input) {
-    const file = path.join(site.directory, `${input.page}.webtemplate.source.html`);
-    await fs.writeFile(file, `<pre id="recorded">${input.source}</pre>`);
-    await site.app.reload();
-    const { status, text } = await site.page(input.page, input.query);
+    if (site.written.get(input.page) !== input.source) {
+      const file = path.join(site.directory, `${input.page}.webtemplate.source.html`);
+      await fs.writeFile(file, `<pre id="recorded">${input.source}</pre>`);
+      await site.app.reload();
+      site.written.set(input.page, input.source);
+    }
+    const { status, text } = await site.page(input.page, input.query, { anonymous: input.anonymous === true });
     if (status !== 200) return { status };
     // An address the page printed starts with the site's origin.
     const printed = (PRINTED.exec(text)?.[1] ?? text).replaceAll(site.app.url, '<origin>');
@@ -205,21 +298,30 @@ const lanes = {
     });
     return projectGrid(status, body, body?.Records?.map((record) => record.Id) ?? null);
   },
+  async shown(site, input) {
+    const { status, body } = await gridAnswer(site, input);
+    return projectShownRows(status, body, input.joined);
+  },
   async grid(site, input) {
-    const { text } = await site.page(input.page, input.query);
-    const holder = [...text.matchAll(/<div[^>]*\sdata-view-layouts="[^>]*>/g)][input.grid]?.[0] ?? '';
-    const [layout] = JSON.parse(Buffer.from(attributeOf(holder, 'data-view-layouts') ?? '', 'base64').toString());
-    const owner = attributeOf(holder, 'data-ref-entity');
-    const { status, body } = await site.portal('POST', attributeOf(holder, 'data-get-url'), {
-      base64SecureConfiguration: layout.Base64SecureConfiguration,
-      ...input.request,
-      ...(owner ? { entityName: owner, entityId: attributeOf(holder, 'data-ref-id') } : {}),
-    });
+    const { status, body } = await gridAnswer(site, input);
     return projectGridRows(status, body);
+  },
+  async assessed(site, input) {
+    const answer = await gridAnswer(site, input, true);
+    if (!answer) return { grid: false };
+    const { status, body } = answer;
+    return {
+      ...projectGridRows(status, body),
+      assessed: assessments(body?.Records ?? []).map((text) => JSON.parse(text)),
+    };
   },
   async portal(site, input) {
     const { status, body } = await site.portal('GET', input.path);
     return projectRead(status, body);
+  },
+  async rows(site, input) {
+    const { status, body } = await site.portal('GET', input.path, undefined, { anonymous: input.anonymous === true });
+    return projectRows(status, body);
   },
   async organization(site, input) {
     const { status, body } = await site.organization('GET', input.path, { user: input.user });
@@ -437,6 +539,60 @@ export const nameIds = (value, made) =>
       return `<id ${made.indexOf(id) + 1}>`;
     }),
   );
+/**
+ * The fault of a write with a reference, or null. The version and timestamp of the metadata cache differ in every run, and
+ * so does the order of the attribute names in a refusal that lists them, which are sorted here. The refusal of an owner
+ * without the read privilege counts the privileges of the whole organization: only its start and the privilege are kept.
+ */
+export const projectReferenceFault = (error) =>
+  error && {
+    code: error.code,
+    message: error.message
+      .replace(/ with version \d+ and timestamp \d+/, ' with version <n> and timestamp <n>')
+      .replace(/(?<=AttributeNames= ).*/, (names) => names.split(', ').sort().join(', '))
+      .replace(/(?<=Principal team \(Id=[^,]*, type=9, teamType=0).*(?=, is missing prv)/, ', …)')
+      .replace(/(?<=, is missing prv\w+ privilege) .*/s, ' …'),
+  };
+/** The refusal of a bind over the Web API: the first line of its text, as the service's own stack follows it. */
+export const projectReferenceBind = (status, body) => ({
+  status,
+  fault: body?.error ? { code: body.error.code, message: body.error.message.split(/\r?\n/)[0] } : null,
+});
+/** The fault of a SOAP answer, with the position of the request that failed in a transaction. */
+export function projectReferenceAnswer(status, xml) {
+  if (!/<(?:\w+:)?ErrorCode>/.test(xml)) {
+    const created = [...xml.matchAll(/key>RecordCreated<\/[^>]*><[^>]*>(true|false)</g)].map(([, value]) => value);
+    return { status, fault: null, ...(created.length ? { created } : {}) };
+  }
+  const { fault } = projectNested(status, xml);
+  const code = `0x${(fault.code >>> 0).toString(16)}`;
+  return { status, fault: { ...projectReferenceFault({ ...fault, code }), index: fault.index } };
+}
+/** A lookup column in a Web API row, without the name of a user. */
+export function projectReferenceColumn(body, column) {
+  const value = `_${column}_value`;
+  return {
+    id: body[value],
+    table: body[`${value}@Microsoft.Dynamics.CRM.lookuplogicalname`] ?? null,
+    navigation: body[`${value}@Microsoft.Dynamics.CRM.associatednavigationproperty`] ?? null,
+    ...(column === 'ownerid' ? {} : { name: body[`${value}@OData.Community.Display.V1.FormattedValue`] ?? null }),
+  };
+}
+/** The row an $expand answers, by its key; null for none. */
+export const projectReferenceExpand = (status, body, navigation, key) =>
+  status === 200 ? (body[navigation]?.[key] ?? null) : projectWrite(status, body);
+/** The SDK references a RetrieveMultiple answers in `column`, one for each row. */
+export function projectReferenceJoin(status, xml, column) {
+  const answer = projectReferenceAnswer(status, xml);
+  if (answer.fault) return answer;
+  return [...xml.matchAll(/<(?:\w+:)?Entity>([\s\S]*?)<\/(?:\w+:)?Entity>/g)].map(([, entity]) => {
+    const value = new RegExp(`key>${column}</\\w+:key><[^>]*EntityReference"[^>]*>([\\s\\S]*?)</\\w+:value>`).exec(
+      entity,
+    )?.[1];
+    const part = (name) => new RegExp(`<(?:\\w+:)?${name}>([^<]*)<`).exec(value ?? '')?.[1] ?? null;
+    return { id: part('Id'), table: part('LogicalName'), ...(column === 'ownerid' ? {} : { name: part('Name') }) };
+  });
+}
 export const projectChild = (body) => ({
   name: body.ctso_name,
   code: body.ctso_code,
@@ -477,6 +633,22 @@ Object.assign(lanes, {
     const after = await site.organization('GET', `${target}?$select=_ctso_parent_value`);
     return { ...projectWrite(sent.status, sent.body), parent: after.body._ctso_parent_value };
   },
+  async refusal(site, input) {
+    await resetRefusals(site.organization, site.app.dataverse.origin);
+    const before = await refusalState(site.organization);
+    const [target, body] = [input.path, input.body].map(
+      (value) => value && JSON.parse(JSON.stringify(value).replaceAll('<origin>', site.app.url)),
+    );
+    const sent = await site.portal(input.method, target, body);
+    const after = await refusalState(site.organization);
+    return {
+      status: sent.status,
+      error: sent.body?.error ?? null,
+      changed: JSON.stringify(after) !== JSON.stringify(before),
+      after,
+    };
+  },
+  'bind-rights': sendBind,
   async message(site, input) {
     const { status, body } = await site.organization(input.method, input.path, { body: input.body });
     return projectWrite(status, body);
@@ -609,6 +781,62 @@ Object.assign(lanes, {
     const held = Object.keys(parents).find((name) => parents[name] === body?._ctso_parent_value) ?? null;
     return { error: error ? projectLack(error) : null, row: status === 404 ? null : { parent: held } };
   },
+  async 'reference-name'(site, input) {
+    const principals = { '<administrator>': site.administrator(), '<team>': site.team() };
+    const replaced = (value, pairs) =>
+      JSON.parse(pairs.reduce((text, [from, to]) => text.replaceAll(from, to), JSON.stringify(value)));
+    const sent = (value) => replaced(value, Object.entries(principals));
+    const named = (value) =>
+      replaced(
+        value,
+        Object.entries(principals).map(([name, id]) => [id, name]),
+      );
+    for (const body of [input.before ?? []].flat()) {
+      const { status, text } = await site.organization('POST', 'ctso_uplrows', { body });
+      if (status >= 400) throw new Error(`ctso_uplrows answered HTTP ${status}: ${text}`);
+    }
+    let answer;
+    if (input.via === 'plugin') {
+      const [{ column }] = input.reads;
+      const { [column]: reference, ...values } = sent(input.row.attributes);
+      const attributes = { ...values, [column]: { $type: 'EntityReference', ...reference } };
+      const { error } = await site.sdk(input.message, [{ ...input.row, $type: 'Entity', attributes }]);
+      const columns = { $type: 'ColumnSet', allColumns: false, columns: [column] };
+      const read = error ? null : await site.sdk('Retrieve', ['ctso_uplrow', input.row.id, columns]);
+      const { logicalName: table, id, name } = read?.value.attributes[column] ?? {};
+      const retrieved = read && { id, table, ...(column === 'ownerid' ? {} : { name }) };
+      answer = { fault: projectReferenceFault(error), retrieved };
+    } else if (input.via === 'webapi') {
+      const { status, body } = await site.organization(input.method, input.path, {
+        body: input.body,
+        headers: input.method === 'PATCH' ? { 'if-match': '*' } : {},
+      });
+      answer = projectReferenceBind(status, body);
+    } else {
+      const { status, text } = await site.soap(input.envelope.replaceAll('&lt;team&gt;', principals['<team>']));
+      answer = projectReferenceAnswer(status, text);
+    }
+    const rows = [];
+    for (const { id, column, expands, joins } of input.reads) {
+      const target = `ctso_uplrows(${id})?$select=ctso_name`;
+      const read = await site.organization('GET', `${target},_${column}_value`);
+      if (read.status === 404) {
+        rows.push(null);
+        continue;
+      }
+      const row = { value: projectReferenceColumn(read.body, column), expands: {}, joins: {} };
+      for (const [navigation, key] of Object.entries(expands)) {
+        const { status, body } = await site.organization('GET', `${target}&$expand=${navigation}`);
+        row.expands[navigation] = projectReferenceExpand(status, body, navigation, key);
+      }
+      for (const [table, envelope] of Object.entries(joins)) {
+        const { status, text } = await site.soap(envelope);
+        row.joins[table] = projectReferenceJoin(status, text, column);
+      }
+      rows.push(row);
+    }
+    return named({ ...answer, rows });
+  },
   async access(site, input) {
     const { status, body } = await site.organization(
       'GET',
@@ -626,8 +854,40 @@ Object.assign(lanes, {
     return projectAnswer(status, text);
   },
   async answer(site, input) {
-    const { status, body } = await site.portal('GET', input.path);
+    const { status, body } = await site.portal('GET', input.path, undefined, { anonymous: input.anonymous === true });
     return projectPortalAnswer(status, body);
+  },
+  async record(site, input) {
+    const { status, body } = await site.portal('GET', input.path, undefined, { anonymous: input.anonymous === true });
+    return projectRecord(status, body, input.columns);
+  },
+  async create(site, input) {
+    const { status, body } = await site.portal('POST', input.path, input.body);
+    const named = `${input.table}s?$select=ctso_name&$filter=ctso_name eq '${input.body.ctso_name}'`;
+    const made = (await site.organization('GET', named)).body.value;
+    // The other cases of the site do not see the row.
+    for (const row of made) await site.organization('DELETE', `${input.table}s(${row[`${input.table}id`]})`);
+    return { ...projectWrite(status, body), made: made.length };
+  },
+  async list(site, input) {
+    const { text } = await site.page(input.page);
+    const holder = /<div[^>]*\sdata-view-layouts="[^>]*>/.exec(text)?.[0] ?? '';
+    const [layout] = JSON.parse(Buffer.from(attributeOf(holder, 'data-view-layouts') ?? '', 'base64').toString());
+    const { status, body } = await site.portal('POST', attributeOf(holder, 'data-get-url'), {
+      base64SecureConfiguration: layout.Base64SecureConfiguration,
+      sortExpression: 'ctso_name ASC',
+      search: '',
+      page: 1,
+      pageSize: 10,
+      pagingCookie: '',
+      filter: null,
+      metaFilter: null,
+      nlSearchFilter: null,
+      timezoneOffset: 0,
+      customParameters: [],
+    });
+    const nameOf = (record) => record.Attributes.find((column) => column.Name === 'ctso_name').DisplayValue;
+    return projectList(status, body?.AccessDenied === true, body?.Records?.map(nameOf) ?? []);
   },
   async write(site, input) {
     const sent = await site.portal(input.method, input.path, input.body);
@@ -702,15 +962,16 @@ export function openUpstreamReplay() {
   const sites = new Map();
   return {
     async run(input) {
-      const { observed, settings = {}, family, roles, named } = input;
+      const { observed, settings = {}, family, dataModel, roles, named } = input;
       const references = input.lane === 'reference';
       const principals = ['owner', 'lookup'].includes(input.lane);
-      const key = JSON.stringify([observed, settings, family, roles, named, references, principals]);
+      const key = JSON.stringify([observed, settings, family, dataModel, roles, named, references, principals]);
       if (!sites.has(key)) {
         // The recorded pages of these suites; each case writes its own template into its page.
         const pages = Object.fromEntries(RECORDED_PAGES.map((name) => [name, '']));
-        const site = { observed, settings, pages, family, roles, named, references, principals };
-        sites.set(key, await openUpstreamSite(site));
+        const site = { observed, settings, pages, family, dataModel, roles, named, references, principals };
+        // `written` holds the source each page has, so that a case with the same one needs no reload.
+        sites.set(key, { ...(await openUpstreamSite(site)), written: new Map() });
       }
       return lanes[input.lane](sites.get(key), input);
     },
@@ -720,6 +981,8 @@ export function openUpstreamReplay() {
   };
 }
 const RECORDED_PAGES = [
+  // One page for each way of writing the value, which spares a reload for each case.
+  ...[...'abcdefghijklmn'].map((letter) => `ctso-up-conditions-${letter}`),
   'ctso-up-view-liquid',
   'ctso-up-encoding',
   'ctso-up-condition',
@@ -731,6 +994,9 @@ const RECORDED_PAGES = [
   'ctso-up-orders-customer',
   'ctso-up-direct',
   'ctso-up-joined',
+  'ctso-up-areas',
+  'ctso-up-below',
+  'ctso-up-joins',
   'ctso-up-secret',
   'ctso-up-text',
   'ctso-up-unclosed',

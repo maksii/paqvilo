@@ -537,3 +537,26 @@ test('the organization service and the SQL endpoint take the same tokens as the 
   t.after(() => refused.client.close());
   assert.equal(refused.reply[0], 0xaa, 'the login is refused');
 });
+
+test('a runtime that trusts another authority gives no application token of its own', async (t) => {
+  const folder = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-trusted-token-'));
+  ownedFixture(t).remove(() => removeFixtureDirectory(folder));
+  const keysFile = path.join(folder, 'keys.json');
+  const { publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  await writeFile(
+    keysFile,
+    JSON.stringify({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'one', use: 'sig' }] }),
+  );
+  const hosts = await pair(t);
+  const issuers = [hosts.sales];
+  const { api: authority } = await hosts.start('sales');
+  assert.match(authority.applicationToken({ appId: APP }).authorizationHeader, /^Bearer /);
+  for (const keys of [{ keysUrl: `${hosts.sales}/${TENANT}/discovery/v2.0/keys` }, { keysFile }]) {
+    const { api, stop } = await hosts.start('service', { trustedAuthority: { issuers, ...keys } });
+    assert.throws(() => api.applicationToken({ appId: APP }), {
+      code: 'DATAVERSE_TRUSTED_AUTHORITY',
+      message: /come from the authority of another runtime/,
+    });
+    await stop();
+  }
+});

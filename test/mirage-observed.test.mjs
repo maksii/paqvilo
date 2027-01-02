@@ -191,3 +191,34 @@ test('mirage init records observed behaviour on the project portal, and the proj
   );
   assert.equal(fs.existsSync(refused), false);
 });
+
+test('doctor and init read the observed settings of the deployment profiles', async (t) => {
+  withoutToolkitEnvironment(t);
+  const { work, config, write } = workspace(t);
+  const deploymentProfiles = { default: 'dev', profiles: { dev: { pages: 'dev.json' }, test: { pages: 'test.json' } } };
+  for (const id of ['dev', 'test']) fs.writeFileSync(path.join(work, `${id}.json`), '{}');
+  const profiles = { dev: { loginPath: '/Account/Login' }, test: { webApiInnerError: null } };
+  write({ site: { deploymentProfiles, observed: { ...APPLIED, profiles } } });
+  const readiness = await mirageOf(config, 'site');
+  assert.deepEqual(readiness.errors, []);
+  assert.deepEqual(JSON.parse(JSON.stringify(readiness.observed)), { ...APPLIED, loginPath: '/Account/Login' });
+  assert.deepEqual(readiness.observedProfiles, { profile: 'dev', settings: ['loginPath'], profiles });
+  const printed = await run('doctor', '--config', config, '--site', 'site');
+  assert.match(
+    printed.stdout,
+    /mirage observed per deployment profile: dev \(active\): loginPath \/Account\/Login; test: webApiInnerError null$/m,
+  );
+
+  const project = path.join(work, 'site.project.yml');
+  const init = await mirage('init', '--config', config, '--site', 'site', '--out', project, '--json');
+  assert.equal(init.status, 0, init.stdout + init.stderr);
+  assert.deepEqual(YAML.parse(fs.readFileSync(project, 'utf8')).portals[0].observed, { ...APPLIED, profiles });
+  write({ site: { project, deploymentProfiles, observed: { ...APPLIED, profiles } } });
+  const same = await mirageOf(config, 'site');
+  assert.deepEqual([same.observedSource, same.observed.loginPath], ['project', '/Account/Login']);
+  assert.doesNotMatch(same.warnings.join('\n'), /observed differs/);
+
+  write({ site: { deploymentProfiles, observed: { profiles: { tset: { loginPath: '/x' } } } } });
+  const unknown = await mirageOf(config, 'site');
+  assert.match(unknown.errors.join('\n'), /observed\.profiles names the unknown deployment profile 'tset'/);
+});

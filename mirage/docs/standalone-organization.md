@@ -139,8 +139,10 @@ For API only, set `runtime.kind: dataverse-api`. The HTTP API is enabled by defa
 and `start` refuse `dataverse.enabled: false` there with "A dataverse-api runtime requires its HTTP API to be enabled:
 remove dataverse.enabled: false." (exit 1). For model-driven apps without an external API listener, use
 `runtime.kind: model-driven` and `dataverse.enabled: false`. The shared organization core still handles the app's
-records and staff security. `runtime.defaultApp` can select an imported application's GUID for a model-driven surface;
-omit it to use the available default. The Mirage Site Manager provider is available on Power Pages runtimes and derives
+records and staff security. `runtime.defaultApp` selects an imported application for a model-driven surface, by its
+GUID or its AppModule unique name (any letter case); omit it to use the available default. Use the unique name when
+the export omits `<appmoduleid>`: Mirage then derives a local GUID that no organization has. A name no imported
+application has, or that two have, is refused. The Mirage Site Manager provider is available on Power Pages runtimes and derives
 its records from the selected export.
 
 Standalone projects accept a root `platform` block, for example

@@ -72,9 +72,6 @@ test('observed no-header response CRLF appends without trimming authored endings
   ]) {
     for (const ending of ['', '\n', '\r\n']) {
       const site = portal(756150001, source + ending, mime);
-      site.observed = { webTemplateResponseNewline: 'none' };
-      assert.equal((await createPortalRenderer(site).renderPage('/')).html, source + ending);
-      delete site.observed;
       const rendered = await createPortalRenderer(site).renderPage('/');
       assert.equal(rendered.html, source + ending + '\r\n');
       assert.equal(rendered.contentType, mime + '; charset=utf-8');

@@ -3,6 +3,7 @@ import { DataError } from './data-error.mjs';
 import { portalField } from './portal-field.mjs';
 import { siteSetting } from './redirects.mjs';
 import { parseFetchXml, planFetch, SEMI_JOIN_TYPES } from './fetchxml-engine.mjs';
+import { PLATFORM_LOOKUPS } from './dataverse-implicit-relationships.mjs';
 import { recordedTextJoins } from './webapi-text-joins.mjs';
 import {
   fieldKind,
@@ -27,7 +28,6 @@ import {
   parseODataExpression,
   parseOrderBy,
 } from './odata-query.mjs';
-import { observedValue } from './observed-settings.mjs';
 
 const denied = (message, code = 'WebApiFieldNotEnabled', status = 403, details) => {
   throw new DataError(message, status, code, details);
@@ -384,21 +384,17 @@ export function webApiPolicy(
   };
   // A single-valued navigation is enabled by its lookup column. A collection-valued or many-to-many navigation must be
   // listed by name: its `from` is the table's own key, and native refuses the $ref with 90040101 although the key is
-  // listed (captured 2026-11-23). observed.webApiNavigationListing by-name: a navigation named otherwise than its column
+  // listed (captured 2026-11-23). A navigation named otherwise than its column
   // (one target's navigation of a polymorphic lookup) must be listed by name too (dec17-portal
   // r2-probe-window-ab-1797640660728 types and expand phases, runs a and b: <customer>_contact@odata.bind answered 403
   // "Attribute <customer>_contact in table <table> is not enabled for Web Api." with <customer> listed).
-  const navigationByName = observedValue(portal.observed, 'webApiNavigationListing') === 'by-name';
   const enabled = (name, configured) => {
     const rel = mapping.relationships?.[name];
     return (
       configured.has('*') ||
       configured.has(name) ||
       Boolean(
-        rel?.from &&
-        rel.many !== true &&
-        configured.has(rel.from) &&
-        (!navigationByName || rel.from.toLowerCase() === name.toLowerCase()),
+        rel?.from && rel.many !== true && configured.has(rel.from) && rel.from.toLowerCase() === name.toLowerCase(),
       )
     );
   };
@@ -560,8 +556,8 @@ export function webApiPolicy(
     return Boolean(logical && isLookupProperty(mapping, logical, definitionOf(logical)) && allowedFetch(logical));
   };
   // Dataverse's display columns that Solution metadata does not list: <lookup>name and <choice|state|status>name.
-  const virtualName = (name) => {
-    if (fetchLookup(name)) return true;
+  const virtualName = (name) => Boolean(fetchLookup(name)) || choiceName(name);
+  const choiceName = (name) => {
     const base = /^(.+)name$/i.exec(String(name ?? ''))?.[1];
     if (!base || fieldInAnyCase(name)) return false;
     const definition = store.fieldDefinition?.(
@@ -575,7 +571,8 @@ export function webApiPolicy(
   };
   const assertFetch = (name) => {
     const generated = fetchLookup(name);
-    if (!generated) return assert(name);
+    // Dataverse has the display column of a choice, so it is no unknown column where the metadata leaves it out.
+    if (!generated && !choiceName(name)) return assert(name);
     if (!allowedFetch(name, generated)) notEnabled(name, deniedTable(name));
   };
   // A lookup that FetchXML names needs its own name in the list: _x_board_value alone does not enable x_board, returned or
@@ -653,6 +650,19 @@ export function webApiPolicy(
   // A lookup's logical name (a single-valued navigation), not a collection-valued navigation or a private column.
   const singleValuedLookup = (name) =>
     !reserved(name) && lookupColumn(name) && (relation(name) ? relation(name).many === false : true);
+  // A lookup column whose navigation property is spelled in another way (x_cat with x_Cat, or x_cat_account): its logical
+  // name is no property of the table, so a $select reads it as an unknown name, also beside a listed column (400 9004010A;
+  // the exact spelling alone is All Columns: replay cases portal-webapi/upstream-lookup-selects, 2026-12-31, and a site on
+  // the standard data model on the same day).
+  // The mapping's relationships give the spelling; without one for the column it is not known. The platform's own lookups
+  // (ownerid, createdby) are spelled like their columns.
+  const otherNavigationName = (name) => {
+    if (reserved(name) || !lookupColumn(name) || relation(name) || PLATFORM_LOOKUPS.includes(name)) return false;
+    const column = name.toLowerCase();
+    return Object.values(mapping.relationships ?? {}).some(
+      (item) => item.many === false && String(item.from).toLowerCase() === column,
+    );
+  };
   // A $select names a column by its own name, never a lookup's.
   const selectedField = (field) => {
     if (!reserved(field) && lookupColumn(field))
@@ -827,9 +837,7 @@ export function webApiPolicy(
           'InvalidValue',
           { innerCode: '0x80048d19' },
         ),
-        observedValue(portal.observed, 'webApiErrorDetails') === 'odata-wrapper'
-          ? odataConversionDetails(value, 'Edm.Guid', column)
-          : null,
+        odataConversionDetails(value, 'Edm.Guid', column),
       );
   };
   const assertWriteDateValue = (column, value, dateDefinition) => {
@@ -843,9 +851,7 @@ export function webApiPolicy(
         new DataError(`Cannot convert the literal to the expected type 'Edm.Date'.`, 400, 'InvalidValue', {
           innerCode: '0x80048d19',
         }),
-        observedValue(portal.observed, 'webApiErrorDetails') === 'odata-wrapper'
-          ? odataConversionDetails(value, 'Edm.Date', column)
-          : null,
+        odataConversionDetails(value, 'Edm.Date', column),
       );
   };
   // A listed column the table does not have fails in the Dataverse payload reader: 400 9004010D, cdscode 0x80048d19
@@ -862,10 +868,6 @@ export function webApiPolicy(
       });
     }
   };
-  const listedInAnyCase = (name) => {
-    const lower = name.toLowerCase();
-    return writeFields.has('*') || [...writeFields].some((field) => field.toLowerCase() === lower);
-  };
   // A written property is compared with the list as it is sent: with only x_region listed, a correct x_Region@odata.bind
   // is refused, and so is x_party_contact while x_party is listed (recorded 2026-12-22, two runs, POST and PATCH). A $ref
   // and columns taken from a view were not recorded and keep the listing by lookup column.
@@ -877,14 +879,10 @@ export function webApiPolicy(
     // The Web API field listing comes first when no listed name matches in any case: such a navigation in another case
     // is "not enabled" (dec17-portal item-probe-lookup bind-wrong-case-navigation, runs a and b: 403 90040101 naming
     // pqpcf_Probe, the lookup not listed).
-    // observed.webApiFieldListCase exact: the listing matches names exactly, so a navigation in another case is "not
+    // The listing matches names exactly, so a navigation in another case is "not
     // enabled" also while the lookup itself is listed (dec17-portal item-probe-lookup-ab-1797637184112 listed and
     // noappend, runs a and b: 403 90040101 naming pqpcf_Probe with pqpcf_probe listed).
-    if (
-      !enabled(column, writeFields) &&
-      (observedValue(portal.observed, 'webApiFieldListCase') === 'exact' || !listedInAnyCase(column))
-    )
-      notEnabled(column, mapping.logicalName);
+    if (!enabled(column, writeFields)) notEnabled(column, mapping.logicalName);
   };
   const assertWriteName = (name, column, value, reference) => {
     // A DELETE $ref that empties a lookup asks a list for no name (reference 'removal', webapi-handler.mjs). Not recorded,
@@ -1088,6 +1086,7 @@ export function webApiPolicy(
     selectLessColumns,
     singleValuedLookup,
     customerColumn,
+    otherNavigationName,
     deniedTable,
     assertPath: path,
     assertQuery: query,
@@ -1100,6 +1099,7 @@ export function webApiPolicy(
     projectFetch: (row) => project(row, projectedFetch),
     fileNameReadable,
     virtualName,
+    choiceName,
   };
 }
 
@@ -1160,6 +1160,8 @@ export function webApiFetchPolicy(
   // order on it is checked like any column).
   // The root's ignored name attributes: the evaluator may still read a value for one, which the answer leaves out.
   const ignoredRootNames = new Set();
+  // By the policy of the link.
+  const ignoredLinkNames = new Map();
   const root = parseFetchXml(xml),
     // Aliases follow the evaluator: explicit alias, else {name}{N} where N is
     // the link's position among all link-entity elements in document order.
@@ -1267,10 +1269,14 @@ export function webApiFetchPolicy(
   const readsAllColumns = (node) => node.name === 'entity' && !plan.aggregate && !namesAttribute(node);
   function assertAttribute(child, node, policy) {
     // Recorded for the root table without an alias. An alias, as a grouping and an aggregate need, or a linked table is not
-    // recorded, so the name is checked there like any column.
-    const ignored = node.name === 'entity' && !child.attrs.alias && policy.virtualName?.(child.attrs.name);
-    if (ignored) ignoredRootNames.add(child.attrs.name);
-    else assertNamed(policy, child.attrs.name);
+    // recorded, so the name is checked there like any column. Only the display column of a choice follows the rule of the
+    // root table in a link too, as an assumption: it returns no value, so nothing is shown that the list leaves out.
+    const { name, alias } = child.attrs;
+    if (!alias && node.name === 'entity' && policy.virtualName?.(name)) ignoredRootNames.add(name);
+    else if (!alias && node.name === 'link-entity' && policy.choiceName?.(name)) {
+      if (!ignoredLinkNames.has(policy)) ignoredLinkNames.set(policy, new Set());
+      ignoredLinkNames.get(policy).add(name);
+    } else assertNamed(policy, name);
   }
   function walkEntityChildren(node, policy) {
     if (readsAllColumns(node) && refusesAllColumns(policy)) allColumnsDenied(policy.mapping);
@@ -1403,10 +1409,14 @@ export function webApiFetchPolicy(
       const clean = key.split('@')[0];
       if (ignoredRootNames.has(clean) || hidesFileName(clean)) delete out[key];
     }
+    const returnsLinked = (alias, name) => {
+      const linkPolicy = aliases.get(alias);
+      return linkPolicy?.allowedFetch(name) === true && !ignoredLinkNames.get(linkPolicy)?.has(name);
+    };
     const linked = (key) => {
       const column = info?.columns.find((item) => item.key === key);
       if (column?.alias == null || column.aliased) return false;
-      return aliases.get(column.alias)?.allowedFetch(column.attribute) === true;
+      return returnsLinked(column.alias, column.attribute);
     };
     for (const [name, value] of Object.entries(row)) {
       const clean = name.split('@')[0],
@@ -1414,7 +1424,7 @@ export function webApiFetchPolicy(
       if (hidesFileName(clean)) continue;
       if (
         fileNames.has(clean) ||
-        (dot > 0 && aliases.get(clean.slice(0, dot))?.allowedFetch(clean.slice(dot + 1))) ||
+        (dot > 0 && returnsLinked(clean.slice(0, dot), clean.slice(dot + 1))) ||
         (dot < 0 && (attributeAliases.has(clean) || linked(clean)))
       )
         out[name] = value;

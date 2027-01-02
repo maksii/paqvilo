@@ -145,6 +145,38 @@ function nextDelimitedCandidate(candidates, text, cursor) {
   return selected;
 }
 
+/** The text with `replace(comment)` for each part between an opening and a closing mark; each finds `[start, end]` or null. */
+function replaceComments(text, opening, closing, replace) {
+  const parts = [];
+  let cursor = 0;
+  for (let open = opening(text, 0); open; open = opening(text, cursor)) {
+    const close = closing(text, open[1]);
+    // One without an end is no comment, and then no later one has an end either.
+    if (!close) break;
+    parts.push(text.slice(cursor, open[0]), replace(text.slice(open[0], close[1])));
+    cursor = close[1];
+  }
+  return parts.join('') + text.slice(cursor);
+}
+const markFinder = (mark) => (text, from) => {
+  const start = text.indexOf(mark, from);
+  return start < 0 ? null : [start, start + mark.length];
+};
+const patternFinder = (pattern) => (text, from) => {
+  pattern.lastIndex = from;
+  const match = pattern.exec(text);
+  return match && [match.index, pattern.lastIndex];
+};
+const LIQUID_COMMENT = patternFinder(/\{%-?\s*comment\s*-?%\}/g);
+const LIQUID_COMMENT_END = patternFinder(/\{%-?\s*endcomment\s*-?%\}/g);
+
+/** Every `<!-- … -->` of a text as `replace(comment)`, in one pass. */
+export const replaceHtmlComments = (text, replace) =>
+  replaceComments(text, markFinder('<!--'), markFinder('-->'), replace);
+/** Every Liquid comment block of a text as `replace(comment)`, in one pass. */
+export const replaceLiquidComments = (text, replace) =>
+  replaceComments(text, LIQUID_COMMENT, LIQUID_COMMENT_END, replace);
+
 export function hasDelimitedText(text, open, close) {
   const start = text.indexOf(open);
   return start >= 0 && text.indexOf(close, start + open.length) >= 0; // NOSONAR: preserve indexOf dispatch and result semantics

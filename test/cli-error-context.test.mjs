@@ -272,7 +272,7 @@ test('a plain value of a Secret environment variable is refused with the file or
   const holders = [
     `the Solution file ${file(`literal/${definition}`)} (default value)`,
     "startup profile 'team-a'",
-    'environmentVariables of the project file',
+    'the setting environmentVariables',
   ];
   results.forEach((result, index) => {
     assert.equal(result.status, 1);
@@ -299,7 +299,7 @@ test('an unknown site lists the sites in static analysis, shell capture and proj
   const { hosted: run, write, file } = smallPortal(t);
   write('inherit.yml', {
     version: 2,
-    catalogue: './paqvilo.config.yml',
+    extends: './paqvilo.config.yml',
     site: 'nope',
     runtime: { kind: 'dataverse-api' },
     solutions: [],

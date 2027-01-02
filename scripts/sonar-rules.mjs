@@ -78,6 +78,10 @@ const UNICORN_RULES = [
   'prefer-structured-clone', // S7784
   'no-thenable', // S7739
   'prefer-single-call', // S7778
+  'no-single-promise-in-promise-methods', // S7738
+  'consistent-date-clone', // S7719
+  'prefer-math-min-max', // S7766
+  'no-this-assignment', // S7740
 ];
 
 /**
@@ -366,6 +370,9 @@ function lintOptions(cwd, profile, concurrency = 'off', program = undefined) {
       'unicorn/consistent-function-scoping': ['error', { checkArrowFunctions: false }],
       'max-params': ['error', 7], // S107
       'no-lonely-if': 'error', // S6660
+      'no-extend-native': 'error', // S6643
+      'no-sequences': 'error', // S878
+      'prefer-spread': 'error', // S6666
       // unicorn/prefer-global-this leaves `typeof window` alone; SonarQube S7764 reports it.
       // ponytail: selector is scope-blind (a local named window/self/global is reported too); a scope-aware rule if that ever happens.
       'no-restricted-syntax': [

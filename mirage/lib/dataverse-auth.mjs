@@ -14,6 +14,7 @@ import {
   timingSafeEqual,
   verify,
 } from 'node:crypto';
+import { DataError } from './data-error.mjs';
 import { GRANT_TYPES, grantAllowed } from './dataverse-settings.mjs';
 import { createVerifiedSecrets } from './verified-secrets.mjs';
 
@@ -686,6 +687,33 @@ export function createAuthority({
       resource,
       token_type: 'Bearer',
       client_id: appId,
+    };
+  };
+
+  // The token that client_credentials answers for a registration, for a caller inside this process: no credential is
+  // presented, made or stored. It refuses what the token endpoint refuses once the client has authenticated.
+  const issueApplicationToken = ({ origin, appId, resource, now = clock() }) => {
+    const app = findApp(appId);
+    if (!app)
+      throw new DataError(`The local directory has no application ${appId}.`, 404, 'DATAVERSE_APPLICATION_NOT_FOUND');
+    if (app.publicClient || !grantAllowed(app, 'client_credentials'))
+      throw new DataError(
+        `The application ${app.appId} may not sign in as itself (client_credentials).`,
+        400,
+        'DATAVERSE_APPLICATION_GRANT',
+      );
+    if (!knownResource(resource, origin))
+      throw new DataError(
+        `The resource ${resource} was not found in the local directory.`,
+        400,
+        'DATAVERSE_RESOURCE_NOT_FOUND',
+      );
+    const accessToken = issueAccessToken({ origin, appId: app.appId, audience: resource, now });
+    return {
+      accessToken,
+      authorizationHeader: `Bearer ${accessToken}`,
+      resource,
+      expiresOn: new Date((Math.floor(now / 1000) + accessTokenLifetimeSeconds) * 1000).toISOString(),
     };
   };
 
@@ -1553,6 +1581,7 @@ export function createAuthority({
     handleDeviceCode,
     handleDeviceVerification,
     issueAccessToken,
+    issueApplicationToken,
     issueRefreshToken,
     verifyBearer,
     issueManagedIdentityToken,

@@ -4,12 +4,14 @@
 // Enhanced data model: powerpagecomponent rows for every imported component and
 // the documented N:N powerpagecomponent_mspp_webrole_contact (intersect
 // powerpagecomponent_mspp_webrole_contact, powerpagecomponentid / contactid).
-// Standard data model: adx_webrole rows and the N:N adx_webrole_contact
-// (intersect adx_webrole_contact, adx_webroleid / contactid).
+// Standard data model: adx_webrole rows, the N:N adx_webrole_contact
+// (intersect adx_webrole_contact, adx_webroleid / contactid) and the N:N
+// adx_entitypermission_webrole of table permissions and web roles.
 // learn.microsoft.com/power-apps/developer/data-platform/reference/entities/powerpagecomponent
 // and .../contact#BKMK_powerpagecomponent_mspp_webrole_contact.
 import { createHash } from 'node:crypto';
 import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
+import { portalField } from './portal-field.mjs';
 import { readRecordValues } from './record-tables.mjs';
 
 const chooseLazily = (condition, yes, no) => {
@@ -103,8 +105,8 @@ function webRoleTable(records, declared) {
   };
 }
 
-// The set of a many-to-many table ends in "set" (powerpagecomponent_mspp_webrole_contactset, read live 2026-12-25). A state of an
-// earlier release that stored a membership has the former name.
+// The set of a many-to-many table ends in "set" (powerpagecomponent_mspp_webrole_contactset, read live 2026-12-25). A mapping that
+// was inferred from the rows of a data pack has the plural.
 const membershipSetName = (intersect, stored) => (stored && stored !== `${intersect}s` ? stored : `${intersect}set`);
 const ROLE_COLUMNS = {
   adx_webrole_contact: 'adx_webroleid',
@@ -128,15 +130,12 @@ export const membershipMapping = (intersect, stored) => ({
 const isUndescribed = (mapping) => !mapping || (mapping.inferred === true && !mapping.metadataSources);
 /**
  * Gives stored web role memberships their mapping: rows of a data pack that declares none, or whose mapping was inferred from
- * the rows, and the set name of those that an earlier release stored. A mapping of a data pack or a Solution stays.
+ * the rows. A mapping of a data pack or a Solution stays.
  */
 export function completeMembershipMappings(state) {
   for (const intersect of SITE_MEMBERSHIPS) {
     const mapping = state.mappings?.[intersect];
-    if (mapping?.siteMembership) {
-      const entitySet = membershipSetName(intersect, mapping.entitySet);
-      if (mapping.entitySet !== entitySet) mapping.entitySet = entitySet;
-    } else if (state.tables?.[intersect] !== undefined && isUndescribed(mapping)) {
+    if (!mapping?.siteMembership && state.tables?.[intersect] !== undefined && isUndescribed(mapping)) {
       state.mappings ??= {};
       state.mappings[intersect] = membershipMapping(intersect, mapping);
     }
@@ -147,6 +146,23 @@ export function contactRoleIntersection(portal) {
   return portal.format === 'enhanced'
     ? { table: 'powerpagecomponent_mspp_webrole_contact', roleColumn: 'powerpagecomponentid' }
     : { table: 'adx_webrole_contact', roleColumn: 'adx_webroleid' };
+}
+
+/**
+ * Before rows are merged into a membership table that local data does not hold yet, stores the assigned memberships in it:
+ * the stored table is authoritative from then on, so the merged rows would otherwise replace the assignments.
+ */
+export function storeAssignedMemberships(state, tables) {
+  for (const intersect of SITE_MEMBERSHIPS) {
+    const assigned = state.simulator?.contactRoles ?? [];
+    if (!tables?.[intersect]?.length || state.tables[intersect] !== undefined || !assigned.length) continue;
+    const idColumn = state.mappings?.[intersect]?.idColumn ?? `${intersect}id`;
+    state.tables[intersect] = assigned.map(({ contactId, roleId }) => ({
+      [idColumn]: guidFrom(`${intersect}:${assignmentKey({ contactId, roleId })}`),
+      contactid: normalizedId(contactId),
+      [ROLE_COLUMNS[intersect]]: normalizedId(roleId),
+    }));
+  }
 }
 
 /** A stored intersection stays authoritative after its last membership is removed. */
@@ -253,6 +269,99 @@ function memberships(portal, state) {
     }
   return [...out.values()];
 }
+
+// The web roles of the table permissions of a standard site. The export lists them on the permission under the name of the
+// relationship; that name is also the intersect's and the navigation property's on both sides, and the entity set and ID
+// column follow it (read from the relationship and table metadata of a standard data model organization, 2026-12-31).
+const PERMISSION_ROLES = 'adx_entitypermission_webrole';
+const permissionRolesMapping = (stored) => ({
+  logicalName: PERMISSION_ROLES,
+  entitySet: stored?.entitySet ?? `${PERMISSION_ROLES}set`,
+  idColumn: stored?.idColumn ?? `${PERMISSION_ROLES}id`,
+  fields: {
+    adx_entitypermissionid: { dataverseType: 'uniqueidentifier' },
+    adx_webroleid: { dataverseType: 'uniqueidentifier' },
+  },
+  relationships: {},
+  intersect: true,
+});
+/** One row for each web role of each table permission; a role that the export does not have is left out. */
+function permissionRoleRows(records, roleIds) {
+  const rows = new Map();
+  for (const record of records) {
+    if (record.kind !== 'tablepermission') continue;
+    const permission = normalizedId(record.id);
+    for (const value of [portalField(record, 'entitypermission_webrole', []) ?? []].flat()) {
+      const role = normalizedId(value?.adx_webroleid ?? value);
+      if (permission && roleIds.has(role))
+        rows.set(`${permission}:${role}`, {
+          [`${PERMISSION_ROLES}id`]: guidFrom(`${PERMISSION_ROLES}:${permission}:${role}`),
+          adx_entitypermissionid: permission,
+          adx_webroleid: role,
+        });
+    }
+  }
+  return [...rows.values()];
+}
+const linkedId = (value) => normalizedId(value?.id ?? value);
+/**
+ * Rows of the link table in the local data replace the links of the export, all of them (buildSiteTables). The finding for
+ * the permissions of a standard site that lose web roles so; `rows` are the local ones and `from` names who supplied them.
+ */
+export function replacedPermissionRoleFindings(portal, rows, from) {
+  if (!rows?.length || portal?.format === 'enhanced') return [];
+  const records = portal?.records ?? [];
+  const derived = permissionRoleRows(
+    records,
+    new Set(records.filter((record) => record.kind === 'webrole').map((record) => normalizedId(record.id))),
+  );
+  const pair = (row) => `${linkedId(row.adx_entitypermissionid)}:${linkedId(row.adx_webroleid)}`;
+  const kept = new Set(Array.from(readRecordValues(rows), pair));
+  const lost = new Set(derived.filter((row) => !kept.has(pair(row))).map((row) => row.adx_entitypermissionid));
+  if (!lost.size) return [];
+  const total = new Set(derived.map((row) => row.adx_entitypermissionid)).size;
+  const source = from.length ? from.join(' and ') : 'the local data (initial or saved state)';
+  return [
+    {
+      code: 'PERMISSION_ROLE_LINKS_REPLACED',
+      severity: 'warning',
+      table: PERMISSION_ROLES,
+      count: lost.size,
+      total,
+      suppliedBy: from,
+      message: `The rows of ${PERMISSION_ROLES} from ${source} replace the web role links of the export: ${lost.size} of ${total} table permissions with web roles lost roles. Reads of that table (Dataverse API, FetchXML, Liquid) do not show them; the portal still applies the permissions of the export. Remove those rows so that Mirage derives the links (and reset a saved state that holds them), or supply the links of every permission.`,
+    },
+  ];
+}
+/** Who supplied the link rows of a state: the applied preset and datasets, as far as its receipts tell. */
+export function permissionRoleSources(provenance = {}) {
+  const { datasetSlices = [], datasetSliceDetails = {}, permissionRoleLinksPreset: preset } = provenance;
+  return [
+    ...(preset ? [`the preset '${preset}'`] : []),
+    ...datasetSlices
+      .filter((id) => datasetSliceDetails[id]?.added.supplied[PERMISSION_ROLES])
+      .map((id) => `the dataset '${id}'`),
+  ];
+}
+/** Records that the preset `name`, just applied to `state`, supplied link rows; another preset with tables replaces them. */
+export function recordPermissionRoleSource(state, name, preset) {
+  if (preset.tables?.[PERMISSION_ROLES]?.length) {
+    state.provenance ??= {};
+    state.provenance.permissionRoleLinksPreset = name;
+  } else if (preset.tables) delete state.provenance?.permissionRoleLinksPreset;
+}
+const permissionRolesSide = (entity, from, to) => ({
+  [PERMISSION_ROLES]: {
+    entity,
+    from,
+    to,
+    many: true,
+    type: 'many-to-many',
+    schemaName: PERMISSION_ROLES,
+    partner: PERMISSION_ROLES,
+    intersect: { entity: PERMISSION_ROLES, from, to },
+  },
+});
 
 /**
  * Site tables for a portal and store state:
@@ -363,6 +472,7 @@ export function buildSiteTables(portal, state) {
       many: true,
       type: 'many-to-many',
       schemaName: intersect,
+      partner: intersect,
       intersect: { entity: intersect, from: 'contactid', to: idColumn },
     },
   };
@@ -374,8 +484,36 @@ export function buildSiteTables(portal, state) {
       many: true,
       type: 'many-to-many',
       schemaName: intersect,
+      partner: intersect,
       intersect: { entity: intersect, from: idColumn, to: 'contactid' },
     },
   };
+  if (!enhanced) {
+    if (!own(PERMISSION_ROLES))
+      tables[PERMISSION_ROLES] = {
+        mapping: permissionRolesMapping(declared(PERMISSION_ROLES)),
+        rows: permissionRoleRows(records, roleIds),
+      };
+    relationships.adx_entitypermission = permissionRolesSide('adx_webrole', 'adx_entitypermissionid', 'adx_webroleid');
+    Object.assign(
+      relationships.adx_webrole,
+      permissionRolesSide('adx_entitypermission', 'adx_webroleid', 'adx_entitypermissionid'),
+    );
+  }
   return { tables, relationships };
+}
+// Scope values: Global, Contact.
+const EMPTIED_BY = { create: new Set([756150000, 756150001]), update: new Set([756150000]) };
+/**
+ * Empties the parent permission and its relationship of a table permission of the standard data model, as the site's own
+ * plug-in step does before a create and before an update that sends the scope: with the scope Global, and in a create also
+ * Contact. Any other write keeps them, also one that links a Global permission without sending its scope. The write succeeds
+ * without a warning (recorded 2027-01-01 on a hosted site). The scopes Account and Self, and an update to Contact, are not
+ * recorded and keep the link. `row` is the row to store, `sent` what the write sends.
+ */
+export function emptyPermissionParent(table, operation, row, sent) {
+  if (table !== 'adx_entitypermission' || !Object.hasOwn(sent, 'adx_scope')) return;
+  if (!EMPTIED_BY[operation].has(Number(row.adx_scope?.value ?? row.adx_scope))) return;
+  for (const column of ['adx_parententitypermission', 'adx_parentrelationship'])
+    for (const values of [row, sent]) if (Object.hasOwn(values, column)) values[column] = null;
 }

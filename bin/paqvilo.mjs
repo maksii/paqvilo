@@ -78,7 +78,14 @@ Review declared Power Platform sources locally, including standalone Dataverse p
   --all            Review every catalogue site's declared sources separately.
   --repo DIR       Override the catalogue source checkout root; cannot be combined with --source or --project alone.
   --env NAME       Select the catalogue environment context; no request is made; cannot be combined with --source or --project alone.
+  --deployment-profile ID
+                   Deployment profile whose site settings the Web API field check reads (default: the one named like the
+                   environment, else the site's default).
   --fail-on LEVEL  none, error (default), warning or hint; incomplete inspection fails.
+  --fail-on-unreachable  Count findings in code that nothing uses for --fail-on too.
+  --fail-on-rule ID[,ID]
+                   Also fail on any finding of these rules, whatever --fail-on is (default: analysis.failOnRules of
+                   the site; none: no rule).
   --analysis-limit CEILING=N
                    Raise or lower one static analysis ceiling for this run (repeatable); see docs/static-analysis.md.
   --summary        Only the verdict, the number of findings per severity and rule, and the errors.

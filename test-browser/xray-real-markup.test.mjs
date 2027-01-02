@@ -72,6 +72,56 @@ test("X-ray resolves a generic form wrapper to the basic form the report's web p
   assert.ok(identity.enclosing.some(([status, key]) => status === 'exact' && key === 'basic-form:' + FORM_ID));
 });
 
+// @test-kind observation: a hosted form layout always carries the empty GUID, recorded 2027-01-01 and 02, two runs each on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site; names invented
+test("the empty GUID of a form layout is no form ID beside the page's or the address's form", async (t) => {
+  const form = (column) =>
+    '<div id="EntityFormControl"><div id="EntityFormPanel"><div id="EntityFormControl_EntityFormView">' +
+    '<span data-form-layout=\'{"EntityName":"sample_entry","Id":"00000000-0000-0000-0000-000000000000"}\'></span>' +
+    `<table class="section"><tbody><tr><td class="cell"><div class="control" data-logical-name="${column}"><input id="${column}"></div></td></tr></tbody></table>` +
+    '</div></div></div>';
+  const OTHER_ID = 'a1b2c3d4-0000-4000-8000-00000000f002';
+  const report = {
+    page: { id: 'invented-page', name: 'Invented page', entityFormId: FORM_ID },
+    forms: [
+      { id: FORM_ID, kind: 'basic-form', entity: 'sample_entry', name: 'Page form' },
+      { id: OTHER_ID, kind: 'basic-form', entity: 'sample_entry', name: 'Dialog form' },
+    ],
+    columns: [
+      { entity: 'sample_entry', name: 'sample_title' },
+      { entity: 'sample_entry', name: 'sample_note' },
+    ],
+  };
+  const dialog = '/_portal/modal-form-template-path/site';
+  const page = await xrayPage(
+    t,
+    `${form('sample_title')}<iframe id="dialog" src="${dialog}?entityformid=${OTHER_ID}"></iframe>`,
+    report,
+    {
+      routes: {
+        [dialog]: (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' + form('sample_note') }),
+      },
+    },
+  );
+  await page.frameLocator('#dialog').locator('#sample_note').waitFor();
+  const read = (selector, inFrame) =>
+    page.evaluate(
+      ({ selector, inFrame }) => {
+        const doc = inFrame ? document.getElementById('dialog').contentDocument : document;
+        const row = document.getElementById('paqvilo-xray').__px.identify(doc.querySelector(selector));
+        return {
+          forms: row.b.forms.map((form) => form.name),
+          fields: row.b.fields.map((field) => field.name),
+          conflict: row.b.conflict,
+          disagreement: row.evidence.facts.some((fact) => fact.id === 'legacy-context-conflict'),
+        };
+      },
+      { selector, inFrame },
+    );
+  const agrees = { conflict: false, disagreement: false };
+  assert.deepEqual(await read('#sample_title', false), { forms: ['Page form'], fields: ['sample_title'], ...agrees });
+  assert.deepEqual(await read('#sample_note', true), { forms: ['Dialog form'], fields: ['sample_note'], ...agrees });
+});
+
 test('a hand-written input is not a candidate column of every table, and a display label is not a column name', async (t) => {
   const html =
     '<input id="sample_title"><table><tbody><tr><td data-th="sample_title" id="labelled-cell">Value</td></tr></tbody></table>';

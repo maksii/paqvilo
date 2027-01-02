@@ -180,7 +180,10 @@ test('the Web API inventory counts links against the limit of the project', asyn
   );
   const failures = async (platform) => (await inventoryWebApi(root, { platform })).syntaxFailures.total;
   assert.equal(await failures(), 1);
+  assert.equal(await failures(null), 1);
   assert.equal(await failures({ QueryLinkEntityLimit: 20 }), 0);
+  // A project file can still hold the text; the runtime reports it and leaves it out.
+  assert.equal(await failures({ QueryLinkEntityLimit: 20, evidence: 'Invented note.' }), 0);
 });
 
 test('auditing, trace logs and search follow the project before the organization row', async (t) => {

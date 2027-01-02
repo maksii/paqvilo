@@ -13,10 +13,18 @@ const identifyDocument = ({ browserBinding, frameBinding, reportBinding }) => {
 };
 
 /** Observe committed Chromium documents without treating hash/history changes as replacement.
- * `document` labels early requests; optional `ready` also requires the CDP identity and loader baseline.
+ * `document` labels early requests; `commit(frame, token, startedTicks, protocol)` ends the document that a new one replaced, where
+ * `startedTicks` is the runner's receipt of the start of that navigation (undefined in a browser that does not report it).
+ * `protocol` is the new document's scheme when recognised, from the commit itself.
+ * Optional `commitUnidentified(frame, startedTicks, protocol)`: the same for a main document whose identity was not complete.
+ * Optional `ready` also requires the CDP identity and loader baseline.
  * `current` also labels the documents the page has now, for a page that was opened before its observation.
  * The returned function stops the observation; the promise it returns resolves once its page script is removed. */
-export async function observeDocumentCommits(page, cdp, { document, commit, ready, current = false }) {
+export async function observeDocumentCommits(
+  page,
+  cdp,
+  { document, commit, commitUnidentified, ready, current = false },
+) {
   const suffix = randomUUID().replaceAll('-', '');
   const browserBinding = '__paqviloDocumentCdp' + suffix;
   const frameBinding = '__paqviloDocumentFrame' + suffix;
@@ -24,6 +32,7 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
   const pairs = new Map(),
     documents = new Map(),
     loaders = new Map(),
+    starts = new Map(),
     sessions = new Map(),
     attaching = new Set(),
     retrying = new Set();
@@ -56,6 +65,12 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
     for (const [token, pair] of pairs)
       if (pair.session === session && (!frameId || pair.frameId === frameId)) join(token);
   };
+  // The runner's receipt of the start of the navigation that this commit ends.
+  const takeStart = ({ id, loaderId }) => {
+    const start = starts.get(id);
+    starts.delete(id);
+    return start?.loaderId === loaderId ? start.ticks : undefined;
+  };
   const navigated = (frame, session, restored = false) => {
     if (disposed) return;
     const record = sessions.get(session),
@@ -69,16 +84,20 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
     loaders.set(frame.id, frame.loaderId);
     if (previous && previous !== frame.loaderId) {
       const replaced = documents.get(frame.id);
+      const startedTicks = takeStart(frame);
+      // Playwright's frame can still point to the old document. Pass only the scheme, never the address or inline data.
+      const protocol = /^(?:https?|about|blob|data):/.exec(frame.url)?.[0];
       if (replaced) {
         documents.delete(frame.id);
-        commit(replaced.frame, replaced.token);
-      }
+        commit(replaced.frame, replaced.token, startedTicks, protocol);
+      } else if (session === cdp && !frame.parentId) commitUnidentified?.(page.mainFrame(), startedTicks, protocol);
     }
     joinSession(session, frame.id);
   };
   const forgetFrame = (frameId, frame) => {
     documents.delete(frameId);
     loaders.delete(frameId);
+    starts.delete(frameId);
     for (const record of sessions.values()) record.loaders.delete(frameId);
     for (const [token, pair] of pairs)
       if (pair.frameId === frameId || (frame && pair.frame === frame)) pairs.delete(token);
@@ -145,6 +164,9 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
       pairs.set(payload, { ...pair, frameId, session, context, executionContextId });
       join(payload);
     });
+    on('Page.frameStartedNavigating', ({ frameId, loaderId }) =>
+      starts.set(frameId, { loaderId, ticks: performance.now() }),
+    );
     on('Page.frameNavigated', ({ frame, type }) => navigated(frame, session, type === 'BackForwardCacheRestore'));
     on('Page.frameDetached', ({ frameId, reason }) => {
       if (reason !== 'swap') forgetFrame(frameId);
@@ -214,9 +236,11 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
   };
   let script, removed;
   // Playwright versions without disposable bindings return nothing to remove: the script then finds no listener.
+  // Resolves with the errors of what could not be removed: most callers end with their page and do not need them.
   const removeScript = async () => {
-    await script?.dispose?.().catch(() => {});
-    await exposed?.dispose?.().catch(() => {});
+    const errors = [];
+    for (const added of [script, exposed]) await added?.dispose?.().catch((error) => errors.push(error));
+    return errors;
   };
   const dispose = () => {
     if (disposed) return removed;
@@ -235,6 +259,7 @@ export async function observeDocumentCommits(page, cdp, { document, commit, read
     pairs.clear();
     documents.clear();
     loaders.clear();
+    starts.clear();
     removed = removeScript();
     return removed;
   };

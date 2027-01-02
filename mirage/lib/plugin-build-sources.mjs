@@ -6,43 +6,56 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseSetting } from './config-keys.mjs';
 import { assemblyDebugInfo, readPortablePdb } from './portable-pdb.mjs';
-import { readBounded, readPluginProject } from './plugin-project-items.mjs';
+import { inside, readBounded, readPluginProject } from './plugin-project-items.mjs';
 
 const MAX_ENTRIES = 100_000;
 const MAX_FILE_BYTES = 64 * 1024 * 1024;
 const listOf = (value) => (Array.isArray(value) ? value : [value]);
-const inside = (folder, file) =>
-  file === folder || file.startsWith(folder.endsWith(path.sep) ? folder : folder + path.sep);
 const slashes = (text) => text.replaceAll('\\', '/');
 const newestOf = (files) =>
   files.reduce((newest, file) => (!newest || file.mtimeMs > newest.mtimeMs ? file : newest), null);
 
-// Generated output and links are skipped even when the checkout is the source folder.
-const sourceFolder = (entry) => entry.isDirectory() && !/^(?:bin|obj|node_modules|\..*)$/i.test(entry.name);
+// Links are never followed. Installed packages are skipped although MSBuild would compile a source in them: they can hold more
+// files than the whole checkout, and nobody edits them.
+const sourceFolder = (entry) => entry.isDirectory() && !/^node_modules$/i.test(entry.name);
+/**
+ * `owners` are the projects of the nearest folder that has any: what all of them leave out holds no source, unless one names
+ * it. Without a project nothing tells which `bin` or `obj` is output, so all of them count as output.
+ */
+const holdsSources = (folder, owners) =>
+  owners.length
+    ? owners.some((owner) => !owner.leavesOut.folder(folder) || owner.reaches(folder))
+    : !/^(?:bin|obj|\..*)$/i.test(path.basename(folder));
 const sourceFile = (entry) => entry.isFile() && /\.cs(?:proj)?$/i.test(entry.name);
-function* sourceEntries(folder, excluded) {
-  const pending = [folder];
+/** `linked`: the pattern of the project that links the folder decides about every file in it. */
+function* sourceEntries(folder, { excluded, project, linked }) {
+  const pending = [{ current: folder, owners: [] }];
   let count = 0;
   while (pending.length) {
-    const current = pending.pop();
+    const { current, owners: above } = pending.pop();
     const entries = fs.readdirSync(current, { withFileTypes: true });
     count += entries.length;
     if (count > MAX_ENTRIES) throw new Error(`source tree exceeds ${MAX_ENTRIES} entries`);
-    const kept = entries.filter((entry) => !excluded(path.join(current, entry.name)));
-    pending.push(...kept.filter(sourceFolder).map((entry) => path.join(current, entry.name)));
-    yield* kept.filter(sourceFile).map((entry) => path.join(current, entry.name));
+    const pathsOf = (kept) => entries.filter(kept).map(({ name }) => path.join(current, name));
+    const files = pathsOf((entry) => sourceFile(entry)).filter((file) => !excluded(file));
+    const folders = pathsOf((entry) => sourceFolder(entry)).filter((file) => !excluded(file));
+    const beside = linked ? [] : files.filter((file) => /\.csproj$/i.test(file)).map((file) => project(file));
+    const owners = beside.some(Boolean) ? beside.filter(Boolean) : above;
+    for (const file of folders) if (linked || holdsSources(file, owners)) pending.push({ current: file, owners });
+    yield* files;
   }
 }
 
 /** Reads each folder once: `{ sources: [{ file, mtimeMs, sourceRoot }], projects: [file] }`. A failure is a diagnostic. */
-function sourceTrees(excluded, diagnostics) {
+function sourceTrees(excluded, project, diagnostics) {
   const trees = new Map();
-  return (folder) => {
-    if (trees.has(folder)) return trees.get(folder);
+  return (folder, { linked = false } = {}) => {
+    const key = `${linked}:${folder}`;
+    if (trees.has(key)) return trees.get(key);
     const tree = { sources: [], projects: [] };
-    trees.set(folder, tree);
+    trees.set(key, tree);
     try {
-      for (const file of sourceEntries(folder, excluded)) {
+      for (const file of sourceEntries(folder, { excluded, project, linked })) {
         if (/\.csproj$/i.test(file)) tree.projects.push(file);
         else tree.sources.push({ file, mtimeMs: fs.lstatSync(file).mtimeMs, sourceRoot: folder });
       }
@@ -106,7 +119,7 @@ function projectSources({ folder, links, shared, state, maybe }, tree, excluded)
   const outside = (at) => !inside(folder, at) && !excluded(at);
   const linked = links.filter(outside).flatMap((link) => {
     const stat = fs.statSync(link, { throwIfNoEntry: false });
-    if (stat?.isDirectory()) return tree(link).sources;
+    if (stat?.isDirectory()) return tree(link, { linked: true }).sources;
     return stat && /\.cs$/i.test(link) ? [{ file: link, mtimeMs: stat.mtimeMs, sourceRoot: path.dirname(link) }] : [];
   });
   const compiled = (sources, stateOf) =>
@@ -114,9 +127,11 @@ function projectSources({ folder, links, shared, state, maybe }, tree, excluded)
       .map((source) => ({ ...source, state: stateOf(source.file) }))
       .filter((source) => source.state !== 'no')
       .map(({ state: answer, ...source }) => ({ ...source, ...((maybe || answer === 'maybe') && { unsure: true }) }));
+  const sharedSources = (at) =>
+    tree(at, { linked: true }).sources.filter(({ file }) => !/[\\/]\.[^\\/]*[\\/]/.test(file.slice(at.length)));
   const beside = shared
     .filter((item) => outside(item.folder))
-    .flatMap((item) => compiled(tree(item.folder).sources, () => (item.maybe ? 'maybe' : 'yes')));
+    .flatMap((item) => compiled(sharedSources(item.folder), () => (item.maybe ? 'maybe' : 'yes')));
   return [...compiled(own, (file) => state(file, true)), ...compiled(linked, (file) => state(file, false)), ...beside];
 }
 
@@ -165,21 +180,24 @@ function hasHash(file, { algorithm, hash }) {
   return matches(Buffer.from(unix, 'latin1')) || matches(Buffer.from(unix.replaceAll('\n', '\r\n'), 'latin1'));
 }
 
-const generated = (name) => /(?:^|\/)(?:bin|obj)\//i.test(name);
-
-/** A document of the build that this checkout no longer has. */
-function removedSource(documents, root, folder) {
+/**
+ * A document of the build that this checkout no longer has. The build generates sources in an `obj` folder, which can be at
+ * another place than this project says when the DLL comes from another machine.
+ */
+function removedSource(documents, root, { folder, leavesOut }) {
   for (const { name } of documents) {
     if (!name.startsWith(root + '/')) continue;
     const relative = name.slice(root.length + 1);
     const file = path.join(folder, relative);
-    if (!generated(relative) && !fs.existsSync(file)) return { file, sourceRoot: folder, reason: 'removed' };
+    if (!/(?:^|\/)obj\//i.test(relative) && !leavesOut.output(file) && !fs.existsSync(file))
+      return { file, sourceRoot: folder, reason: 'removed' };
   }
   return null;
 }
 
 /** Compares a project with the build's documents: `{ change, unknown }`; `unknown` files need their timestamps. */
-function contentChange(folder, sources, documents) {
+function contentChange(project, sources, documents) {
+  const { folder } = project;
   const named = (documents ?? []).map((item) => ({ ...item, name: slashes(item.name) }));
   const relatives = sources
     .map(({ file }) => relativeTo(folder, file))
@@ -195,7 +213,7 @@ function contentChange(folder, sources, documents) {
     else if (!hasHash(source.file, document))
       return { change: { ...source, reason: 'changed' }, unknown, compared: true };
   }
-  return { change: removedSource(named, root, folder), unknown, compared: true };
+  return { change: removedSource(named, root, project), unknown, compared: true };
 }
 
 // ---- The check ----------------------------------------------------------------------------------------------------------
@@ -216,7 +234,7 @@ function staleBuild(assembly, build, { file, sourceRoot, reason }, project) {
     file: build.file,
     reason,
     ...(project && { project: project.file }),
-    message: `${MESSAGES[reason](file, build.file)} Rebuild the assembly and reload Mirage.`,
+    message: `${MESSAGES[reason](file, build.file)} Rebuild the assembly (paqvilo mirage plugins build) and reload Mirage.`,
   };
 }
 
@@ -249,12 +267,62 @@ function compareContent(build, projects, sourcesOf) {
   for (const project of projects) {
     const sources = sourcesOf(project);
     const documents = project.names.map((name) => buildDocuments(path.dirname(build.file), name)).find(Boolean);
-    const result = contentChange(project.folder, sources, documents);
+    const result = contentChange(project, sources, documents);
     if (result.change) return { change: result.change, unknown: [], missing: [] };
     if (!result.compared && sources.length) missing.push(project.names[0]);
     unknown.push(...result.unknown);
   }
   return { change: null, unknown, missing };
+}
+
+/** Reads the configured source folders: `{ everything, filesOf(assemblyName), project, sourcesOf }`. */
+function readSources(setting, diagnostics) {
+  const parsed = parseSetting('pluginAssemblySources', setting);
+  const { folders, exclude = [], compare } = parsed?.folders ? parsed : { folders: parsed };
+  const exclusions = listOf(exclude).map((folder) => path.resolve(folder));
+  const excluded = (file) => exclusions.some((folder) => inside(folder, path.resolve(file)));
+  const project = projectReader(diagnostics),
+    tree = sourceTrees(excluded, project, diagnostics);
+  const roots = [...new Set(listOf(folders))].map((folder) => tree(folder));
+  // A conditional AssemblyName gives a project several names.
+  const byName = new Map();
+  for (const file of new Set(roots.flatMap(({ projects }) => projects)))
+    for (const name of new Set(project(file)?.names.map((item) => item.toLowerCase())))
+      byName.set(name, [...(byName.get(name) ?? []), file]);
+  return {
+    compare,
+    everything: roots.flatMap(({ sources }) => sources),
+    filesOf: (name) => byName.get(name.trim().toLowerCase()),
+    project,
+    sourcesOf: (item) => projectSources(item, tree, excluded),
+  };
+}
+
+/**
+ * `(assemblyName) => { files, projects }`: the project files that build an assembly, and those projects with every one they
+ * reference (null when a reference cannot be followed).
+ */
+export function pluginProjectsOf(setting, diagnostics) {
+  const { filesOf, project } = readSources(setting, diagnostics);
+  return (name) => {
+    const files = filesOf(name) ?? [];
+    return { files, projects: files.length ? projectClosure(files, project) : null };
+  };
+}
+
+/** `(assemblyName) => [{ file, name }]`: the C# files that build an assembly, each with its path in its project. */
+export function pluginCodeOf(setting) {
+  const { filesOf, project, sourcesOf } = readSources(setting, []);
+  return (assemblyName) => {
+    const files = filesOf(assemblyName);
+    const projects = files && projectClosure(files, project);
+    if (!projects) return [];
+    const folder = path.dirname(files[0]);
+    return [...new Set(projects.flatMap(sourcesOf).map(({ file }) => file))].map((file) => ({
+      file,
+      name: slashes(path.relative(folder, file)),
+    }));
+  };
 }
 
 /**
@@ -263,23 +331,10 @@ function compareContent(build, projects, sourcesOf) {
  * the hashes are missing.
  */
 export function pluginBuildSourceCheck(setting, diagnostics) {
-  const parsed = parseSetting('pluginAssemblySources', setting);
-  const { folders, exclude = [], compare } = parsed?.folders ? parsed : { folders: parsed };
-  const exclusions = listOf(exclude).map((folder) => path.resolve(folder));
-  const excluded = (file) => exclusions.some((folder) => inside(folder, path.resolve(file)));
-  const tree = sourceTrees(excluded, diagnostics),
-    project = projectReader(diagnostics);
-  const roots = [...new Set(listOf(folders))].map(tree);
-  const everything = roots.flatMap(({ sources }) => sources);
-  // A conditional AssemblyName gives a project several names.
-  const byName = new Map();
-  for (const file of new Set(roots.flatMap(({ projects }) => projects)))
-    for (const name of new Set(project(file)?.names.map((item) => item.toLowerCase())))
-      byName.set(name, [...(byName.get(name) ?? []), file]);
-  const sourcesOf = (item) => projectSources(item, tree, excluded);
+  const { compare, everything, filesOf, project, sourcesOf } = readSources(setting, diagnostics);
   return (assembly, build) => {
     const mtimeMs = fs.statSync(build.file, { throwIfNoEntry: false })?.mtimeMs;
-    const files = byName.get(assembly.name.trim().toLowerCase());
+    const files = filesOf(assembly.name);
     const projects = files && projectClosure(files, project);
     let candidates = projects ? projects.flatMap(sourcesOf) : everything;
     let change = null,

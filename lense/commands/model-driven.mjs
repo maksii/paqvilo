@@ -16,6 +16,7 @@ import { stateOutputFilter } from '../../mirage/lib/state-output.mjs';
 import { standaloneMirageConfiguration } from '../standalone-mirage.mjs';
 import { startAgentServer } from '../agent-server.mjs';
 import { openBrowser, refreshDocument } from '../browser.mjs';
+import { MODEL_DRIVEN_READY, openingAppLine, readyLine } from '../dev-messages.mjs';
 import { logBrowserProfile } from '../browser-profile.mjs';
 import { devDialogs } from '../dev-dialogs.mjs';
 import { interceptOrigins } from '../intercept.mjs';
@@ -416,6 +417,22 @@ export function modelDrivenWatchFilter(project, layers, isOutput = modelDrivenOu
   });
 }
 
+/** Refuses a session report over a file of the session, before the browser opens. */
+async function assertSessionReport({ output }, project, targets) {
+  const [{ assertKeepsInputs, assertReportOutput }, { siteInputFiles }] = await Promise.all([
+    import('../../mirage/lib/report-output.mjs'),
+    import('../../mirage/lib/site-input-files.mjs'),
+  ]);
+  await assertKeepsInputs(output, [
+    project.configFile,
+    ...targets.map(({ mapFile }) => mapFile),
+    ...(await siteInputFiles(project)),
+  ]);
+  await assertReportOutput(output, {
+    sourceRoots: [...project.solutionRoots, ...(project.modelDriven?.clientSources ?? [])],
+  });
+}
+
 /* NOSONAR */ async function runModelDriven(args, action, progress, deadline, open) {
   const startupWait = (work, disposeLate) => (deadline ? deadline.wait(work, disposeLate) : work);
   // Start-up progress and its deadline both begin in the configuration phase; announcing it again printed it twice.
@@ -435,6 +452,7 @@ export function modelDrivenWatchFilter(project, layers, isOutput = modelDrivenOu
   progress?.phase('resource mappings');
   const mappings = await startupWait(readTargetMappings(targets, imported));
   const origin = selected.origin;
+  if (args.output) await assertSessionReport(args, project, targets);
   let page, targetSessions;
   if (action === 'inspect') {
     const overlay = createModelDrivenOverlay({
@@ -720,7 +738,7 @@ export function modelDrivenWatchFilter(project, layers, isOutput = modelDrivenOu
       });
     }
     console.log(
-      `Opening model-driven app at ${origin}. ${args['local-simulation'] ? 'Local Mirage simulation; app actions use this loopback runtime.' : 'Local scripts are overlaid in this browser; app actions use the selected environment.'}`,
+      `${openingAppLine(origin)} ${args['local-simulation'] ? 'Local Mirage simulation; app actions use this loopback runtime.' : 'Local scripts are overlaid in this browser; app actions use the selected environment.'}`,
     );
     console.log(
       'Close the dedicated browser or press Ctrl+C to stop. Resource queries and credentials are omitted from the report.',
@@ -750,15 +768,16 @@ export function modelDrivenWatchFilter(project, layers, isOutput = modelDrivenOu
     }
     deadline?.finish();
     if (timeout) timer = setTimeout(stop, timeout);
-    if (loaded)
+    if (loaded) {
+      console.log(readyLine(args['local-simulation'] ? 'mirage' : 'lense', url.href));
       console.log(
-        `Model-driven overlay installed; document loaded. Sign-in and native application readiness remain unverified. ${
+        `${MODEL_DRIVEN_READY} document loaded. Sign-in and native application readiness remain unverified. ${
           args['no-reload']
             ? 'Live reload is paused (--no-reload): a saved declared Solution webresource or mapped PCF resource is read again but the app tab is not reloaded; reload the tab yourself or turn on live reload in the panel.'
             : 'Edit a declared Solution webresource or mapped PCF resource to reload.'
         }`,
       );
-    else if (page.isClosed()) {
+    } else if (page.isClosed()) {
       // A closed page ends the session, whatever the browser still shows; the finally block then closes the browser.
       console.log('browser closed before start-up finished');
       stop();

@@ -122,8 +122,8 @@ function seed(store) {
   mapping.metadataAttributes = 'declared';
   mapping.fields ??= {};
   for (const [column, type] of Object.entries(COLUMNS)) mapping.fields[column] ??= { dataverseType: type };
-  // The rows are a per-read answer (request-local, data.mjs requestRowTables and portalReadRowSources): none is stored, and
-  // a listing an earlier version stored is dropped.
+  // The rows are a per-read answer (request-local, data.mjs requestRowTables and portalReadRowSources): none is stored,
+  // and rows that a data pack brings are dropped.
   store.state.tables[SHAREPOINT_DOCUMENT] = [];
 }
 

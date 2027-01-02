@@ -381,6 +381,24 @@ test('rendered markup hints exclude control values, page text, queries and arbit
   assert.ok(observed.markupTokens.includes('class:div:fixture'));
 });
 
+// @test-kind observation: a hosted form layout always carries the empty GUID, recorded 2027-01-01 and 02, two runs each on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site; names invented
+test('a form layout with the empty GUID takes the form its address names', async (t) => {
+  const { page, inspector } = await fixture(
+    t,
+    '<div id="EntityFormControl"><span id="layout" data-form-layout=\'{"EntityName":"fx_widget","Id":"00000000-0000-0000-0000-000000000000"}\'></span></div>',
+  );
+  const rendered = async (query) => {
+    await page.goto('http://127.0.0.1:11111/other' + query);
+    return page.evaluate(inspectRenderedPage);
+  };
+  const layoutOf = (read) => read.controls.find((row) => row.id === 'layout');
+  assert.equal(layoutOf(await rendered('')).formId, '', 'no address names a form');
+  const named = await rendered('?entityformid=widget-edit');
+  assert.equal(layoutOf(named).formId, 'widget-edit');
+  const { report } = await inspector.inspect('/other', named);
+  assert.equal(report.forms.find((form) => form.id === 'widget-edit')?.evidence, 'rendered-component-id');
+});
+
 // @test-kind contract: rendered shape collection stops at its token budget and reports partial evidence
 test('rendered shape collection stops at its token budget and reports partial evidence', async (t) => {
   const { page } = await fixture(

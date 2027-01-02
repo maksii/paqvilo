@@ -43,6 +43,7 @@ import { traceDecision } from './dataverse-security.mjs';
 import { parseSolutionXml } from './solution-xml.mjs';
 import { packCheck, registerPackExport } from './pack-exports.mjs';
 import { onceReporter, packOverrides } from './dataverse-addon-common.mjs';
+import { createDefinitionsMemo } from './revision-memo.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { cdsHelpLink } from './plugin-fault.mjs';
 
@@ -262,19 +263,21 @@ function ruleOf(row, parsed) {
   };
 }
 
-// The activated rule rows by primaryentity, rebuilt once per store revision (never cached while state.uncached names it).
-function ruleRows(api, state) {
-  const revision = api.store.revision;
-  if (typeof revision === 'number' && state.index?.revision === revision) return state.index.byTable;
+function indexRules(store) {
   const byTable = new Map();
-  for (const row of api.store.tableRows('workflow')) {
+  for (const row of store.tableRows('workflow', { readOnly: true })) {
     if (!isRule(row)) continue;
     const table = tableOf(row);
     if (!byTable.has(table)) byTable.set(table, []);
     byTable.get(table).push(row);
   }
-  if (typeof revision === 'number' && revision !== state.uncached) state.index = { revision, byTable };
   return byTable;
+}
+// The activated rule rows by primaryentity, kept while the definitions are (never while state.uncached names the revision).
+function ruleRows({ store }, state) {
+  if (typeof store.definitionsRevision !== 'function' || store.revision === state.uncached) return indexRules(store);
+  state.index ??= createDefinitionsMemo(store, () => indexRules(store));
+  return state.index();
 }
 
 /**

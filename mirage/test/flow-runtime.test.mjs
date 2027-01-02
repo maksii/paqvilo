@@ -195,7 +195,7 @@ test('div uses the Integer type of evaluated action outputs and loop items and k
       },
       reply: {
         type: 'Response',
-        runAfter: { loop: ['Succeeded'] },
+        runAfter: { loop: ['Succeeded'], Five: ['Succeeded'] },
         inputs: {
           body: {
             halves: "@variables('halves')",
@@ -559,9 +559,10 @@ test('GetItem selects columns without a pipeline and preserves attributes added 
   // The connector answers the selected columns and id with full metadata by default.
   const etag = data.etag(data.tableRows('widget').find((r) => r.widgetid === row.widgetid));
   const metadata = {
+    '@odata.context': '/api/data/v9.1/$metadata#widgets(title)/$entity',
     '@odata.etag': etag,
     '@odata.type': '#Microsoft.Dynamics.CRM.widget',
-    '@odata.id': `/api/data/v9.2/widgets(${row.widgetid})`,
+    '@odata.id': `/api/data/v9.1/widgets(${row.widgetid})`,
     '@odata.editLink': `widgets(${row.widgetid})`,
     'widgetid@odata.type': '#Guid',
   };
@@ -795,4 +796,23 @@ test('a flow contract names the implicit-OAuth custom connector warning of a con
     },
   ]);
   assert.equal(contractFor({ token: 'env:X_WARN_TOKEN' }).warnings, undefined);
+});
+
+// @test-kind observation: recorded 2027-01-01 in a hosted environment, two runs each: after a Foreach of two turns body() of the action in it is the list of both bodies; after an Until that ran once and after a Scope it is the body itself
+test('body() of an action in a loop is the list of its bodies after a Foreach, and the body after an Until or a Scope', () => {
+  const inner = { Inner: { type: 'ParseJson', inputs: { content: { v: 1 }, schema: { type: 'object' } } } };
+  const limit = { count: 2, timeout: 'PT1M' };
+  for (const [box, expected] of [
+    [{ type: 'Foreach', foreach: '@createArray(1,2)', actions: inner }, [{ v: 1 }, { v: 1 }]],
+    [{ type: 'Until', expression: '@equals(1,1)', limit, actions: inner }, { v: 1 }],
+    [{ type: 'Scope', actions: inner }, { v: 1 }],
+  ]) {
+    const reply = {
+      type: 'Response',
+      runAfter: { Box: ['Succeeded'] },
+      inputs: { statusCode: 200, body: "@body('Inner')" },
+    };
+    const answer = executeFlowDefinition({ definition: definition({ Box: box, Reply: reply }), input: {} });
+    assert.deepEqual(answer.body, expected, box.type);
+  }
 });

@@ -10,13 +10,9 @@ import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
 import { EXTENSIONS } from '../lib/dataverse-extensions.mjs';
 import { resyncMessageFilters } from '../lib/dataverse-plugin-registration.mjs';
-import { uuidV5 } from '../lib/dataverse-security.mjs';
 import '../lib/provider-modules.mjs';
 
 const ORG = '11111111-1111-4111-8111-111111111111';
-const STEP = '60000000-0000-4000-8000-0000000000c1';
-// The id an earlier release gave the Create message: a name-based id, where the recorded platform id is stored now.
-const EARLIER_CREATE = uuidV5(uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse'), 'sdkmessage:Create');
 
 const mapping = (name) => ({
   logicalName: name,
@@ -93,64 +89,6 @@ test('an isolated transaction that drops a table and fails leaves the committed 
   assert.ok(store.state.mappings.new_gone, 'the table is back');
 });
 
-// A state of an earlier release: the Create message and a step under the id that release gave the message.
-async function earlierReleaseStore() {
-  const { store: first } = await seededStore();
-  const state = structuredClone(first.state);
-  const create = state.tables.sdkmessage.find((row) => row.name === 'Create'),
-    recorded = create.sdkmessageid;
-  assert.notEqual(EARLIER_CREATE, recorded, 'the earlier id differs from the recorded one');
-  create.sdkmessageid = EARLIER_CREATE;
-  state.tables.sdkmessageprocessingstep = [
-    { sdkmessageprocessingstepid: STEP, name: 'invented step', sdkmessageid: EARLIER_CREATE, stage: 20, mode: 0 },
-  ];
-  const store = new DataStore({ state });
-  return { store, api: { store, settings: { organizationId: ORG } }, recorded };
-}
-const createRows = (store) => store.state.tables.sdkmessage.filter((row) => row.name === 'Create');
-const stepOf = (store) =>
-  store.state.tables.sdkmessageprocessingstep.find((row) => row.sdkmessageprocessingstepid === STEP);
-
-test('an isolated transaction that replaces a message of an earlier release and commits moves its step', async () => {
-  const { store, api, recorded } = await earlierReleaseStore();
-  const committed = store.state.tables.sdkmessage;
-  let whileRunning;
-  await store.transact(
-    () => {
-      resyncMessageFilters(api);
-      whileRunning = committed.filter((row) => row.sdkmessageid === EARLIER_CREATE).length;
-    },
-    { isolated: true },
-  );
-  assert.equal(whileRunning, 1, 'the committed table keeps the row until the transaction commits');
-  assert.deepEqual(
-    createRows(store).map((row) => row.sdkmessageid),
-    [recorded],
-  );
-  assert.equal(stepOf(store).sdkmessageid, recorded);
-});
-
-test('an isolated transaction that replaces a message of an earlier release and fails changes neither row', async () => {
-  const { store, api } = await earlierReleaseStore();
-  const began = exact(store.state);
-  await assert.rejects(
-    store.transact(
-      () => {
-        resyncMessageFilters(api);
-        throw new Error('refused');
-      },
-      { isolated: true },
-    ),
-    /refused/,
-  );
-  assert.equal(exact(store.state), began);
-  assert.deepEqual(
-    createRows(store).map((row) => row.sdkmessageid),
-    [EARLIER_CREATE],
-  );
-  assert.equal(stepOf(store).sdkmessageid, EARLIER_CREATE);
-});
-
 // A start of the Dataverse API on `state`, with every extension: the start seeds the registration tables.
 async function started(t, state, { init = true } = {}) {
   const store = new DataStore({ state });
@@ -175,24 +113,3 @@ for (const init of [true, false])
     const next = await started(t, saved, { init });
     assert.equal(filtersOf(next.tableRows('sdkmessagefilter'), 'new_gadget'), 0);
   });
-
-test('a start on a state of an earlier release keeps one Create message and moves its step', async (t) => {
-  const first = await started(t, { mappings: {}, tables: {} });
-  const recorded = first.tableRows('sdkmessage').find((row) => row.name === 'Create').sdkmessageid;
-  assert.notEqual(EARLIER_CREATE, recorded, 'the earlier id differs from the recorded one');
-  const saved = JSON.parse(exact(first.state));
-  saved.tables.sdkmessage.find((row) => row.name === 'Create').sdkmessageid = EARLIER_CREATE;
-  saved.tables.sdkmessageprocessingstep = [
-    { sdkmessageprocessingstepid: STEP, name: 'invented step', sdkmessageid: EARLIER_CREATE, stage: 20, mode: 0 },
-  ];
-  const next = await started(t, saved);
-  assert.deepEqual(
-    next
-      .tableRows('sdkmessage')
-      .filter((row) => row.name === 'Create')
-      .map((row) => row.sdkmessageid),
-    [recorded],
-  );
-  const step = next.tableRows('sdkmessageprocessingstep').find((row) => row.sdkmessageprocessingstepid === STEP);
-  assert.equal(step.sdkmessageid, recorded);
-});

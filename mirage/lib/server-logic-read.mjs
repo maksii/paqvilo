@@ -7,7 +7,7 @@ import { parseXmlDocument } from './fetchxml-engine.mjs';
 import { preparePortalFetchXml } from './portal-fetchxml.mjs';
 import { hostedDataverseFailure, hostedPortalFault } from './server-logic.mjs';
 
-// `connectorError` is the hosted envelope of the refusal; the local response mode answers its message in its own.
+// `connectorError` is what the script gets: the hosted envelope of the refusal (exported-operations.mjs).
 const refusal = (message, status, code, connectorError) => new DataError(message, status, code, { connectorError });
 
 /** The paging attribute that `top` cannot stand beside, or undefined: page is read before count, as on /_api. */
@@ -60,7 +60,6 @@ export function hostedServerLogicRead({ store, message, params, data, siteUrl })
   const deps = {
     store,
     origin: siteUrl ? new URL(siteUrl).origin : '',
-    portal: { observed: { webApiReadResponse: 'jsonnet-indented' } },
   };
   const settings = store.state.settings ?? {};
   const formatter = createWebApiFormatter({

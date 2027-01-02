@@ -122,7 +122,7 @@
       "reason": "Independent culture keys retain native locale identity even when translations coincide."
     },
     {
-      "key": "runtime:clone:mirage/lib/platform-chrome-utilities.css|mirage/lib/platform-chrome.css:b72165e09f9607de5e43a46fb51e9d87753fcd2e3f1bc8b0c0db5eb454a47220",
+      "key": "runtime:clone:mirage/lib/platform-chrome-utilities.css|mirage/lib/platform-chrome.css:e6328fa845b7f2177b477ff68e0b1769093aa84f51af055dbadda5b85da2aca6",
       "files": ["mirage/lib/platform-chrome-utilities.css", "mirage/lib/platform-chrome.css"],
       "lines": 32,
       "type": "clone",

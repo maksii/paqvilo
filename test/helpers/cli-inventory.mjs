@@ -94,6 +94,7 @@ function parseTool(command, args) {
   }
   const values = [
     'mirage trace show',
+    'mirage local-resources fetch',
     'mirage operations set',
     'mirage scene start',
     'mirage scene status',

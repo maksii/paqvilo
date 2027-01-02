@@ -32,7 +32,7 @@ import {
   dateFormatMessage,
   formRichTextField,
 } from './native-form-fields.mjs';
-import { resolveFormRecord, shownLookupValue, sessionRecord } from './native-form-record.mjs';
+import { insertStepRecord, resolveFormRecord, sessionRecord, shownLookupValue } from './native-form-record.mjs';
 import { dateTimeBehavior, isDateOnlyField, parseDateValue } from './dataverse-values.mjs';
 import { visitorTimeToUtc } from './portal-visitor-zone.mjs';
 import { standardFields } from './dataverse-standard.mjs';
@@ -1107,7 +1107,8 @@ function redirectSettings(step) {
 /** Record a submitted (or viewed read-only) step in the session and return the step's outcome. */
 function advanceSession(session, schema, next, savedId, savedRecord, { portal, pageUrl, startNew, text }) {
   const entryIndex = session.history.findIndex((entry) => canonical(entry.stepId) === canonical(schema.stepId));
-  const entry = { stepId: schema.stepId, recordId: savedId, entity: schema.entity };
+  const inserts = Number(schema.mode) === 100000000;
+  const entry = { stepId: schema.stepId, recordId: savedId, entity: schema.entity, inserts };
   if (entryIndex >= 0) session.history.splice(entryIndex, session.history.length - entryIndex, entry);
   else session.history.push(entry);
   if (next && next.type !== 'redirect') {
@@ -1723,10 +1724,33 @@ const attributeMetadata = (formMetadata, name) =>
       Number(portalField(row, 'type') ?? 100000000) === 100000000 && portalField(row, 'attributelogicalname') === name,
   );
 
+/** Whether a Query String step took the row of the session's first step from another table than its own. */
+const rowOfAnotherTable = (source, schema) =>
+  Boolean(source.entity) && canonical(source.entity) !== canonical(schema.entity);
+
+/**
+ * Such a step shows the row, and its submit answers 500 with the error page and changes nothing (recorded 2027-01-02, two
+ * runs each on two hosted sites). The page gives no reason, so the finding names the step.
+ */
+function failOtherTableSave(source, { definition, schema, diagnostic }) {
+  const form = definition.name ?? definition.id;
+  const message = `Multistep form "${form}": step "${schema.title ?? schema.stepId}" edits ${schema.entity} with the source Query String, and the address names no row. It then shows the row of the first step, which is in ${source.entity}. Nothing is saved and the answer is the error page, as on a hosted site. Put the ID in the address, or set the step to Result From Previous Step with the step that saved the row.`;
+  diagnostic?.({
+    code: 'FORM_STEP_ROW_OF_ANOTHER_TABLE',
+    severity: 'error',
+    form,
+    step: schema.stepId,
+    table: schema.entity,
+    message,
+  });
+  throw Object.assign(new DataError(message, 500, 'FormStepRowOfAnotherTable'), { errorPage: true });
+}
+
 // A save updates the record that the form's record source names; a posted recordId may only repeat that record.
 // A record reached through the current contact or an associated record is never replaced by a posted recordId.
 async function savedRecordId({ bodyRecordId, query, ...source }) {
   const record = await resolveFormRecord({ ...source, context: { request: { params: query } } });
+  if (rowOfAnotherTable(record, source.schema)) failOtherTableSave(record, source);
   const id = record.id ? canonical(record.id) : null;
   const posted = bodyRecordId ? canonical(bodyRecordId) : null;
   const contactNamed = Boolean(record.sourceType || record.createOnNull);
@@ -1870,6 +1894,83 @@ function nameEmptyLookups(values, { fields, assigned, mapping }) {
     if (['ownerid', 'transactioncurrencyid'].includes(column) || assigned.has(column)) continue;
     if (!valueKeysOf(values, mapping, column).length) values[column] = null;
   }
+}
+
+const isStandardDataModel = (portal) => portal.dataModel === 'standard' || portal.format === 'standard';
+// What the Target is recorded to hold for an unanswered field: '' or null, or undefined for a kind, a hidden or read-only
+// field and a code component without a recording. A lookup has its own rule above.
+function unansweredValue(field) {
+  if (field.hidden || field.readOnly || field.pcfField) return undefined;
+  const control = nativeControlKind(field);
+  if (control === 'text' && /^(?:text)?$/i.test(field.format ?? '')) return '';
+  return ['picklist', 'integer'].includes(control) || (control === 'datetime' && nativeDateOnly(field))
+    ? null
+    : undefined;
+}
+
+/**
+ * What the Create of an insert form names for its unanswered fields (recorded 2027-01-01 on the standard data model, two
+ * runs each for a basic form and a multistep insert step): null for a choice, a whole number, a date and a lookup, also for
+ * a radio list that posts nothing, and an empty text for a single line of text. The empty texts are returned: PreValidation
+ * alone sees them (data.mjs), so their value stays null. The enhanced data model is not recorded and names what the browser
+ * posts, and an empty lookup of a basic form.
+ */
+function nameUnansweredFields(values, { kind, portal, fields, assigned, mapping }) {
+  const emptyText = [],
+    standard = isStandardDataModel(portal);
+  if (standard || kind === 'entityform') nameEmptyLookups(values, { fields, assigned, mapping });
+  if (!standard) return emptyText;
+  for (const field of fields) {
+    const column = canonical(field.name),
+      unanswered = unansweredValue(field);
+    if (unanswered === undefined || assigned.has(column)) continue;
+    const keys = valueKeysOf(values, mapping, column);
+    if (keys.some((key) => !empty(values[key]))) continue;
+    if (unanswered === '') emptyText.push(column);
+    for (const key of keys.length ? keys : [column]) values[key] = null;
+  }
+  return emptyText;
+}
+
+// Whether a typed form value is the stored one. Two texts of one moment are the same date; a two-option column without a
+// stored value has no recorded answer and counts as changed.
+function isStoredValue(control, value, stored) {
+  if (empty(scalar(value)) || empty(scalar(stored)))
+    return control !== 'boolean' && empty(scalar(value)) && empty(scalar(stored));
+  if (control === 'datetime') return Date.parse(scalar(value)) === Date.parse(scalar(stored));
+  return comparable(value) === comparable(stored);
+}
+
+// Whether the recordings of a multistep edit step decide the field: a shown, editable one of a recorded kind of column.
+function isComparedField(field, control) {
+  if (field.hidden || field.readOnly || field.pcfField) return false;
+  return ['boolean', 'lookup'].includes(control) || unansweredValue(field) !== undefined;
+}
+
+/**
+ * The Update of a multistep edit step names only the columns whose posted value is not the one of the row at that moment,
+ * and an emptied single line of text as an empty text at every stage (recorded 2027-01-01 and 02 on a hosted standard
+ * Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each, on a shown text, whole number, date, dropdown, radio
+ * list, two-option column and lookup). An unanswered column without a stored value is not named. Without a change the
+ * Update names no column and is still sent. Another kind of column, a hidden or read-only field and a code component are
+ * not recorded and stay as they are. Returns the emptied texts.
+ */
+function keepChangedColumns(values, { fields, assigned, mapping, current }) {
+  const emptied = [];
+  for (const field of fields) {
+    const column = canonical(field.name),
+      control = nativeControlKind(field);
+    if (assigned.has(column) || !isComparedField(field, control)) continue;
+    for (const key of valueKeysOf(values, mapping, column)) {
+      const value = key.endsWith('@odata.bind') && values[key] ? lookupBindingId(values[key]) : values[key];
+      if (isStoredValue(control, value, current[field.name])) delete values[key];
+      else if (control === 'text' && empty(value)) {
+        values[key] = null;
+        emptied.push(column);
+      }
+    }
+  }
+  return emptied;
 }
 
 // The current contact's value for an on-save column. A row leaves out a column without a value (a live answer, column
@@ -2088,7 +2189,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       ? {
           identity,
           webform: { id: definition.id, name: definition.name ?? null },
-          enhanced: !(portal.dataModel === 'standard' || portal.format === 'standard'),
+          enhanced: !isStandardDataModel(portal),
           userHostAddress,
           anonymousIdentified,
           stepEntity: (id) => formStep(id)?.entity ?? formStep(id)?.entityName ?? definition.entityName ?? null,
@@ -2200,9 +2301,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       session,
     });
     const viewedId = source.id ? canonical(source.id) : null;
+    const viewedStep = { ...schema, entity: source.entity ?? schema.entity };
     let viewed;
     try {
-      viewed = (viewedId && (await readProvider.get(schema.entity, viewedId, identity))) || {};
+      viewed = (viewedId && (await readProvider.get(viewedStep.entity, viewedId, identity))) || {};
     } catch {
       viewed = {};
     }
@@ -2210,11 +2312,11 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       portal,
       formSchema,
       schema.nextStepId,
-      { ...schema, recordId: viewedId, record: viewed },
+      { ...viewedStep, recordId: viewedId, record: viewed },
       { definition, query, readProvider, store, identity, session },
     );
     checkForwardFormStep(session, schema, next);
-    const { progress, outcome } = await stageFormProgress(sessions, session, schema, next, viewedId, viewed, {
+    const { progress, outcome } = await stageFormProgress(sessions, session, viewedStep, next, viewedId, viewed, {
       portal,
       pageUrl,
       startNew,
@@ -2234,8 +2336,9 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
       outcome,
     };
   }
-  // A multistep insert step becomes an edit once its record exists in the session.
-  const sessionRecordId = session ? sessionRecord(session, schema.stepId) : null;
+  // A multistep insert step becomes an edit once its record, or the first step's in the same table, exists in the session.
+  const sessionRecordId =
+    mode === 100000000 ? insertStepRecord(session, schema) : sessionRecord(session, schema.stepId);
   if (session && mode === 100000000 && sessionRecordId) mode = 100000001;
   // Allow Create If Null applies only to a record associated to the current portal user
   // (basic form 756150003, advanced form step 100000004), as when the form renders; an
@@ -2261,6 +2364,7 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
         store,
         identity,
         session,
+        diagnostic,
       });
   if (!create && !recordId) fail('This native form requires its record identifier', 400, 'FormRecordRequired');
   const mapping = store.resolveMapping(schema.entity);
@@ -3123,8 +3227,11 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
   // name was not sent either (recorded 2026-12-24, two runs, on a form with a file column). Only a set, unchanged lookup
   // or single line of text is evidenced: every other column (numbers, money, dates, Booleans, choices) and an empty one
   // stay in the Target, so a currency column's base value is computed and a never-stored column posted empty is written
-  // null. On-save values are always written.
+  // null. On-save values are always written. A multistep edit step has its own recorded rule (keepChangedColumns).
+  const emptiedText = [];
   if (!create) {
+    if (kind === 'webform' && Number(schema.mode ?? definition.mode) === 100000001)
+      emptiedText.push(...keepChangedColumns(values, { fields: effectiveFields, assigned, mapping, current }));
     const isLine = ({ name }) => store.fieldDefinition?.(mapping.logicalName, name)?.dataverseType === 'nvarchar';
     const comparedColumns = new Set(
       effectiveFields
@@ -3144,13 +3251,16 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
     }
   }
   // The messages of an insert save are recorded for the basic form; the live site sends its own.
-  const recordedInsert = create && kind === 'entityform' && readProvider.sendsFormReadMessages === true;
+  const localInsert = create && readProvider.sendsFormReadMessages === true,
+    recordedInsert = localInsert && kind === 'entityform';
   await requirePostedLookups(postedLookups.values(), { store, identity, readProvider, sendsReads: recordedInsert });
   if (recordedInsert && pageParent) {
     await readPageParent(pageParent, { store, identity, readProvider });
     assertPageParent(pageParent, canonical(schema.entity), { store, identity, observed });
   }
-  if (recordedInsert) nameEmptyLookups(values, { fields: effectiveFields, assigned, mapping });
+  const emptyText = localInsert
+    ? nameUnansweredFields(values, { kind, portal, fields: effectiveFields, assigned, mapping })
+    : emptiedText;
   // The record, its reference associations and its notes are written as one unit: a failure
   // in any of them (a table permission, a plugin, the provider) leaves none of them saved.
   // A directly unresolved source edge can be rejected before any write. Branches
@@ -3197,9 +3307,10 @@ export function submitPortalForm(kind, componentId, body, options = {}) {
               ? { ...values, ...currentContactPartyAssociation.deepInsert }
               : values,
             kind === 'entityform' && !createDialog ? { ...identity, basicForm: true } : identity,
+            { emptyText },
           ),
         )
-      : await operations.update(schema.entity, recordId, values, identity);
+      : await operations.update(schema.entity, recordId, values, identity, { emptyText });
     const savedId = canonical(record?.[mapping.idColumn] ?? recordId);
     // The party row is the platform's part of the record create, not a visitor write: the record create carried the
     // visitor's permission check, and the current-contact stamp skips Append/Append To as the lookup association does.

@@ -163,7 +163,7 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
   // creates a new wrapper and can merge virtual relationships into a fresh object.
   const mappings = new Map();
   const mappingFor = (entity) => {
-    if (!mappings.has(entity)) mappings.set(entity, store.resolveMapping(entity));
+    if (!mappings.has(entity)) mappings.set(entity, store.resolveMapping(entity, { readOnly: true }));
     return mappings.get(entity);
   };
   const names = new Map();
@@ -485,6 +485,10 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     out[key] = outputValue(value, columnDefinition, attribute);
   };
 
+  // The export of a site writes a relationship to web roles as a member of the record. An answer has that name only for the
+  // rows of the relationship, when it expands it.
+  const siteRelationships = (mapping) => store.virtualTables?.()?.relationships?.[mapping.logicalName] ?? {};
+
   /**
    * Format one OData entity. `projected` is the store projection (with
    * expanded navigation values); the stored row supplies lookups and version.
@@ -508,9 +512,11 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
     const expanded = new Map(
       (expand ?? []).map((spec) => [spec.navigation, { ...spec, source: spec, lookupEtag: keyed }]),
     );
+    const relationships = siteRelationships(mapping);
     for (const key of Object.keys(projected)) {
       if (isPrivate(key) || key.includes('@')) continue;
       if (formatting.primaryKeyFirst && key === mapping.idColumn) continue;
+      if (!expanded.has(key) && own(relationships, key)) continue;
       const value = projected[key];
       formatEntityProperty(out, key, value, mapping, stored, expanded, { listed, lead });
     }
@@ -539,8 +545,10 @@ export function createWebApiFormatter({ store, identity: _identity = {}, metadat
       if (stored) out['@odata.etag'] = store.etag(stored);
     }
     const byKey = new Map(info.columns.map((column) => [column.key, column]));
+    const relationships = siteRelationships(rootMapping);
     for (const [key, value] of Object.entries(row)) {
       if (isPrivate(key) || key.includes('@') || value == null || value === '') continue;
+      if (own(relationships, key)) continue;
       formatFetchValue(out, key, value, byKey.get(key), info, authoredPortalFetchXml);
     }
     return out;

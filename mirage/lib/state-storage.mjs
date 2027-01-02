@@ -1,6 +1,6 @@
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { createJsonTextCoalescer } from './json-text.mjs';
+import { compactRow, compactState, createJsonTextCoalescer } from './json-text.mjs';
 import { createReadStream } from 'node:fs';
 import { open, stat, rm } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
@@ -21,21 +21,16 @@ import { waitOutSharingHold } from './record-file-lease.mjs';
 import { applyMember, FileSections } from './state-members.mjs';
 import { textLines } from './text-lines.mjs';
 import { keepLength, keepOriginal } from './start-writes.mjs';
-import { assertSectionShapes } from './state-import.mjs';
+import { assertSectionShapes, assertStateVersion, otherVersion, STATE_VERSION } from './state-import.mjs';
 
-const magicOf = (format) => `{"$paqvilo":"mirage-state-journal-v${format}"}\n`;
-// v1 holds plain operations and v2 adds record references. v3 has both and the member operations of a large section
-// (state-members.mjs), which earlier releases cannot apply: they refuse its header as a newer format.
-const FORMATS = new Map([1, 2, 3].map((format) => [magicOf(format), format]));
-const FORMAT = 3;
-// A journal header of a later format: v4 and above.
-const NEWER_MAGIC = /^\{"\$paqvilo":"mirage-state-journal-v([4-9]|[1-9]\d+)"/;
+// The first line of a journal. It names the version of the state, as `version` does in a plain JSON state: any other is refused.
+const MAGIC = `{"$paqvilo":"mirage-state-journal-v${STATE_VERSION}"}\n`;
+const ANY_MAGIC = /^\{"\$paqvilo":"mirage-state-journal-v(\d+)"/;
 // The committed transactions after a checkpoint may take as many bytes as the checkpoint itself. A commit that needs more
 // writes a checkpoint; half of it makes a compaction due. A checkpoint below the threshold (0 journals a state of any
 // size) may be followed by this many: a state smaller than its own changes would write a checkpoint with every commit.
 const MINIMUM_TAIL_BYTES = 16 * 1024 * 1024;
 const overLimit = Symbol('journal limit');
-const STATE_VERSION = 1;
 const NO_STATE = 'StateFileInvalid';
 const DATA_SECTIONS = ['tables', 'mappings', 'simulator', 'dataverse'];
 const STATE_KEYS = new Set([
@@ -60,19 +55,11 @@ const REPLAY_BUFFER_ENTRIES = 4096;
 const REPLAY_BUFFER_BYTES = 8 * 1024 * 1024;
 const ROW_OPERATIONS = new Set(['table', 'insert', 'set', 'delete']);
 const TABLE_OPERATION = /^\{"op":"(table|table-value|remove-table|insert|set|delete)","table":/;
-const conflict = () =>
+export const conflict = () =>
   new DataError(
     'Local state changed outside this runtime; restart the simulator from the updated state file before writing',
     409,
     'StateConflict',
-  );
-const newerState = (format, file) =>
-  new DataError(
-    file
-      ? `The local state file ${file} was written by a newer Paqvilo (${format}); this release cannot read it. It is left as it is. Open it with that Paqvilo release, or pass --state <other file>.`
-      : `The state was written by a newer Paqvilo (${format}); this release cannot read it. Use that Paqvilo release.`,
-    400,
-    'StateVersion',
   );
 const noState = (file, reason) =>
   new DataError(
@@ -94,9 +81,9 @@ function unreadableState(file, cause) {
   return Object.assign(failure, { cause });
 }
 const isObject = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-/** The first section of another shape than a runtime starts on, or null. A newer release may have other shapes. */
+/** The first section of another shape than a runtime starts on, or null. Another version may have other shapes. */
 function sectionReason(value) {
-  if (value.version > STATE_VERSION) return null;
+  if (otherVersion(value)) return null;
   if (value.personaCatalog !== undefined && !isObject(value.personaCatalog)) return 'personaCatalog must be an object';
   try {
     assertSectionShapes(value);
@@ -122,11 +109,6 @@ function assertStateContent(state, file) {
   const reason = noStateReason(state);
   if (reason) throw noState(file, reason);
 }
-/** Refuses a state of a later version than this release writes. A state without a version is an ordinary state. */
-export function assertStateVersion(state, file) {
-  const version = state?.version;
-  if (typeof version === 'number' && version > STATE_VERSION) throw newerState(`state version ${version}`, file);
-}
 // NTFS updates ChangeTime on the first read/open when last-access updates are
 // enabled. That is not a content change. Retain inode, size and nanosecond mtime
 // checks on Windows. Reload verifies journal checksums; the signature does not
@@ -148,8 +130,8 @@ async function firstBytes(file, length) {
 const put = (object, key, value) =>
   Object.defineProperty(object, key, { value, writable: true, enumerable: true, configurable: true });
 
-function apply(state, entry, recordReferences = false, owned = null) {
-  if (recordReferences) decodeRecordReferences(entry);
+function apply(state, entry, owned = null) {
+  decodeRecordReferences(entry);
   if (entry.op === 'section') put(state, entry.key, entry.value);
   else if (entry.op === 'remove-section') delete state[entry.key];
   else if (entry.op === 'member' || entry.op === 'remove-member') applyMember(state, entry, owned);
@@ -166,7 +148,7 @@ function apply(state, entry, recordReferences = false, owned = null) {
 // touched table's array, sharing unchanged rows and sections with the prefix.
 // Journal operations replace rows; they never mutate a shared row's fields. A
 // member operation copies the shared containers on its path.
-function journalCandidate(state, recordReferences) {
+function journalCandidate(state) {
   const next = { ...state };
   if (Object.hasOwn(state, 'tables')) {
     const tables = state.tables;
@@ -188,7 +170,7 @@ function journalCandidate(state, recordReferences) {
           owned.add(table);
         }
       }
-      apply(next, entry, recordReferences, members);
+      apply(next, entry, members);
       if (entry.op === 'table') owned.add(table);
       else if (entry.op === 'remove-table') owned.delete(table);
       else if (entry.op === 'section' && entry.key === 'tables') {
@@ -215,7 +197,7 @@ function applyJournalCommit(storage, replay, entry, hash) {
   if (replay.committed) {
     if (replay.pending.failed) throw replay.pending.error;
     if (replay.pending.candidate) replay.state = replay.pending.candidate.state;
-    else for (const change of replay.pending.entries) apply(replay.state, change, storage.recordReferences);
+    else for (const change of replay.pending.entries) apply(replay.state, change);
   }
   replay.pending = null;
   replay.committed = true;
@@ -231,7 +213,7 @@ function bufferJournalChange(storage, replay, entry, alreadyHashed, entryStart, 
   replay.pending.bytes += alreadyHashed ? bytes - entryStart : rawBytes;
   storage.peakReplayBufferEntries = Math.max(storage.peakReplayBufferEntries, replay.pending.entries.length);
   if (replay.pending.entries.length >= REPLAY_BUFFER_ENTRIES || replay.pending.bytes >= REPLAY_BUFFER_BYTES) {
-    replay.pending.candidate = journalCandidate(replay.state, storage.recordReferences);
+    replay.pending.candidate = journalCandidate(replay.state);
     storage.streamedReplayTransactions++;
     for (const change of replay.pending.entries) applyJournalCandidate(replay.pending, change);
     replay.pending.entries = null;
@@ -241,19 +223,28 @@ function bufferJournalChange(storage, replay, entry, alreadyHashed, entryStart, 
 function applyJournalChange(storage, replay, entry, { wanted, alreadyHashed, entryStart, rawBytes, bytes }) {
   if (!replay.pending) throw new DataError('Uncommitted local state journal operation', 500, 'StateIntegrity');
   if (!wanted(entry)) return;
-  if (!replay.committed) apply(replay.state, entry, storage.recordReferences);
+  if (!replay.committed) apply(replay.state, entry);
   else if (replay.pending.candidate) applyJournalCandidate(replay.pending, entry);
   else bufferJournalChange(storage, replay, entry, alreadyHashed, entryStart, rawBytes, bytes);
+}
+
+function rowAt(state, { table, index }) {
+  const rows = state?.tables?.[table];
+  return Array.isArray(rows) && !pagedRecordsOf(rows) ? rows[index] : undefined;
 }
 
 function applyJournalEntry(
   storage,
   replay,
   entry,
-  { retainText, raw, wanted, alreadyHashed, entryStart, rawBytes, bytes, hash },
+  { retainText, known, raw, wanted, alreadyHashed, entryStart, rawBytes, bytes, hash },
 ) {
-  if (entry.op === 'insert' || entry.op === 'set') retainText(entry.row);
-  if (entry.recordRefs && storage.recordReferences) storage.referencesRead = true;
+  if (entry.op === 'insert' || entry.op === 'set') {
+    // Row by row: the file is then never in memory the way it was parsed.
+    if (known) entry.row = compactRow(entry.row, rowAt(known, entry));
+    retainText(entry.row);
+  }
+  if (entry.recordRefs) storage.referencesRead = true;
   if (entry.op === 'commit') applyJournalCommit(storage, replay, entry, hash);
   else if (entry.op === 'begin') applyJournalBegin(replay);
   else applyJournalChange(storage, replay, entry, { wanted, alreadyHashed, entryStart, rawBytes, bytes });
@@ -338,7 +329,7 @@ async function append(
     buffer += value;
     return buffer.length >= APPEND_CHARACTERS ? flush() : undefined;
   };
-  if (header) await write(magicOf(FORMAT));
+  if (header) await write(MAGIC);
   await write('{"op":"begin"}\n');
   for await (const source of entries) {
     const entry = recordReferences ? encodeRecordReferences(source, recordStorage) : source;
@@ -443,7 +434,7 @@ export class StateStorage {
     this.digest = null;
     this.signature = null;
     this.journal = false;
-    // What the file holds of each section, for a journal this release may add member operations to; null otherwise.
+    // What the file holds of each section, for a journal; null otherwise.
     this.sections = null;
     // The names of the tables in the file; null while they are not known.
     this.tables = null;
@@ -454,19 +445,14 @@ export class StateStorage {
     const small = this.threshold === 0 || own < this.threshold;
     return own + (small ? Math.max(own, MINIMUM_TAIL_BYTES) : own);
   }
-  /** Whether rewriting the checkpoint is worth an idle moment: a long journal, or one this release writes to in an earlier
-   * format, where every change of a section is written whole. */
+  /** Whether rewriting the checkpoint is worth an idle moment: the journal is long. */
   get compactionDue() {
-    if (!this.journal) return false;
-    return (
-      (this.appended && this.format !== FORMAT) ||
-      2 * (this.committedBytes - this.checkpointBytes) > this.limitBytes - this.checkpointBytes
-    );
+    return this.journal && 2 * (this.committedBytes - this.checkpointBytes) > this.limitBytes - this.checkpointBytes;
   }
   /** Notes the tables and sections of `state`, exactly as load() returned it: section changes can be journaled by member. */
   noteSections(state) {
     this.tables = new Set(Object.keys(state.tables ?? {}));
-    this.sections = this.format === FORMAT ? new FileSections(state) : null;
+    this.sections = this.journal ? new FileSections(state) : null;
   }
   /** Release the pages after copying their records, retaining the digest of the state just read. */
   async loadDetached(options) {
@@ -489,6 +475,8 @@ export class StateStorage {
     sections,
     // Keeps each paged table as its stored descriptor (record-state.mjs recordDescriptorOf): opens and claims no page file.
     describeRecords = false,
+    // The state in memory that the file is a copy of. What is read shares its text, and no object.
+    known = null,
   } = {}) {
     this.skippedFragmentEntries = 0;
     this.skippedTableEntries = 0;
@@ -502,17 +490,14 @@ export class StateStorage {
     // those lines are checksummed but not parsed.
     const skipTables = selected && !selected.has('tables');
     const before = await fileSignature(this.file);
-    const prefix = await firstBytes(this.file, Buffer.byteLength(magicOf(FORMAT)));
-    const newer = NEWER_MAGIC.exec(prefix);
-    if (newer) throw newerState(`state journal v${newer[1]}`, this.file);
+    const prefix = await firstBytes(this.file, Buffer.byteLength(MAGIC));
+    const [, version] = ANY_MAGIC.exec(prefix) ?? [];
+    if (version) assertStateVersion({ version: Number(version) }, this.file);
     let state;
-    this.format = FORMATS.get(prefix) ?? null;
-    this.recordReferences = this.format >= 2;
     this.referencesRead = false;
     this.sections = null;
-    this.appended = false;
     this.checkpointBytes = undefined;
-    if (this.format) {
+    if (prefix === MAGIC) {
       this.journal = true;
       state = { tables: {} };
       const hash = createHash('sha256');
@@ -560,9 +545,8 @@ export class StateStorage {
             bytes += Buffer.byteLength(raw);
             alreadyHashed = true;
             let incomplete = false;
-            if (entry.encoding !== undefined && entry.encoding !== 'records')
+            if (entry.encoding !== 'records')
               throw new DataError('Unknown state JSON fragment encoding', 500, 'StateIntegrity');
-            const records = entry.encoding === 'records';
             // Every line up to the end marker is checksummed, parsed or not.
             async function* lines() {
               while (true) {
@@ -587,51 +571,22 @@ export class StateStorage {
             };
             try {
               const parts = lines();
-              if (records) {
-                // The writer emits an operation's identity members before its
-                // value, so an unselected operation is skipped without parsing.
-                const assembler = createFragmentAssembler(retainText);
-                entry = undefined;
-                for await (const line of parts) {
-                  await assembler.add(line);
-                  const { op, key, table } = assembler.root;
-                  if (assembler.rootOpen && typeof op === 'string' && (key !== undefined || table !== undefined)) {
-                    const descriptor = { op, ...(key !== undefined ? { key } : { table }) };
-                    if (!wanted(descriptor)) {
-                      entry = await skip(parts, descriptor);
-                      break;
-                    }
+              // The writer emits an operation's identity members before its
+              // value, so an unselected operation is skipped without parsing.
+              const assembler = createFragmentAssembler(retainText);
+              entry = undefined;
+              for await (const line of parts) {
+                await assembler.add(line);
+                const { op, key, table } = assembler.root;
+                if (assembler.rootOpen && typeof op === 'string' && (key !== undefined || table !== undefined)) {
+                  const descriptor = { op, ...(key !== undefined ? { key } : { table }) };
+                  if (!wanted(descriptor)) {
+                    entry = await skip(parts, descriptor);
+                    break;
                   }
-                }
-                if (!incomplete) entry ??= assembler.finish();
-              } else {
-                async function* chunks() {
-                  for await (const line of parts) {
-                    const item = JSON.parse(line);
-                    if (typeof item.chunk !== 'string')
-                      throw new DataError('Invalid state JSON fragment', 500, 'StateIntegrity');
-                    yield item.chunk;
-                  }
-                }
-                const legacy = chunks(),
-                  first = await legacy.next();
-                // The earlier encoding escapes the entry's JSON text into chunk
-                // strings. Its bounded first chunk names the operation.
-                const header =
-                  !first.done &&
-                  /^\{"op":"(section|remove-section|table|table-value|remove-table|insert|set|delete)","(key|table)":("(?:[^"\\]|\\.)*")/.exec(
-                    first.value,
-                  );
-                const descriptor = header && { op: header[1], [header[2]]: JSON.parse(header[3]) };
-                if (descriptor && !wanted(descriptor)) entry = await skip(legacy, descriptor);
-                else {
-                  async function* complete() {
-                    if (!first.done) yield first.value;
-                    yield* legacy;
-                  }
-                  entry = await parseJsonStream(complete(), { onObject: retainText });
                 }
               }
+              if (!incomplete) entry ??= assembler.finish();
             } catch (cause) {
               if (!incomplete || !replay.committed) throw cause;
               tail = true;
@@ -644,6 +599,7 @@ export class StateStorage {
           }
           bytes = applyJournalEntry(this, replay, entry, {
             retainText,
+            known,
             raw,
             wanted,
             alreadyHashed,
@@ -686,6 +642,8 @@ export class StateStorage {
     this.signature = await fileSignature(this.file);
     if (before !== this.signature) throw conflict();
     assertStateVersion(state, this.file);
+    // Rows that a later transaction moved did not meet their own row above.
+    if (known) compactState(state, known, { rows: !this.journal || this.committedBytes !== this.checkpointBytes });
     this.rowVersion = state.rowVersion;
     if (this.referencesRead && !describeRecords) {
       let restored;
@@ -792,19 +750,13 @@ export class StateStorage {
   }
   async checkpointCommitted(result) {
     this.journal = result.journal === true;
-    this.format = this.journal ? FORMAT : null;
-    this.recordReferences = this.journal;
     this.sections = result.sections ?? null;
     this.tables = new Set(result.tables);
-    this.appended = false;
     this.rowVersion = result.rowVersion;
     this.hash = result.hash;
     this.committedBytes = this.checkpointBytes = result.committedBytes;
     this.digest = result.digest;
     this.signature = await fileSignature(this.file);
-  }
-  canAppend(state) {
-    return this.recordReferences || !recordTablesCreated || !hasRecordGraph(state);
   }
   /** Writes the operations and their commit marker after the last committed transaction, on the file this store knows. */
   async #write(handle, opened, entries, { state, sectionEntries, tables }) {
@@ -813,7 +765,7 @@ export class StateStorage {
     await this.assertUnchanged();
     await handle.truncate(committedBytes);
     // Without a paged table in this process no entry can hold a reference to one.
-    const recordReferences = this.recordReferences && recordTablesCreated;
+    const recordReferences = recordTablesCreated;
     const result = await append(
       positionedAt(handle, committedBytes),
       appended(entries, { state, rowVersion, sectionEntries, tables }),
@@ -876,7 +828,6 @@ export class StateStorage {
     sections?.apply(sectionEntries);
     this.tables = tables;
     if (state) this.rowVersion = state.rowVersion;
-    this.appended = true;
     return true;
   }
 }
@@ -889,12 +840,12 @@ export async function readStateFile(file = requiredArgument('readStateFile(file)
 }
 
 /**
- * Refuses a file that is no state, and a state of a newer release, before it is copied. A journal is known by its header
+ * Refuses a file that is no state, and a state of another version, before it is copied. A journal is known by its header
  * and its first transaction, however large it is; a plain JSON state, which stays small, is read.
  */
 export async function assertStateFile(file) {
   const [header, first = ''] = (await firstBytes(file, 256)).split(/(?<=\n)/);
-  if (FORMATS.has(header)) {
+  if (header === MAGIC) {
     if (first.startsWith('{"op":"begin"')) return;
     throw new DataError(`The file ${file} is not a Mirage state: its journal holds no data.`, 400, NO_STATE);
   }

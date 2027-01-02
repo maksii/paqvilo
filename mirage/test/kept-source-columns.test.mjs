@@ -43,7 +43,7 @@ test('an unchanged row is the same after each start, and holds no second copy of
   assert.ok(JSON.stringify(first).length < 5600);
 });
 
-test('a row of an earlier version gets what the source says, and keeps what the source leaves empty', () => {
+test('a row that a data pack brings gets what the source says, and keeps what the source leaves empty', () => {
   const stored = { ...STEP, rank: 3, description: 'Own words' };
   assert.deepEqual(columnsOf(withKeptChanges({ ...STEP, description: null }, stored)), {
     ...STEP,

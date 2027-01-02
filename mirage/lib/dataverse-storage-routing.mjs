@@ -25,6 +25,7 @@ import {
   deferBytes,
   fileKey,
   hydrateResponses,
+  openUploadKeys,
   readStoredBytes,
   setFileStorage,
   storedKeysOf,
@@ -342,8 +343,9 @@ async function flush(api, state) {
         async () => {
           const files = store.state.dataverse?.files ?? {};
           const { fileLive, blobLive } = liveness(store);
+          const uploading = openUploadKeys(api);
           const found = keys.filter((key) => {
-            if (state.inflight.has(key) || exporting(state, key)) return false;
+            if (state.inflight.has(key) || uploading.has(key) || exporting(state, key)) return false;
             if (!key.startsWith('files/')) return !blobLive(key);
             const id = key.slice(6),
               entry = files[id];
@@ -499,7 +501,7 @@ async function presentFiles(api, state, files) {
 }
 
 // Removes file entries whose row is gone (bytes of rows deleted before this module ran) and provider objects under files/
-// and annotations/ that no entry, row or recycle-bin snapshot references.
+// and annotations/ that no entry, row, recycle-bin snapshot or open upload session references.
 // EmptyRecycleBin drops snapshot rows without record events, so the bytes they held wait for this sweep.
 // Objects are listed first and judged in one transaction afterwards: an in-flight key (bytes put before their row commits) is
 // skipped, and a delete is conditional on the listed ETag, so bytes put again under a listed key are kept.
@@ -537,7 +539,7 @@ async function presentFiles(api, state, files) {
             .map((entry) => entry?.key)
             .filter(Boolean),
         );
-        for (const key of heldBlobKeys(store)) referenced.add(key);
+        for (const held of [heldBlobKeys(store), openUploadKeys(api)]) for (const key of held) referenced.add(key);
         return {
           entries: dead.length,
           stale: listed.filter(({ key }) => !referenced.has(key) && !state.inflight.has(key) && !exporting(state, key)),

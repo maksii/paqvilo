@@ -41,8 +41,7 @@ for (const transport of ['postback', 'json'])
     });
     const { page, errors } = await visitor(t, site);
     const row = () => site.rows('x_ticket')[0];
-    const document = page.locator('[id="x_doc_input_file"]'),
-      photo = page.locator('input[type="file"][id="x_photo"]'),
+    const photo = page.locator('input[type="file"][id="x_photo"]'),
       names = page.locator('.break-file-name'),
       chooser = async (button) => {
         const [opened] = await Promise.all([page.waitForEvent('filechooser'), page.locator(button).click()]);
@@ -74,12 +73,8 @@ for (const transport of ['postback', 'json'])
     assert.equal(row().x_doc, first.x_doc);
     assert.equal(row().x_photo, first.x_photo);
 
-    // An empty file changes nothing: the stored one stays shown and saved.
+    // An empty image changes nothing: the stored one stays shown and saved.
     await page.goto(url);
-    await document.setInputFiles(text('good.txt'));
-    await document.setInputFiles(text('none.txt', 0));
-    assert.match(await page.locator('.error_message [role="alert"]').innerText(), /empty/);
-    assert.equal((await names.innerText()).trim(), 'first.txt');
     await photo.setInputFiles({ name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) });
     assert.equal(await page.locator('.image-inline img').isVisible(), true);
     const stored = row();
@@ -134,6 +129,55 @@ for (const transport of ['postback', 'json'])
     assert.equal(row().x_doc_name ?? null, null);
     assert.deepEqual(errors, []);
   });
+
+// @test-kind observation: the recorded form script (crmentityformview.js, the same file on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site) marks the stored file for deletion when the chosen file is empty or exceeds the page's total, counts chosen files in sizeOfFiles, and hides the choose button behind a chosen image
+test('an empty file and one over the total of the page mark the stored file for deletion', async (t) => {
+  const site = await ticketSite(t, {
+    liquid: `{% entityform name: "${FORM}" %}`,
+    files: { 'edit.basicform.yml': basicForm(FORM, 'edit', 'adx_hideformonsuccess: false') },
+    schemas: { [FORM]: { entity: 'x_ticket', mode: 100000001, fields: [NAME, DOC, PHOTO] } },
+  });
+  const { page, errors } = await visitor(t, site);
+  const row = () => site.rows('x_ticket')[0];
+  const input = page.locator('[id="x_doc_input_file"]');
+  const photo = page.locator('input[type="file"][id="x_photo"]');
+  const change = page.locator('[id="x_dochidden_file_change"]');
+  const total = () => page.evaluate(() => globalThis.sizeOfFiles);
+  await page.goto(`${site.app.url}/?id=${rowId('d', 1)}`);
+  assert.equal(await page.evaluate(() => globalThis.maxAllowedRequestSize), 122_880_000);
+  await input.setInputFiles(text('first.txt'));
+  await input.setInputFiles(text('second.txt', 30));
+  assert.equal(await total(), 30);
+  await photo.setInputFiles({ name: 'me.png', mimeType: 'image/png', buffer: PNG });
+  assert.equal(await total(), 30 + PNG.length);
+  assert.equal(await page.locator('#x_photo_input_image').isVisible(), false);
+  assert.equal(
+    await page.locator('.image-inline p[role="alert"]').getAttribute('aria-label'),
+    'Image uploaded successfully',
+  );
+  await page.locator('.buttonfordeleteimage').click();
+  assert.equal(await page.locator('#x_photo_input_image').isVisible(), true);
+  assert.equal(await total(), 30);
+  await save(page, '#UpdateButton');
+  assert.equal(row().x_doc_name, 'second.txt');
+
+  await page.evaluate(() => (globalThis.maxAllowedRequestSize = 20));
+  await input.setInputFiles(text('third.txt', 21));
+  assert.match(await page.locator('.error_message [role="alert"]').innerText(), /total size of all attachments/);
+  assert.equal(await change.inputValue(), 'delete');
+  assert.equal(await total(), 0);
+  await page.reload();
+  await input.setInputFiles(text('none.txt', 0));
+  assert.match(await page.locator('.error_message [role="alert"]').innerText(), /empty/);
+  assert.equal(await change.inputValue(), 'delete');
+  assert.equal(
+    await page.locator('button#x_doc [role="alert"]').getAttribute('aria-label'),
+    'File deleted successfully',
+  );
+  await save(page, '#UpdateButton');
+  assert.equal(row().x_doc ?? null, null);
+  assert.deepEqual(errors, []);
+});
 
 // @test-kind observation: recorded 2026-12-24 on a Power Pages site, two runs, on a basic edit form with a file column: a chosen file is part of the one multipart POST of the form, with "upload" in the hidden field, and Delete sets "delete" there
 test('a chosen file is sent with the one post of the form', async (t) => {

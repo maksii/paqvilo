@@ -154,9 +154,10 @@ export const FILTER_SIGNATURES = Object.freeze({
   shuffle: ['@context, input'],
   size: ['input'],
   skip: ['input, count'],
-  slice: ['@context, input, offset, length?'],
+  // Recorded natively (power-pages-recorded-20261111 wrong-arg-count-slice; followup slice-no-argument):
+  // the missing parameter of slice is reported as 'start'.
+  slice: ['@context, input, start, length?'],
   sort: ['@context, input, property?'],
-  sort_natural: ['input, property?'],
   split: ['input, pattern'],
   string: ['input'],
   strip: ['input'],
@@ -180,16 +181,6 @@ export const FILTER_SIGNATURES = Object.freeze({
   where: ['input, key, value'],
   xml_escape: ['input'],
 });
-export function createFilterSignatures(host = {}) {
-  return host.filterRegistration === 'observed'
-    ? {
-        ...FILTER_SIGNATURES,
-        // Recorded natively (power-pages-recorded-20261111 wrong-arg-count-slice; followup slice-no-argument):
-        // the missing parameter of slice is reported as 'start'.
-        slice: ['@context, input, start, length?'],
-      }
-    : FILTER_SIGNATURES;
-}
 // ---- Strainer parameter conversion
 const isConvertible = (value) =>
   typeof value === 'string' || typeof value === 'boolean' || isNumber(value) || isDate(value);
@@ -469,7 +460,7 @@ function appendQueryGroup(parts, group) {
  * AntiXSS-encoded). Absolute input yields Uri.AbsoluteUri; relative input keeps its own
  * path text and fragment (portal navigation may prefix the result with "../").
  */
-function rebuild(url, mutate, relativeResolution) {
+function rebuild(url, mutate) {
   if (url == null) return null;
   const text = String(url);
   const hashIndex = text.indexOf('#');
@@ -484,7 +475,8 @@ function rebuild(url, mutate, relativeResolution) {
       const parsed = new URL(text);
       return `${parsed.origin}${parsed.pathname}${query}${parsed.hash}`;
     }
-    if (relativeResolution === 'root' && !path.startsWith('//')) {
+    // Recorded: a relative address resolves from the site root and loses its fragment.
+    if (!path.startsWith('//')) {
       const resolved = new URL(path || '/', 'http://localhost/');
       return `${resolved.pathname}${query}`;
     }
@@ -554,7 +546,7 @@ function toTitleCase(input, native = false) {
   });
 }
 /** Adxstudio SimpleHtmlFormatter (text_to_html). */
-function simpleHtml(input, linkify = true, lineBreak = '<br />') {
+function simpleHtml(input, linkify) {
   let text = htmlEncode(input);
   if (linkify)
     text = text.replace(/http(s?):\/\/\S+[/\p{L}\p{Mn}\p{Nd}\p{Pc}]/giu, (match) => {
@@ -568,7 +560,7 @@ function simpleHtml(input, linkify = true, lineBreak = '<br />') {
   return text
     .split(/\r\n\r\n|\n\n/)
     .filter((block) => block !== '')
-    .map((block) => `<p>${block.replaceAll('\r\n', lineBreak).replaceAll('\n', lineBreak)}</p>`)
+    .map((block) => `<p>${block.replaceAll('\r\n', '<br>').replaceAll('\n', '<br>')}</p>`)
     .join('');
 }
 /** Adxstudio FileSize.ToString(precision). */
@@ -733,11 +725,10 @@ const argumentMismatch = (filter, input, operand) =>
     `The filter ${filter} does not take a ${netTypeName(input)} with a ${netTypeName(operand)}.`,
   );
 
-function validateObservedTimes(input, operand) {
-  const stringArray = Array.isArray(input) && input.length > 0 && input.every((item) => typeof item === 'string');
-  if ((numberKind(input) === 'int' && typeof operand === 'string') || (stringArray && numberKind(operand) === 'int'))
-    throw argumentMismatch('times', input, operand);
-  if (stringArray && numberKind(operand) === 'decimal')
+function refuseStringArrayTimes(input, operand) {
+  if (!Array.isArray(input) || input.length === 0 || !input.every((item) => typeof item === 'string')) return;
+  if (numberKind(operand) === 'int') throw argumentMismatch('times', input, operand);
+  if (numberKind(operand) === 'decimal')
     throw new LiquidError(
       "Unable to cast object of type 'System.String[]' to type 'System.IConvertible'.",
       'System.InvalidCastException',
@@ -750,8 +741,7 @@ export function createFilters(host = {}) {
   const clock = clockFunction(host.clock ?? systemClock);
   // Recorded 2026-12-24, two runs, for plus, minus, times, divided_by and modulo: an integer takes no text.
   const refuseText = (filter, input, operand) => {
-    if (host.filterErrors === 'observed' && numberKind(input) === 'int' && typeof operand === 'string')
-      throw argumentMismatch(filter, input, operand);
+    if (numberKind(input) === 'int' && typeof operand === 'string') throw argumentMismatch(filter, input, operand);
   };
   const filters = {
     // ---- DotLiquid StandardFilters (DotLiquid20)
@@ -879,9 +869,6 @@ export function createFilters(host = {}) {
         .sort((x, y) => sortCompare(value(x.item), value(y.item), characters) || x.index - y.index)
         .map((entry) => entry.item);
     },
-    sort_natural(input, property) {
-      return filters.sort.call(this, input, property);
-    },
     async map(input, property) {
       const list = asEnumerable(input);
       if (list == null) return null;
@@ -931,9 +918,7 @@ export function createFilters(host = {}) {
     },
     newline_to_br: (input) => {
       const s = asString(input);
-      return isNullOrWhiteSpace(s)
-        ? s
-        : s.replace(/(\r?\n)/g, (newline) => (host.htmlVoidSerialization === 'html' ? '<br>' : '<br />') + newline);
+      return isNullOrWhiteSpace(s) ? s : s.replace(/\r?\n/g, '<br>$&');
     },
     date(input, format) {
       if (input == null) return null;
@@ -967,34 +952,25 @@ export function createFilters(host = {}) {
     },
     minus(input, operand) {
       refuseText('minus', input, operand);
-      if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'int')
-        throw argumentMismatch('minus', input, operand);
-      if (host.filterErrors === 'observed' && typeof input === 'string' && numberKind(operand) === 'decimal')
+      if (typeof input === 'string' && numberKind(operand) === 'int') throw argumentMismatch('minus', input, operand);
+      if (typeof input === 'string' && numberKind(operand) === 'decimal')
         return mathOperation(toNetDecimal(input), operand, 'subtract');
       return mathOperation(input, operand, 'subtract');
     },
     times(input, operand) {
       refuseText('times', input, operand);
-      if (host.timesDispatch === 'observed') {
-        if (numberKind(input) === 'decimal' && typeof operand === 'string')
-          return mathOperation(input, toNetDecimal(operand), 'multiply');
-        validateObservedTimes(input, operand);
-      }
-      // An observed portal can opt into decimal string conversion without changing
-      // the pinned DotLiquid20 string repetition and operator contracts elsewhere.
-      if (host.decimalStringMultiply === 'convert' && typeof input === 'string' && numberKind(operand) === 'decimal')
+      if (numberKind(input) === 'decimal' && typeof operand === 'string')
+        return mathOperation(input, toNetDecimal(operand), 'multiply');
+      refuseStringArrayTimes(input, operand);
+      // Recorded: the portal converts a text that it multiplies by a decimal. A whole number repeats the text.
+      if (typeof input === 'string' && numberKind(operand) === 'decimal')
         return mathOperation(toNetDecimal(input), operand, 'multiply');
       if (typeof input === 'string' && numberKind(operand) && numberKind(operand) !== 'decimal')
         return Array.from({ length: Math.max(0, Number(operand)) }, () => input);
       return mathOperation(input, operand, 'multiply');
     },
     divided_by(input, operand) {
-      if (
-        host.filterErrors === 'observed' &&
-        numberKind(input) === 'int' &&
-        numberKind(operand) === 'int' &&
-        asInt(operand) === 0
-      )
+      if (numberKind(input) === 'int' && numberKind(operand) === 'int' && asInt(operand) === 0)
         throw withReason(
           new LiquidError(
             'Exception has been thrown by the target of an invocation.',
@@ -1004,7 +980,6 @@ export function createFilters(host = {}) {
         );
       refuseText('divided_by', input, operand);
       if (
-        host.filterErrors === 'observed' &&
         numberKind(input) &&
         toNumber(input) !== 0 &&
         (numberKind(input) === 'decimal' || numberKind(operand) === 'decimal') &&
@@ -1166,7 +1141,7 @@ export function createFilters(host = {}) {
     batch(input, batchSize) {
       const list = asEnumerable(input) ?? [];
       const size = asInt(batchSize);
-      if (host.filterErrors === 'observed' && numberKind(batchSize) === 'int' && size <= 0)
+      if (numberKind(batchSize) === 'int' && size <= 0)
         throw new LiquidError(
           'Value must be positive and non-zero.\r\nParameter name: size',
           'System.ArgumentOutOfRangeException',
@@ -1210,16 +1185,10 @@ export function createFilters(host = {}) {
     },
     async then_by(input, key, direction = 'asc') {
       if (!(input instanceof OrderedList)) {
-        const stringArray =
-          host.filterErrors === 'observed' &&
-          Array.isArray(input) &&
-          input.length > 0 &&
-          input.every((item) => typeof item === 'string');
-        let type;
-        if (host.filterErrors === 'observed' && Array.isArray(input) && input.length === 0)
+        let type = netTypeName(input);
+        if (Array.isArray(input) && input.length === 0)
           type = 'System.Linq.Enumerable+WhereArrayIterator`1[System.Object]';
-        else if (stringArray) type = 'System.String[]';
-        else type = netTypeName(input);
+        else if (Array.isArray(input) && input.every((item) => typeof item === 'string')) type = 'System.String[]';
         throw new LiquidError(
           `Object of type '${type}' cannot be converted to type 'System.Linq.IOrderedEnumerable\`1[System.Object]'.`,
           'System.ArgumentException',
@@ -1279,7 +1248,11 @@ export function createFilters(host = {}) {
     category_number(input, categoryNumber) {
       return host.knowledge?.categoryNumber ? host.knowledge.categoryNumber(input, asString(categoryNumber)) : input;
     },
-    related: (input) => input,
+    related(input, categoryIdString, pageSize) {
+      return host.knowledge?.related
+        ? host.knowledge.related(input, asString(categoryIdString), asInt(pageSize))
+        : input;
+    },
     top: (input) => input,
     recent: (input) => input,
     popular: (input) => input,
@@ -1372,12 +1345,14 @@ export function createFilters(host = {}) {
       return simpleHtml(
         s,
         arguments.length > 1 ? linkifyUrls !== false && linkifyUrls !== 'false' : true, // NOSONAR: window and globalThis are compared deliberately
-        host.htmlVoidSerialization === 'html' ? '<br>' : '<br />',
       );
     },
+    // A text that is percent-encoded already, as a whole and the way this filter writes it, stays as it is: `%22` and `a+b`,
+    // but not `%20`, for which the filter writes `+` (parity/cases/portal-dataverse-query/upstream-request-conditions.json).
     url_escape: (input) => {
       const s = asString(input);
-      return s == null ? null : webUrlEncode(s);
+      if (s == null) return null;
+      return webUrlEncode(webUrlDecode(s)) === s ? s : webUrlEncode(s);
     },
     xml_escape: (input) => {
       const s = asString(input);
@@ -1386,8 +1361,7 @@ export function createFilters(host = {}) {
     html_safe_escape: (input) => {
       const s = asString(input);
       if (s == null) return null;
-      const sanitized = sanitizeHtml(s, host);
-      return host.htmlVoidSerialization === 'html' ? htmlVoidSerialization(sanitized) : sanitized;
+      return htmlVoidSerialization(sanitizeHtml(s, host));
     },
 
     // ---- Adxstudio NumberFormatFilters (en-US without a culture argument)
@@ -1423,33 +1397,27 @@ export function createFilters(host = {}) {
       const name = asString(parameterName);
       if (isNullOrWhiteSpace(name)) return target;
       const text = value == null ? '' : formatItem(value);
-      return rebuild(
-        target,
-        (pairs) => {
-          const existing = pairs.filter(([key]) => key != null && key.toLowerCase() === name.toLowerCase());
-          if (existing.length) {
-            const first = pairs.indexOf(existing[0]);
-            const remaining = pairs.filter((pair) => !existing.includes(pair));
-            remaining.splice(first - pairs.slice(0, first).filter((pair) => existing.includes(pair)).length, 0, [
-              existing[0][0],
-              text,
-            ]);
-            return remaining;
-          }
-          return [...pairs, [name, text]];
-        },
-        host.relativeQueryResolution,
-      );
+      return rebuild(target, (pairs) => {
+        const existing = pairs.filter(([key]) => key != null && key.toLowerCase() === name.toLowerCase());
+        if (existing.length) {
+          const first = pairs.indexOf(existing[0]);
+          const remaining = pairs.filter((pair) => !existing.includes(pair));
+          remaining.splice(first - pairs.slice(0, first).filter((pair) => existing.includes(pair)).length, 0, [
+            existing[0][0],
+            text,
+          ]);
+          return remaining;
+        }
+        return [...pairs, [name, text]];
+      });
     },
     remove_query(url, parameterName) {
       const target = asString(url);
       if (target == null) return null;
       const name = asString(parameterName);
       if (isNullOrWhiteSpace(name)) return target;
-      return rebuild(
-        target,
-        (pairs) => pairs.filter(([key]) => key == null || key.toLowerCase() !== name.toLowerCase()),
-        host.relativeQueryResolution,
+      return rebuild(target, (pairs) =>
+        pairs.filter(([key]) => key == null || key.toLowerCase() !== name.toLowerCase()),
       );
     },
     base(url) {
@@ -1473,14 +1441,8 @@ export function createFilters(host = {}) {
       return urlPart(url, this, (u) => portOf(u));
     },
     path_and_query(url) {
-      // UrlBuilder.PathWithQueryString re-encodes the query through QueryStringCollection.
-      return urlPart(
-        url,
-        this,
-        (u) =>
-          u.pathname +
-          buildQuery(queryPairs(u.search + (host.pathAndQueryFragment === 'query' && u.search ? u.hash : ''))),
-      );
+      // UrlBuilder.PathWithQueryString re-encodes the query through QueryStringCollection. Recorded: with the fragment.
+      return urlPart(url, this, (u) => u.pathname + buildQuery(queryPairs(u.search + (u.search ? u.hash : ''))));
     },
     scheme(url) {
       return urlPart(url, this, (u) => u.protocol.replace(/:$/, ''));
@@ -1506,7 +1468,6 @@ export function createFilters(host = {}) {
       return options.length ? options : null;
     },
   };
-  if (host.filterRegistration === 'observed') delete filters.sort_natural;
   return filters;
 }
 function isConvertibleForNumber(value) {

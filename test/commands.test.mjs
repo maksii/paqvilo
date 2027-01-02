@@ -576,7 +576,7 @@ test(
     assert.equal(report.inEffect.browser.profileMode, 'named');
     assert.equal(report.inEffect.browser.userDataDir, null);
     assert.deepEqual(report.inEffect.browser.profileInfo, {
-      kind: 'named',
+      kind: 'toolkit',
       name: 'team-work',
       channel: 'chrome',
       userDataDir: path.join(fx.dir, '.paqvilo', 'profiles', 'named', 'chrome', 'team-work'),

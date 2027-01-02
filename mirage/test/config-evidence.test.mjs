@@ -61,7 +61,7 @@ function portalFolder(t) {
 }
 
 for (const [key, value] of Object.entries({
-  observed: { webApiCountSegment: 'select-error' },
+  observed: { loginPath: '/login' },
   platform: { QueryLinkEntityLimit: 75 },
 }))
   for (const evidence of [undefined, 'x', TEXT])
@@ -178,10 +178,12 @@ test('doctor reports the texts of a catalogue and of its project file; readiness
   const project = path.join(directory, 'project.json');
   const portal = portalFolder(t);
   const report = async (evidence, linked) => {
-    const mirage = { port: 0, ...(linked ? { project } : { platform: platformWith(evidence) }) };
+    // A declared data model, so that the finding about an undeclared one stays out.
+    const dataModel = 'standard';
+    const mirage = { port: 0, dataModel, ...(linked ? { project } : { platform: platformWith(evidence) }) };
     const site = { source: portal, environments: { dev: 'https://portal.example.com' }, mirage };
     fs.writeFileSync(config, JSON.stringify({ sites: { contoso: site } }));
-    const portals = [{ id: 'web', path: portal, platform: platformWith(evidence) }];
+    const portals = [{ id: 'web', path: portal, dataModel, platform: platformWith(evidence) }];
     fs.writeFileSync(project, JSON.stringify({ version: 2, portals, solutions: [] }));
     const doctor = await collectDoctor({ config, site: 'contoso', mirage: true }, { processEnv: {} });
     const checked = await readyProject(directory, { config, processEnv: {} });
@@ -245,12 +247,11 @@ test('the texts of a site are reported beside those of its project file, each on
   fs.writeFileSync(path.join(directory, 'app.json'), JSON.stringify(project));
   const site = { source, environments: { dev: 'https://portal.example.com' }, mirage };
   fs.writeFileSync(config, JSON.stringify({ sites: { contoso: site } }));
-  // preflight takes a site or a project file, so with --site it checks the site alone.
-  const expected = { preflight: [['observed']], inspect: [['observed'], ['platform']] };
-  for (const command of Object.keys(expected)) {
+  // Both read the project file that the site links, as a start does.
+  for (const command of ['preflight', 'inspect']) {
     const args = [CLI, 'mirage', command, '--config', config, '--site', 'contoso', '--json'];
     const { stdout } = await promisify(execFile)(process.execPath, args, { cwd: directory });
     const places = unused(JSON.parse(stdout).diagnostics).map((finding) => finding.places);
-    assert.deepEqual(places.sort(), expected[command], command);
+    assert.deepEqual(places.sort(), [['observed'], ['platform']], command);
   }
 });

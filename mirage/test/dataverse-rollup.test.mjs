@@ -321,7 +321,7 @@ test('CalculateRollupField on an unsupported definition answers state 2 and repo
 
 test("a child write keeps the parent's ETag and runs no Update step or committed event on the parent", async (t) => {
   const { request, json, store, api } = await setup(t);
-  // A parent created through the API carries a versionnumber, so its ETag is that version (seed rows hash their content).
+  // A parent created through the API carries a versionnumber, so its ETag is that version.
   const parent = await json(await request('POST', '/x_parents', { x_name: 'Created parent' }), 201);
   const PARENT = parent.x_parentid;
   const etag = parent['@odata.etag'];

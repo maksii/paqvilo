@@ -290,3 +290,16 @@ export const TIME_ZONE_IDS = Object.freeze([
   [304, 'Volgograd Standard Time', 'Europe/Volgograd'],
   [305, 'Yukon Standard Time', 'America/Whitehorse'],
 ]);
+
+/** The time zone code of Coordinated Universal Time. */
+export const UTC_CODE = 92;
+const bareId = (value) =>
+  String(value?.id ?? value ?? '')
+    .replace(/[{}]/g, '')
+    .toLowerCase();
+
+/** The time zone code of a user: usersettings.timezonecode, UTC for a user without a row, as an application user is. */
+export function userTimeZoneCode(store, userId) {
+  const settings = store.tableRows?.('usersettings')?.find((row) => bareId(row.systemuserid) === bareId(userId));
+  return Number(settings?.timezonecode ?? UTC_CODE);
+}

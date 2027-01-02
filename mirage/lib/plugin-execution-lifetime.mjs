@@ -10,6 +10,8 @@ const executions = new AsyncLocalStorage();
 const storeViews = new WeakMap();
 /** What the running operation on a record object keeps between its plug-in stages (exported-plugins.mjs). */
 export const executionFrames = new WeakMap();
+/** The cases chosen for the record object of the running operation, by step id (plugin-step-cases.mjs). */
+export const stepChoices = new WeakMap();
 const guardedValues = new WeakMap();
 
 // Internal SDK adapters unwrap only after checking the exposed invocation scope.

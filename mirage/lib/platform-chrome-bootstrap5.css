@@ -1,0 +1,421 @@
+/* Toolkit-authored: what only the preform bundle of a Bootstrap 5 site has, or has with another value than that of a
+   Bootstrap 3 site. Much of it keeps names and measures of Bootstrap 3 that the platform's markup still uses. Served
+   after platform-chrome.css on a Bootstrap 5 site; captured styles replace both. */
+body {
+  color: #666;
+}
+label {
+  font-weight: 700;
+}
+a {
+  text-decoration: none;
+}
+a:hover,
+a:focus {
+  color: #0f3cc3;
+  text-decoration: underline;
+}
+a:is(.page-link, [role='button'], [role='menuitem'], .list-group-item):hover,
+a.list-group-item:focus,
+.btn:is(:hover, :focus) {
+  text-decoration: none;
+}
+.btn:focus {
+  outline: 5px auto -webkit-focus-ring-color;
+  outline-offset: -2px;
+  box-shadow: none;
+}
+a.list-group-item.active:is(:hover, :focus) {
+  background-color: #0d6efd;
+  color: #fff;
+}
+:is(a, button).list-group-item:is(:hover, :focus) {
+  background-color: #f5f5f5;
+  color: #555;
+}
+.list-group-item:last-child {
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+}
+html[dir] li a.dropdown-item {
+  margin-inline-start: 0 !important;
+}
+.dropdown-item > a {
+  color: #000;
+  text-decoration: none;
+}
+.dropdown-menu > li > a:is(:hover, :focus) {
+  padding: 3px 20px;
+}
+.dropdown-menu > .active > a,
+.dropdown-menu > .active > a:is(:hover, :focus) {
+  padding: 2px 18px;
+  border: 2px solid rgba(0, 0, 0, 0.15);
+}
+.nav > li > a {
+  position: relative;
+  display: block;
+}
+#filterDropdownId a.dropdown-toggle {
+  padding: 10px 15px;
+}
+:is(h1, h2, h3, h4, h5, h6),
+:is(.h1, .h2, .h3, .h4, .h5, .h6) {
+  font-family: 'Segoe UI Light', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-weight: 500;
+  line-height: 1.1;
+  color: #232222;
+}
+h1,
+.h1 {
+  font-size: 45px;
+}
+:is(h1, h2, h3, h4, h5, h6) small,
+:is(.h1, .h2, .h3, .h4, .h5, .h6) small,
+:is(h1, h2, h3, h4, h5, h6) .small,
+:is(.h1, .h2, .h3, .h4, .h5, .h6) .small {
+  font-size: 65%;
+  font-weight: 400;
+  line-height: 1;
+  color: #555;
+}
+legend {
+  display: block;
+  width: 100%;
+  margin-bottom: 20px;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px solid #e5e5e5;
+  color: #333;
+  font-size: 21px;
+  line-height: inherit;
+}
+h3.form-subgrid-heading {
+  font-family: 'Segoe UI', 'Helvetica Neue', Helvetica, Arial, sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.5;
+}
+/* A section of a page keeps the widths of Bootstrap's container, which .row > * would otherwise stretch. */
+@media (min-width: 576px) {
+  .row.sectionBlockLayout > .container {
+    max-width: 540px;
+  }
+}
+@media (min-width: 768px) {
+  .row.sectionBlockLayout > .container {
+    max-width: 720px;
+  }
+}
+@media (min-width: 992px) {
+  .row.sectionBlockLayout > .container {
+    max-width: 960px;
+  }
+}
+@media (min-width: 1200px) {
+  .row.sectionBlockLayout > .container {
+    max-width: 1140px;
+  }
+}
+@media (min-width: 1400px) {
+  .row.sectionBlockLayout > .container {
+    max-width: 1320px;
+  }
+}
+.page-header {
+  margin: 40px 0 20px;
+  padding-bottom: 9px;
+  border-bottom: 1px solid #eee;
+}
+.breadcrumb {
+  margin-bottom: 20px;
+  padding: 8px 15px;
+  border-radius: 4px;
+  list-style: none;
+}
+.card,
+.list-group {
+  margin-bottom: 20px;
+}
+.card {
+  border-radius: 4px;
+}
+.card > .list-group {
+  margin-bottom: 0;
+}
+.card-header {
+  padding: 10px 15px;
+  border-bottom: 1px solid transparent;
+}
+.card-header:first-child,
+.list-group:is(:first-child, :last-child) {
+  border-radius: 0;
+}
+.card-header :is(h1, h2, h3, h4),
+.content-panel > .card-header :is(h1, h2, h3, h4, h5, h6) {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+.content-panel > .card-header img {
+  vertical-align: baseline;
+}
+.portal-card-default,
+.portal-card-default > .card-header {
+  border-color: #eee;
+}
+.portal-card-default > .card-header {
+  background-color: #f5f5f5;
+  color: #333;
+}
+.alert p:last-child,
+.content-panel .card-body p:last-child,
+.content-panel .card-body > .alert:last-child {
+  margin-bottom: 0;
+}
+.well {
+  min-height: 20px;
+  margin-bottom: 20px;
+  padding: 19px;
+  border: 1px solid #e3e3e3;
+  border-radius: 4px;
+  background-color: #f5f5f5;
+  box-shadow: inset 0 1px 1px rgba(0, 0, 0, 0.05);
+}
+.thumbnail {
+  display: block;
+  padding: 9px;
+  border: 1px solid #ddd;
+  border-radius: 4px;
+  background-color: #fff;
+  color: #333;
+  line-height: 1.42857;
+}
+.badge {
+  float: right;
+  min-width: 13px;
+  padding: 3px 7px;
+  border-radius: 10px;
+  background-color: #777;
+  font-size: 13px;
+}
+p > .label.label-info {
+  padding: 0.2em 0.6em 0.3em;
+  border-radius: 0.25em;
+  background-color: #31708f;
+  color: #fff;
+  font-size: 75%;
+  font-weight: 700;
+  line-height: 1;
+  text-align: center;
+}
+.btn-close {
+  float: right;
+  background: 0 0;
+  color: #000;
+  font-size: 21px;
+  font-weight: 700;
+  line-height: 0;
+  text-shadow: 0 1px 0 #fff;
+  opacity: 0.6;
+}
+.btn-close:is(:hover, :focus) {
+  background-color: transparent;
+  box-shadow: none;
+  color: #000;
+  text-decoration: none;
+  cursor: pointer;
+  opacity: 0.5;
+}
+.alert > .btn-close:focus {
+  outline: 1px auto -webkit-focus-ring-color;
+}
+.btn:is(:focus, :focus-visible) {
+  outline: 5px auto -webkit-focus-ring-color;
+  outline-offset: -2px;
+  box-shadow: none;
+}
+/* Without this the download and create buttons of a list have Bootstrap 5's light blue. */
+.btn-info {
+  border-color: #31708f;
+  background-color: #31708f;
+  color: #fff;
+}
+.btn-info:is(:hover, :focus) {
+  border-color: #214c61;
+  background-color: #245269;
+  color: #fff;
+}
+/* Without this a default button has no frame: Bootstrap 5 has no such class. */
+.btn-default {
+  border-color: #2f5fef;
+  background-color: #fff;
+  color: #2f5fef;
+}
+.btn-default:is(:hover, :focus) {
+  border-color: #1040d1;
+  background-color: #e6e6e6;
+  color: #2f5fef;
+}
+.btn.btn-default:is(.clearlookupfield, .launchentitylookup) {
+  line-height: 1.72;
+}
+input#btnCloseMessage {
+  padding-top: 0;
+  background-color: #fff;
+}
+
+/* Form controls. */
+.input-group {
+  align-items: flex-start;
+}
+.input-group-addon,
+.input-group-addon.active {
+  padding: 6px 12px;
+  border: 1px solid #ccc;
+  border-radius: 0;
+  background-color: #eee;
+  color: #555;
+  font-size: 15px;
+  font-weight: 400;
+  line-height: 1.1;
+  text-align: center;
+}
+.crmEntityFormView .input-group .form-control {
+  z-index: 2;
+}
+:is(.checkbox, .radio) label {
+  min-height: 20px;
+  margin-bottom: 0;
+  padding-left: 20px;
+  font-weight: 400;
+  cursor: pointer;
+}
+input[type='checkbox'],
+input[type='radio'] {
+  margin: 5.5px 0 0;
+  line-height: normal;
+}
+.checkbox input[type='checkbox'],
+.radio input[type='radio'] {
+  margin-left: -20px;
+}
+textarea,
+.textarea {
+  resize: both;
+}
+label.col-form-label.required {
+  word-break: break-all;
+}
+label.col-form-label.required:before {
+  content: '* ';
+  color: red;
+  white-space: nowrap;
+}
+@media (min-width: 768px) {
+  .col-form-label {
+    text-align: right;
+  }
+}
+html[dir] .crmEntityFormView .cell div.table-info div.validators {
+  float: inline-start;
+}
+
+/* Multistep progress. */
+ol.progress {
+  height: auto;
+  margin-bottom: 20px;
+}
+/* A completed step. */
+.progress .text-muted {
+  color: #000 !important;
+}
+ol.progress li span.fa-check {
+  padding-left: 10px;
+}
+div.progress-numeric {
+  height: fit-content;
+}
+ol.progress.list-group.top {
+  font-size: 18px;
+}
+html[dir] ol.progress:is(.top, .bottom) {
+  display: flex;
+  flex-direction: row;
+}
+@media (min-width: 768px) and (max-width: 991.98px) {
+  div:is(.div-right, .progress.right, .progress-numeric.right) {
+    position: relative;
+    left: 75%;
+  }
+}
+@media (max-width: 767px) {
+  ol.progress:is(.top, .bottom) {
+    display: flex !important;
+    flex-direction: column !important;
+  }
+  ol.progress.list-group:is(.left, .right) {
+    flex-direction: row;
+  }
+  html[dir] ol.progress:is(.left, .right) li {
+    display: flex;
+    flex-direction: row;
+  }
+  .page-header > .float-end {
+    float: none !important;
+    margin: 0 0 20px !important;
+  }
+}
+/* Bootstrap 5 gives no height to a control; the one of the shared sheet is for a page without Bootstrap. */
+:where(.crmEntityFormView .form-control.readonly, .form-readonly .form-control) {
+  height: auto;
+}
+.crmEntityFormView .cell.crmquickform-cell .table-info {
+  color: #333;
+}
+/* The frame of the calendar is the site's .dropdown-menu, which has no shadow in Bootstrap 5. */
+:where(.bootstrap-datetimepicker-widget) {
+  box-shadow: none;
+}
+a.thumbnail:is(.active, :hover, :focus) {
+  border-color: #337ab7;
+}
+a.active:is(:hover, :focus) {
+  text-decoration: none;
+}
+.navbar-nav > li > a {
+  padding-top: 14.5px;
+  line-height: 21px;
+}
+.input-group-addon:focus-visible {
+  outline: 1px auto -webkit-focus-ring-color;
+}
+button.navbar-toggler {
+  margin-top: 8px;
+  margin-right: 15px;
+  margin-bottom: 8px;
+}
+.navbar-dark .navbar-toggler:is(:hover, :focus) {
+  background-color: #333;
+}
+.navbar-collapse.show {
+  overflow-y: auto;
+}
+.navbar-brand {
+  align-items: center;
+}
+@media (min-width: 1200px) {
+  .navbar-brand {
+    display: flex !important;
+  }
+}
+.dropdown-divider {
+  border-color: #e5e5e5;
+}
+@media (max-width: 1199px) {
+  .dropdown-divider {
+    border-color: #fff;
+  }
+}
+.dropdown-item.active > a {
+  color: #fff;
+}

@@ -2,9 +2,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateClrDescriptor } from '../../lib/plugin-clr.mjs';
 import { systemLink } from '../../lib/system-link.mjs';
+import { clrHostFileName, clrRuntime } from '../../lib/clr-toolchain.mjs';
 
 const proxyAssembly = 'Microsoft.Crm.Sdk.Proxy.dll';
-const hostAssembly = 'paqvilo-plugin-host.exe';
+const hostAssembly = clrHostFileName(clrRuntime());
 const fixtureError = (message) => new Error(`Invalid prepared CLR fixture mapping: ${message}`);
 const pathKey = (value) => (process.platform === 'win32' ? value.toLowerCase() : value);
 

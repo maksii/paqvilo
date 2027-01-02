@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../server.mjs';
+import { DataStore } from '../lib/data.mjs';
 import { nativeFormControlIds } from '../lib/native-postback.mjs';
 import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 
@@ -50,56 +51,87 @@ async function writeLocaleFixture(root, source) {
   }
 }
 
-for (const liquidFetchExecution of ['eager', 'lazy-query-drop'])
-  test(`${liquidFetchExecution} Liquid reads use the request LCID and the exact selected Knowledge locale join`, async (t) => {
-    const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'liquid-dataverse-locale-'));
-    ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
-    await writeLocaleFixture(root, template);
-    const app = await createSimulator({
-      sourceDir: path.join(root, 'site'),
-      solutionRoots: [path.join(root, 'solution')],
-      projectRoot: root,
-      watch: false,
-      observed: { liquidFetchExecution, evidence: 'Invented language fixture for local execution in both modes' },
-      initial: {
-        mappings: {
-          knowledgearticle: { entitySet: 'knowledgearticles', idColumn: 'knowledgearticleid', nameColumn: 'title' },
-          languagelocale: { entitySet: 'languagelocales', idColumn: 'languagelocaleid', nameColumn: 'code' },
-        },
-        tables: {
-          locale_item: [{ locale_itemid: ITEM, item_choice: 1 }],
-          knowledgearticle: [
-            { knowledgearticleid: 'article-en', languagelocaleid: ENGLISH, title: 'English article' },
-            { knowledgearticleid: 'article-fr', languagelocaleid: FRENCH, title: 'French article' },
-          ],
-          languagelocale: [
-            { languagelocaleid: ENGLISH, code: 'en-US' },
-            { languagelocaleid: FRENCH, code: 'fr-FR' },
-          ],
-        },
-        permissions: ['locale_item', 'knowledgearticle'].map((entity) => ({
-          id: entity,
-          entity,
-          scope: 'global',
-          operations: ['read'],
-        })),
+test('Liquid reads use the request LCID and the exact selected Knowledge locale join', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'liquid-dataverse-locale-'));
+  ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
+  await writeLocaleFixture(root, template);
+  const app = await createSimulator({
+    sourceDir: path.join(root, 'site'),
+    solutionRoots: [path.join(root, 'solution')],
+    projectRoot: root,
+    watch: false,
+    initial: {
+      mappings: {
+        knowledgearticle: { entitySet: 'knowledgearticles', idColumn: 'knowledgearticleid', nameColumn: 'title' },
+        languagelocale: { entitySet: 'languagelocales', idColumn: 'languagelocaleid', nameColumn: 'code' },
       },
-    });
-    ownedFixture(t).add(() => app.close());
-    assert.equal(app.store.tableRows('locale_item').length, 1, 'the invented item is present before rendering');
-    for (const [language, choice, article] of [
-      ['en-US', 'Approved', 'English article'],
-      ['fr-FR', 'Approuvé', 'French article'],
-    ]) {
-      const response = await fetch(`${app.url}/${language}/`);
-      assert.equal(response.status, 200);
-      const html = await response.text();
-      const value = (id) => new RegExp(`<section id="${id}">([^<]*)</section>`).exec(html)?.[1];
-      assert.equal(value('fetch'), `1:${choice}`, `${language}\n${html.match(/<section[^>]*>[^<]*<\/section>/g)}`);
-      assert.equal(value('entity'), choice);
-      assert.equal(value('articles'), article);
-    }
+      tables: {
+        locale_item: [{ locale_itemid: ITEM, item_choice: 1 }],
+        knowledgearticle: [
+          { knowledgearticleid: 'article-en', languagelocaleid: ENGLISH, title: 'English article' },
+          { knowledgearticleid: 'article-fr', languagelocaleid: FRENCH, title: 'French article' },
+        ],
+        languagelocale: [
+          { languagelocaleid: ENGLISH, code: 'en-US' },
+          { languagelocaleid: FRENCH, code: 'fr-FR' },
+        ],
+      },
+      permissions: ['locale_item', 'knowledgearticle'].map((entity) => ({
+        id: entity,
+        entity,
+        scope: 'global',
+        operations: ['read'],
+      })),
+    },
   });
+  ownedFixture(t).add(() => app.close());
+  assert.equal(app.store.tableRows('locale_item').length, 1, 'the invented item is present before rendering');
+  for (const [language, choice, article] of [
+    ['en-US', 'Approved', 'English article'],
+    ['fr-FR', 'Approuvé', 'French article'],
+  ]) {
+    const response = await fetch(`${app.url}/${language}/`);
+    assert.equal(response.status, 200);
+    const html = await response.text();
+    const value = (id) => new RegExp(`<section id="${id}">([^<]*)</section>`).exec(html)?.[1];
+    assert.equal(value('fetch'), `1:${choice}`, `${language}\n${html.match(/<section[^>]*>[^<]*<\/section>/g)}`);
+    assert.equal(value('entity'), choice);
+    assert.equal(value('articles'), article);
+  }
+});
+
+test('the selected Knowledge locale matches a stored tag in another case but not another region', async (t) => {
+  const tags = ['en-us', 'en-GB', 'en', null];
+  const store = await new DataStore({
+    state: {
+      settings: { collation: 'CS_AS' },
+      mappings: {
+        knowledgearticle: { entitySet: 'knowledgearticles', idColumn: 'knowledgearticleid' },
+        languagelocale: { entitySet: 'languagelocale', idColumn: 'languagelocaleid' },
+      },
+      tables: {
+        knowledgearticle: tags.map((title, i) => ({
+          knowledgearticleid: 'article-' + i,
+          languagelocaleid: 'language-' + i,
+          title,
+        })),
+        languagelocale: tags.map((code, i) => ({ languagelocaleid: 'language-' + i, code })),
+      },
+      permissions: [{ id: 'articles', entity: 'knowledgearticle', scope: 'global', operations: ['read'] }],
+    },
+  }).init();
+  t.after(() => store.closeRecordStorage());
+  const xml = `<fetch><entity name="knowledgearticle"><attribute name="title"/>
+    <link-entity name="languagelocale" from="languagelocaleid" to="languagelocaleid">
+      <filter><condition attribute="code" operator="eq" value="en-US"/></filter>
+    </link-entity></entity></fetch>`;
+  const selected = { platformLanguageCode: 'en-US' };
+  const titles = (query, options) => store.fetchXml(query, {}, options).entities.map((row) => row.title);
+  assert.deepEqual(titles(xml, selected), ['en-us']);
+  assert.deepEqual(titles(xml), []);
+  assert.deepEqual(titles(xml.replace('en-US', 'en-us'), selected), []);
+  assert.deepEqual(titles(xml.replace('<filter>', '<attribute name="code"/><filter>'), selected), []);
+});
 
 // @test-kind contract: local Liquid, signed grids and native forms use published labels for an API-created global choice column
 test('Liquid, a signed grid and native forms use an API-created global choice', async (t) => {
@@ -177,7 +209,6 @@ test('Liquid, a signed grid and native forms use an API-created global choice', 
     projectRoot: root,
     watch: false,
     observed: {
-      liquidFetchExecution: 'lazy-query-drop',
       nativeFormTransport: 'postback',
       evidence: 'Invented local global choice fixture',
     },

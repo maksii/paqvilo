@@ -6,26 +6,34 @@ import { catalogueOptions, loadCatalogue, resolveConfig, mirageOnlySite, TOOL_RO
 import { OverlaySession } from '../session.mjs';
 import { GIT_MISSING_MESSAGE, gitMarkerExists } from '../git.mjs';
 import { mirageReadiness } from '../mirage-readiness.mjs';
-import { observedText } from '../../mirage/admin/observed-text.mjs';
+import { observedProfilesText, observedText, platformFactsText } from '../../mirage/admin/observed-text.mjs';
 import { stripByteOrderMark } from '../local-file.mjs';
 import { duplicateYamlDiagnostics } from '../yaml-diagnostics.mjs';
 import { scaffoldWarning } from '../project-check.mjs';
 import YAML from '../yaml-lazy.mjs';
 import { jsonErrorLocation } from '../json-diagnostics.mjs';
-import { validateAnalysisPolicy } from '../analysis/index.mjs';
+import { analysisRules, validateAnalysisPolicy } from '../analysis/index.mjs';
 import {
   analysisBudget,
   analysisFailure,
   analysisFindingLines,
   analysisOverview,
   analyzeConfigured,
+  isGate,
   printAnalysisCoverage,
   printAnalysisHeading,
   shownFindings,
   withLabelRoots,
 } from './analyze.mjs';
-import { parseAnalysisLimitOptions } from '../analysis/limits.mjs';
+import { reportAcceptedFindings, siteAcceptedFindings } from '../analysis/accepted.mjs';
+import { configuredAnalysisSources, readableProject } from '../analysis/project.mjs';
+import { configuredProfiles, settingsProfile } from '../analysis/settings-profile.mjs';
+import { acceptedText, describes } from '../../mirage/lib/accepted-findings.mjs';
+import { mainCheckoutFinding } from '../source-worktree.mjs';
+import { siteCorrections } from '../analysis/settings-corrections.mjs';
+import { hostedCorrectionsText } from '../hosted-corrections.mjs';
 import { reportEnvironments, sourceSelectionText } from '../source-reports.mjs';
+import { undeclaredEnvironmentProfiles } from '../environment-profiles.mjs';
 import { printable } from '../printable.mjs';
 import {
   atLeast,
@@ -137,22 +145,168 @@ export function inspectSourceYaml(sourceDir) {
   return diagnostics;
 }
 
-function addSourceReportDiagnostics(report, cfg, args) {
+function addFinding(report, finding) {
+  report.findings ??= [];
+  report.findings.push(finding);
+}
+
+/**
+ * Adds findings of a check that reports its warnings as text: an accepted one is a finding of the report with its entry,
+ * any other one is `textOf(finding)` in `list`.
+ */
+function addTextFindings(report, findings, accepted, list, textOf) {
+  const entries = accepted?.accept(findings) ?? new Map();
+  for (const finding of findings) {
+    const entry = entries.get(finding);
+    if (entry) addFinding(report, { ...finding, message: textOf(finding), accepted: entry });
+    else list.push(textOf(finding));
+  }
+  return entries;
+}
+
+function addSourceReportDiagnostics(report, cfg, args, accepted) {
   report.sourceDiagnostics = inspectSourceYaml(cfg.sourceDir);
-  report.sourcesReady = report.sourceDiagnostics.length === 0;
-  for (const item of report.sourceDiagnostics)
-    (args.mirage ? report.errors : report.warnings).push(
-      `Sources: ${path.relative(cfg.sourceDir, item.file).replaceAll('\\', '/')}:${item.line}: ${item.message}`,
-    );
+  const findings = report.sourceDiagnostics.map(({ code, file, line, column, message }) => ({
+    code,
+    severity: 'warning',
+    file: path.relative(cfg.sourceDir, file).replaceAll('\\', '/'),
+    line,
+    column,
+    message,
+  }));
+  const entries = addTextFindings(
+    report,
+    findings,
+    accepted,
+    args.mirage ? report.errors : report.warnings,
+    ({ file, line, message }) => `Sources: ${file}:${line}: ${message}`,
+  );
+  report.sourcesReady = findings.length === entries.size;
   report.ready = report.errors.length === 0;
 }
 
-function addProfileReportDiagnostics(report, cfg) {
+function addProfileReportDiagnostics(report, cfg, accepted) {
   report.profileDiagnostics = inspectExportProfiles(cfg.sourceDir, report.mirage.deploymentProfiles);
-  for (const item of report.profileDiagnostics)
-    report.warnings.push(
-      `Profiles: ${item.file}:${item.line}:${item.column}: ${item.message}${item.bound ? '' : ' (unbound)'}`,
-    );
+  addTextFindings(
+    report,
+    report.profileDiagnostics,
+    accepted,
+    report.warnings,
+    ({ file, line, column, message, bound }) =>
+      `Profiles: ${file}:${line}:${column}: ${message}${bound ? '' : ' (unbound)'}`,
+  );
+}
+
+/** Compares the source checkouts with the branches that the environment and the deployment profiles in use expect. */
+async function addSourceBranches(report, cfg, args, accepted) {
+  const project = readableProject(cfg);
+  const deploymentProfiles = configuredProfiles(cfg, project);
+  const { branchExpectations, checkSourceBranches, deploymentSourceFolders, pluginSourceFolders } =
+    await import('../../mirage/lib/source-branches.mjs');
+  // A named profile is the one that is judged. Otherwise the local runtime starts with the default profile, and the
+  // analysis reads the one that is named after the environment.
+  const profiles = args['deployment-profile']
+    ? [args['deployment-profile']]
+    : [deploymentProfiles?.default, settingsProfile(cfg, project)?.profile];
+  const expectations = branchExpectations({
+    environment: cfg.envName,
+    expectedBranch: cfg.expectedBranch,
+    deploymentProfiles,
+    profiles,
+  });
+  if (!expectations.length) return;
+  // Without its project file only the portal export of the site is known.
+  const allSources = Boolean(project) || !cfg.mirageConfig?.project;
+  const roots = allSources
+    ? configuredAnalysisSources(cfg)
+        .sourceRoots.filter(({ kind }) => kind !== 'project')
+        .map((root) => root.path)
+    : [cfg.sourceDir];
+  const folders = [
+    ...roots,
+    ...pluginSourceFolders(cfg.mirageConfig),
+    ...deploymentSourceFolders(deploymentProfiles, profiles, expectations),
+  ];
+  const { checkouts, findings } = await checkSourceBranches(folders, expectations, { allSources });
+  report.sourceBranches = checkouts;
+  const entries = accepted?.accept(findings) ?? new Map();
+  for (const finding of findings) {
+    const entry = entries.get(finding);
+    if (args.strict && !entry) {
+      report.errors.push({ ...finding, severity: 'error' });
+      report.ready = false;
+    } else addFinding(report, entry ? { ...finding, accepted: entry } : finding);
+  }
+}
+
+/** An environment that names a deployment profile nobody declares: a warning, and an error with --strict. */
+function addEnvironmentProfiles(report, catalogue, args, accepted) {
+  const findings = undeclaredEnvironmentProfiles(catalogue, report.site, args);
+  const entries = accepted?.accept(findings) ?? new Map();
+  for (const finding of findings) {
+    const entry = entries.get(finding);
+    if (args.strict && !entry) {
+      report.errors.push({ ...finding, severity: 'error' });
+      report.ready = false;
+    } else addFinding(report, entry ? { ...finding, accepted: entry } : finding);
+  }
+}
+
+/** A deployment profile that the comparison had to leave out: a warning, and an error of a run that is a gate. */
+function addProfilesNotCompared(report, args, accepted, failOn) {
+  const { error, findings = [] } = report.mirage?.profileComparison ?? {};
+  const code = 'PROFILE_NOT_COMPARED';
+  const found = error
+    ? [{ severity: 'warning', code, message: `The deployment profiles are not compared: ${error}` }]
+    : findings.filter((finding) => finding.code === code);
+  const entries = accepted?.accept(found) ?? new Map();
+  const gated = args.strict === true || ['warning', 'hint'].includes(failOn);
+  for (const finding of found) {
+    const entry = entries.get(finding);
+    if (gated && !entry) {
+      report.errors.push({ ...finding, severity: 'error' });
+      report.ready = false;
+    } else addFinding(report, entry ? { ...finding, accepted: entry } : finding);
+  }
+}
+
+/** Moves the accepted ones of the warnings that have no code of their own to the findings of the report. */
+function acceptWarnings(report, accepted) {
+  if (!accepted) return;
+  const listed = [[report, 'check_warning'], ...(report.mirage ? [[report.mirage, 'mirage_check_warning']] : [])];
+  for (const [owner, code] of listed) {
+    const findings = owner.warnings.map((message) => ({ code, severity: 'warning', message }));
+    owner.warnings = [];
+    addTextFindings(report, findings, accepted, owner.warnings, ({ message }) => message);
+  }
+  for (const [finding, entry] of accepted.accept(report.mirage?.findings ?? [])) finding.accepted = entry;
+}
+
+/**
+ * Whether the check that an entry is about ran. Without --lint-profiles the deployment profiles are read here for the
+ * entries that match nothing else, so that an entry is stale or not whichever way it names its finding.
+ */
+function checkRan(report, { sourceDir }) {
+  let unlisted = report.profileDiagnostics || !sourceDir ? [] : null;
+  return (entry) => {
+    if (analysisRules.some(({ id }) => id === entry.code)) return Boolean(report.analysis);
+    unlisted ??= inspectExportProfiles(sourceDir);
+    return !unlisted.some((finding) => describes(entry, finding));
+  };
+}
+
+/** What the accepted findings and the settings of the checkout add to a report once every check has run. */
+async function finishDoctorReport(report, cfg, args, accepted, failOn) {
+  if (cfg.mainCheckoutSources)
+    report.findings = [...(report.findings ?? []), ...cfg.mainCheckoutSources.map(mainCheckoutFinding)];
+  await addSourceBranches(report, cfg, args, accepted);
+  addProfilesNotCompared(report, args, accepted, failOn);
+  acceptWarnings(report, accepted);
+  reportAcceptedFindings(report, accepted, {
+    gated: args.strict === true || isGate(failOn, report.analysis?.failOnRules),
+    // An entry about a check that did not run is not stale.
+    isChecked: checkRan(report, cfg),
+  });
 }
 
 function addDuplicatePortWarnings(reports) {
@@ -183,7 +337,9 @@ function assembleDoctorReport(args, reports, catalogue) {
     ready,
     checks: [
       ...(args.mirage ? ['lense', 'sources', 'mirage'] : ['lense']),
-      ...(args['fail-on'] && args['fail-on'] !== 'none' ? ['analysis'] : []),
+      ...(isGate(args['fail-on'] ?? 'none') || reports.some(({ analysis }) => analysis?.failOnRules)
+        ? ['analysis']
+        : []),
     ],
     reports,
     ...(warning ? { warnings: [warning] } : {}),
@@ -206,8 +362,8 @@ function standaloneSiteReport(name, cfg, mirage, args) {
   };
 }
 
-function addProfileDiagnosticsWhenRequested(report, cfg, args) {
-  if (args['lint-profiles']) addProfileReportDiagnostics(report, cfg);
+function addProfileDiagnosticsWhenRequested(report, cfg, args, accepted) {
+  if (args['lint-profiles']) addProfileReportDiagnostics(report, cfg, accepted);
 }
 
 function applyMirageReadinessGate(report, args) {
@@ -282,31 +438,66 @@ export function inspectCheckout(
 
 async function standaloneDoctorReport(catalogue, name, args, dependencies, failOn) {
   const cfg = (await import('../standalone-mirage.mjs')).standaloneCatalogueConfiguration(catalogue, name, args);
-  const mirage = await mirageReadiness(cfg, { dependencies });
+  const accepted = await siteAcceptedFindings(cfg, {
+    command: 'doctor',
+    deploymentProfile: args['deployment-profile'],
+  });
+  const mirage = await mirageReadiness(cfg, readinessOptions(args, dependencies));
   const report = standaloneSiteReport(name, cfg, mirage, args);
-  addProjectAnalysis(report, cfg, failOn, analysisBudget(args, { name, analysis: catalogue.sites[name]?.analysis }));
+  await addProjectAnalysis(
+    report,
+    cfg,
+    failOn,
+    analysisBudget(args, { name, analysis: catalogue.sites[name]?.analysis }),
+    { deploymentProfile: args['deployment-profile'], accepted, failOnUnreachable: args['fail-on-unreachable'] },
+  );
+  await finishDoctorReport(report, cfg, args, accepted, failOn);
   return report;
 }
 
-async function portalDoctorReport(cfg, args, dependencies, failOn) {
+/** What the Mirage checks of one report do. `--settings` names where each setting comes from, for one deployment profile. */
+const readinessOptions = (args, dependencies) => ({
+  dependencies,
+  compareProfiles: args.mirage,
+  ...(args.settings ? { settingsProfile: args['deployment-profile'] ?? null } : {}),
+});
+
+async function portalDoctorReport(catalogue, cfg, args, dependencies, failOn) {
   const started = performance.now();
+  const accepted = await siteAcceptedFindings(cfg, {
+    command: 'doctor',
+    deploymentProfile: args['deployment-profile'],
+  });
   const report = inspectCheckout(cfg, {
     started,
     session: await OverlaySession.create(cfg),
     timings: args.timings === true,
   });
   report.lenseReady = report.ready;
-  addSourceReportDiagnostics(report, cfg, args);
-  addProjectAnalysis(report, cfg, failOn, analysisBudget(args, { name: cfg.siteName, analysis: cfg.site?.analysis }));
-  report.mirage = await mirageReadiness(cfg, { dependencies });
-  addProfileDiagnosticsWhenRequested(report, cfg, args);
+  addSourceReportDiagnostics(report, cfg, args, accepted);
+  await addProjectAnalysis(
+    report,
+    cfg,
+    failOn,
+    analysisBudget(args, { name: cfg.siteName, analysis: cfg.site?.analysis }),
+    { deploymentProfile: args['deployment-profile'], accepted, failOnUnreachable: args['fail-on-unreachable'] },
+  );
+  report.mirage = await mirageReadiness(cfg, readinessOptions(args, dependencies));
+  addProfileDiagnosticsWhenRequested(report, cfg, args, accepted);
   applyMirageReadinessGate(report, args);
+  addEnvironmentProfiles(report, catalogue, args, accepted);
+  await finishDoctorReport(report, cfg, args, accepted, failOn);
   return report;
 }
 
-function addProjectAnalysis(report, cfg, failOn, budget) {
+async function addProjectAnalysis(report, cfg, failOn, budget, { deploymentProfile, accepted, failOnUnreachable }) {
   try {
-    const { analysis, labelRoots } = analyzeConfigured(cfg, failOn, budget);
+    const { analysis, labelRoots } = analyzeConfigured(cfg, failOn, budget, {
+      deploymentProfile,
+      corrections: await siteCorrections(cfg),
+      accepted,
+      failOnUnreachable,
+    });
     report.analysis = analysis;
     withLabelRoots(report, labelRoots);
     report.analysisReady = analysis.ready;
@@ -318,7 +509,7 @@ function addProjectAnalysis(report, cfg, failOn, budget) {
       code: 'analysis_unavailable',
       message: 'Declared Power Platform sources or project metadata could not be inspected.',
     };
-    if (failOn !== 'none') {
+    if (isGate(failOn, budget.failOnRules)) {
       report.ready = false;
       report.errors.push(error);
     } else report.warnings.push(error.message);
@@ -333,7 +524,7 @@ async function doctorSiteReport(catalogue, site, args, dependencies, failOn) {
     if (mirageOnlySite(catalogue.sites[name]))
       return await standaloneDoctorReport(catalogue, name, args, dependencies, failOn);
     const cfg = resolveConfig(catalogue, { ...args, site });
-    return await portalDoctorReport(cfg, args, dependencies, failOn);
+    return await portalDoctorReport(catalogue, cfg, args, dependencies, failOn);
   } catch (err) {
     return {
       site: name,
@@ -348,8 +539,12 @@ async function doctorSiteReport(catalogue, site, args, dependencies, failOn) {
 export async function collectDoctor(args, { processEnv = process.env } = {}) {
   const failOn = validateAnalysisPolicy(args['fail-on'] ?? 'none');
   checkFindingOptions(args);
+  if (args['deployment-profile'] !== undefined && !args.settings)
+    throw Object.assign(new Error('doctor --deployment-profile selects the profile of --settings. Add --settings.'), {
+      code: 'invalid_argument',
+    });
   // Checked before any source is read.
-  parseAnalysisLimitOptions(args['analysis-limit']);
+  analysisBudget(args);
   const catalogue = loadCatalogue(catalogueOptions(args), processEnv);
   if (args.site && !Object.hasOwn(catalogue.sites, args.site))
     throw Object.assign(
@@ -377,7 +572,8 @@ function describeDeploymentProfile(profile, configDir) {
       return `${file.section} ${path.relative(configDir, file.file)}: ${status}`;
     })
     .join(', ');
-  return `${profile.id} ${profile.valid ? 'valid' : 'invalid'} (${files})`;
+  const parent = profile.extends ? ` extends ${profile.extends[0]},` : '';
+  return `${profile.id}${parent} ${profile.valid ? 'valid' : 'invalid'} (${files})`;
 }
 
 function printDeploymentProfiles(mirage, catalogue) {
@@ -385,6 +581,52 @@ function printDeploymentProfiles(mirage, catalogue) {
   print(
     `  deployment profiles: default ${mirage.deploymentProfiles.default ?? 'none'}; ${mirage.deploymentProfiles.profiles.map((profile) => describeDeploymentProfile(profile, catalogue.configDir)).join('; ')}`,
   );
+}
+
+function printProfileComparison({ profileComparison }) {
+  if (!profileComparison) return;
+  const { error, profiles, nothingCompared, disabledSections = [], counts } = profileComparison;
+  if (error) return print(`  profile comparison: not possible: ${printable(error)}`);
+  const skipped = [...profiles.filter(({ compared }) => !compared).map(({ id }) => id), ...disabledSections];
+  const without = skipped.length ? `; not compared: ${skipped.join(', ')}` : '';
+  const errors = counts.errors ? `, ${plural(counts.errors, 'absent record')}` : '';
+  const corrected = counts.corrected ? `, ${counts.corrected} corrected locally` : '';
+  const result = nothingCompared
+    ? 'nothing compared'
+    : `${plural(counts.unexplained, 'unexplained difference')}, ${counts.intended} intended${corrected}`;
+  print(`  profile comparison: ${result}${errors}${without} (paqvilo mirage compare-profiles)`);
+}
+
+function hostedCaptureText({ environment, compared, capturedAt, age, stale, differences, corrected }) {
+  if (!capturedAt) return `${environment} never captured`;
+  const old = `${environment} captured, ${age}${stale ? ' (stale)' : ''}`;
+  if (!compared) return `${old}, not compared`;
+  const repaired = corrected ? `, ${corrected} corrected locally` : '';
+  return `${old}, ${plural(differences, 'difference')}${repaired}`;
+}
+
+function printHostedComparison({ hostedComparison }) {
+  if (!hostedComparison) return;
+  const { error, captures } = hostedComparison;
+  if (error) return print(`  hosted configuration: not compared: ${printable(error)}`);
+  const text = captures.some(({ capturedAt }) => capturedAt)
+    ? `${captures.map(hostedCaptureText).join('; ')} (paqvilo mirage compare-hosted)`
+    : 'never captured, so no profile was compared with its hosted site (paqvilo mirage capture-configuration)';
+  print(`  hosted configuration: ${printable(text)}`);
+}
+
+function printCorrections({ corrections }) {
+  if (corrections?.configured) print(`  corrections: ${hostedCorrectionsText(corrections.configured)}`);
+}
+
+function dotnetSdkText({ ok, version, command, neededBy }) {
+  const found = ok ? `${version} (${printable(command)})` : 'not found';
+  return `.NET SDK: ${found}, needed by ${neededBy.join(', ')}`;
+}
+
+function portStateText({ port, available }) {
+  if (port === 0) return ' (any free port)';
+  return available ? ' free' : ' in use';
 }
 
 function printMirageStatus(mirage) {
@@ -399,24 +641,34 @@ function printMirageStatus(mirage) {
   const roots = mirage.solutionRoots.roots;
   const projectState = mirage.project.configured ? `project ${mirage.project.file}` : 'no project file';
   const rootsOrder = roots.length > 1 ? `, ${mirage.solutionRoots.order ?? 'derived'} order` : '';
-  let portState = ' in use';
-  if (mirage.port.port === 0) portState = ' (any free port)';
-  else if (mirage.port.available) portState = ' free';
   print(
-    `  mirage ${mirage.ready ? 'ready' : 'NOT READY'}: dependencies ${mirage.dependencies.ready ? 'installed' : 'missing'}, ${projectState}, ${roots.length} Solution root(s) (${mirage.solutionRoots.source}${rootsOrder}), state folder ${mirage.stateDir.writable ? 'writable' : 'NOT writable'}, port ${mirage.port.port}${portState}`,
+    `  mirage ${mirage.ready ? 'ready' : 'NOT READY'}: dependencies ${mirage.dependencies.ready ? 'installed' : 'missing'}, ${projectState}, ${roots.length} Solution root(s) (${mirage.solutionRoots.source}${rootsOrder}), state folder ${mirage.stateDir.writable ? 'writable' : 'NOT writable'}, port ${mirage.port.port}${portStateText(mirage.port)}`,
   );
+  if (mirage.dotnetSdk) print(`  ${dotnetSdkText(mirage.dotnetSdk)}`);
+  // With --deployment-profile the facts and the observed values are those of that profile, not of a start.
+  const profile = mirage.settings?.profile ?? null;
+  const selected =
+    profile === null || profile === mirage.deploymentProfiles?.default ? '' : ` with deployment profile ${profile}`;
+  if (mirage.platformFacts) print(`  mirage platform facts${selected}: ${platformFactsText(mirage.platformFacts)}`);
   if (mirage.observed)
     print(
-      `  mirage observed (${mirage.observedSource === 'project' ? 'project file' : 'catalogue'}): ${observedText(mirage.observed)}`,
+      `  mirage observed (${mirage.observedSource === 'project' ? 'project file' : 'catalogue'})${selected}: ${observedText(mirage.observed)}`,
     );
+  if (mirage.observedProfiles)
+    print(`  mirage observed per deployment profile: ${observedProfilesText(mirage.observedProfiles)}`);
 }
 
 function printMirageDetails(mirage, catalogue) {
   printDeploymentProfiles(mirage, catalogue);
+  printProfileComparison(mirage);
+  printHostedComparison(mirage);
+  printCorrections(mirage);
   printMirageStatus(mirage);
 }
 
 const messageOf = (entry) => entry.message ?? entry;
+const withAcceptance = ({ accepted, message }) =>
+  printable(message) + (accepted ? printable(acceptedText(accepted)) : '');
 const labelled = (label, severity, code, entries = []) =>
   entries.map((entry) => ({ label, severity, code: entry.code ?? code, message: printable(messageOf(entry)) }));
 
@@ -427,6 +679,11 @@ function doctorFindings(item, analysisFindings = item.analysis?.findings ?? []) 
     ...labelled('MIRAGE ERROR', 'error', 'mirage_check_failed', item.mirage?.errors),
     ...labelled('WARNING', 'warning', 'check_warning', item.warnings),
     ...labelled('MIRAGE WARNING', 'warning', 'mirage_check_warning', item.mirage?.warnings),
+    ...(item.findings ?? []).map((finding) => ({
+      ...finding,
+      label: finding.severity.toUpperCase(),
+      message: withAcceptance(finding),
+    })),
     ...(item.needsDeploy ?? []).map(({ rel, reason }) => ({
       label: 'NEEDS DEPLOY',
       severity: 'warning',
@@ -439,7 +696,7 @@ function doctorFindings(item, analysisFindings = item.analysis?.findings ?? []) 
         ...finding,
         label: 'MIRAGE INFO',
         ...(file ? { file } : {}),
-        message: printable(`${place}: ${message}`),
+        message: withAcceptance({ accepted: finding.accepted, message: `${place}: ${message}` }),
       };
     }),
     ...analysisFindings,
@@ -481,7 +738,7 @@ function printDoctorHeading(item, args) {
   print(`\n${item.ready ? 'READY' : 'ERROR'}  ${item.site}${environmentLabel}${mirageSummary}`);
 }
 
-function printDoctorItem(item, args, catalogue) {
+function printDoctorItem(item, { args, catalogue, settingLines }) {
   printDoctorHeading(item, args);
   printDoctorSelection(item);
   if (item.counts) {
@@ -491,18 +748,19 @@ function printDoctorItem(item, args, catalogue) {
     );
   }
   if (item.mirage) printMirageDetails(item.mirage, catalogue);
+  for (const line of settingLines(item)) print(`  ${printable(line)}`);
   if (item.analysis) printAnalysisHeading(item.analysis, print);
   if (item.analysisApplicable === false) print('  analysis: not applicable to this standalone runtime');
   printDoctorFindings(item, args['min-severity']);
   if (item.analysis) printAnalysisCoverage(item.analysis, item.labelRoots, print);
 }
 
-function printDoctorReport(report, catalogue, args) {
+function printDoctorReport(report, { args, catalogue, settingLines }) {
   print('Offline checkout diagnostics (no browser or portal requests)');
   const warning = report.warnings?.[0];
   if (warning) print(`WARNING: ${warning}`);
   if (args.summary) printDoctorSummary(report.reports, args);
-  else for (const item of report.reports) printDoctorItem(item, args, catalogue);
+  else for (const item of report.reports) printDoctorItem(item, { args, catalogue, settingLines });
 }
 
 /** Prints what --summary keeps, with paths from the working directory. */
@@ -547,6 +805,7 @@ function filteredItem(item, severity) {
   return {
     ...item,
     warnings: warnings(item.warnings),
+    ...(item.findings ? { findings: atLeast(item.findings, severity) } : {}),
     ...(analysis ? { analysis: { ...analysis, findings: atLeast(analysis.findings, severity) } } : {}),
     ...(mirage
       ? {
@@ -576,6 +835,10 @@ export default async function doctor(_cfg, args) {
   const { report, catalogue } = await collectDoctor(args);
   const { ready } = report;
   if (args.json) console.log(JSON.stringify(doctorDocument(report, args), null, 2));
-  else printDoctorReport(report, catalogue, args);
+  else {
+    const { settingSourceLines } = args.settings ? await import('../setting-sources.mjs') : {};
+    const settingLines = ({ mirage }) => (mirage?.settings ? settingSourceLines(mirage.settings) : []);
+    printDoctorReport(report, { args, catalogue, settingLines });
+  }
   return ready ? 0 : 1;
 }

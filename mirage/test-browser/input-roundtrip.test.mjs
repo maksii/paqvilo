@@ -383,7 +383,7 @@ test('native format and range errors post to the server, preserve input and reje
   assert.deepEqual(external, []);
 });
 
-// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): a posted time with seven decimals and Z saves that instant; the store holds it as Dataverse writes it, without decimals
+// @test-kind observation: hosted Power Pages capture (2026-12-23, two equal runs): a posted time with seven decimals and Z saves that instant; the store holds it as Dataverse writes it, without decimals. Refused text stays in the box and the bound box gets "Invalid date": crmentityformview-datetime.js (46807 bytes) with the platform's Bootstrap 3 picker, same steps in Chromium on 2027-01-01
 test('native date companions parse AM/PM and submit UserLocal dates as UTC in the browser timezone', async (t) => {
   for (const [timezoneId, offset] of [
     ['Europe/Kiev', 3],
@@ -430,8 +430,8 @@ test('native date companions parse AM/PM and submit UserLocal dates as UTC in th
       );
       await page.locator('#date_datepicker_description').fill('not a date');
       await page.locator('#date_datepicker_description').press('Tab');
-      assert.equal(await page.locator('#date_datepicker_description').inputValue(), '');
-      assert.equal(await page.locator('#date').inputValue(), '');
+      assert.equal(await page.locator('#date_datepicker_description').inputValue(), 'not a date');
+      assert.equal(await page.locator('#date').inputValue(), 'Invalid date');
       for (const [field, value] of [
         ['date', '10/10/2026'],
         ['instant', '10/10/2026 12:00 PM'],
@@ -445,8 +445,18 @@ test('native date companions parse AM/PM and submit UserLocal dates as UTC in th
       assert.equal(await page.locator('#independent').inputValue(), '2026-10-10T00:00:00.0000000');
       await page.locator('#instant_datepicker_description').fill('not a date');
       await page.locator('#instant_datepicker_description').press('Tab');
-      assert.equal(await page.locator('#instant_datepicker_description').inputValue(), '10/10/2026 12:00 PM');
-      assert.equal(await page.locator('#instant').inputValue(), utc(12));
+      assert.equal(await page.locator('#instant_datepicker_description').inputValue(), 'not a date');
+      assert.equal(await page.locator('#instant').inputValue(), 'Invalid date');
+      // The date the picker still has raises no event, so the bound box follows only another one.
+      for (const [typed, bound] of [
+        ['10/10/2026 12:00 PM', 'Invalid date'],
+        ['10/10/2026 1:00 PM', utc(13)],
+        ['10/10/2026 12:00 PM', utc(12)],
+      ]) {
+        await page.locator('#instant_datepicker_description').fill(typed);
+        await page.locator('#instant_datepicker_description').press('Tab');
+        assert.equal(await page.locator('#instant').inputValue(), bound);
+      }
       await save(page, 'Dates', '', 201);
       const row = app.store.snapshot().tables.sample[0];
       assert.equal(row.date, stored(0));

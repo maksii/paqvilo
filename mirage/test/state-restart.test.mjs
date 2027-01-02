@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DataStore } from '../lib/data.mjs';
+import { nextRowVersion } from '../lib/dataverse-changes.mjs';
 import { readStateFile } from '../lib/state-storage.mjs';
 import { contoso, packStateFixture, rule } from './fixtures/pack-state.mjs';
 import { generatedProject, persistence, settled } from './support/generated-project.mjs';
@@ -49,6 +50,7 @@ test('a restart copies no row of a table the start does not write', async (t) =>
         first.store.insertRow('x_item1', first.store.tableRows('x_item1'), {
           x_item1id: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
           x_name: `Row ${index}`,
+          versionnumber: nextRowVersion(first.store),
         });
     },
     { incremental: true },
@@ -118,7 +120,7 @@ test('findings about the sources are reported at every start and are not part of
   await settled(first);
   assert.deepEqual((await readStateFile(app.stateFile)).simulator.importDiagnostics, []);
 
-  // A state written by an earlier release holds the findings of its own start.
+  // A state that a person wrote can hold findings.
   const older = await new DataStore({ file: app.stateFile, persistence }).init();
   older.close();
   const state = await readStateFile(app.stateFile);
@@ -150,6 +152,7 @@ test('a restart writes nothing for unchanged pack rules, and only the difference
         first.store.insertRow('contact', first.store.tableRows('contact'), {
           contactid: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
           fullname: `Contact ${index} ${'x'.repeat(200)}`,
+          versionnumber: nextRowVersion(first.store),
         });
     },
     { incremental: true },

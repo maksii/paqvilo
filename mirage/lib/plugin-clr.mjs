@@ -1,3 +1,4 @@
+import { isOwnParties, partyCollection } from './dataverse-activity-parties.mjs';
 import { awaitPluginIo, drivePluginIo } from './plugin-io.mjs';
 export { drivePluginIo };
 import { designedWait } from './project-code-watch.mjs';
@@ -31,7 +32,7 @@ import { fileColumnKind } from './dataverse-file-columns.mjs';
 import { collectPackExport } from './pack-exports.mjs';
 import { workflowAssemblies } from './clr-workflow-assemblies.mjs';
 import { inspectAssembly } from './clr-assembly-reader.mjs';
-import { buildFailure, clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
+import { buildFailure, clrHostFileName, clrToolchain, DOTNET_MIN_MAJOR } from './clr-toolchain.mjs';
 import {
   dotnetBuildInputs,
   dotnetCompile,
@@ -853,7 +854,7 @@ function clrHostCacheKey({ toolchain, inputs, compilerFile, source, sdkSha256, s
   return compileCacheKey(
     inputs
       ? [
-          'clr-plugin-host-dotnet/1',
+          'clr-plugin-host-dotnet/2',
           compilerIdentity(inputs.csc),
           toolchain.sdkVersion,
           ...inputs.compile,
@@ -933,7 +934,7 @@ export function buildClrRuntime(descriptor, { assembly, sdk, dependencies = [], 
   const directory = makeRuntimeDirectory(cacheParent, `clr-${signature.slice(0, 32)}-`);
   try {
     const files = snapshotClrOriginals(directory, originals, nameOf);
-    const executable = path.join(directory, 'paqvilo-plugin-host.exe'),
+    const executable = path.join(directory, clrHostFileName(toolchain.kind)),
       sourceFile = path.join(directory, 'paqvilo-plugin-host.cs');
     if (!dotnet && descriptor.persistentHost !== true) requireStartablePath(executable);
     syncFs.writeFileSync(sourceFile, source, { flag: 'wx' });
@@ -1919,6 +1920,10 @@ const withoutFileValues = (store, entity) =>
         };
       assertKnownAttributes(store, entity);
       const values = sdkValueToRecord(withoutFileValues(store, entity));
+      // The parties of an activity are written with it, so that it gets the addresses they have.
+      const parties = related.filter(({ rel }) => isOwnParties(rel));
+      if (parties.length)
+        values[partyCollection(entity.logicalName)] = parties.flatMap(({ entities }) => entities.map(sdkValueToRecord));
       for (const { rel, entities } of related.filter((binding) => binding.rel.many === false)) {
         if (entities.length !== 1)
           throw new DataError('A many-to-one deep insert takes exactly one related row.', 400, 'InvalidArgument', {
@@ -1931,7 +1936,9 @@ const withoutFileValues = (store, entity) =>
         ? yield service.createAsync(entity.logicalName, values, options)
         : service.create(entity.logicalName, values, options);
       const id = row[service.mapping(entity.logicalName).idColumn];
-      for (const { rel, relationship, entities } of related.filter((binding) => binding.rel.many !== false)) {
+      for (const { rel, relationship, entities } of related.filter(
+        (binding) => binding.rel.many !== false && !parties.includes(binding),
+      )) {
         if (rel.intersect) {
           const ids = [];
           for (const child of entities) ids.push(yield* create(child));
@@ -2664,6 +2671,7 @@ function* executePooledClr(runtime, input, options, checkedSession, verified) {
   verifyPooledSnapshot(session, verified, options.diagnostic);
   return yield* executeClrSnapshot(runtime, input, options, session.snapshot, session);
 }
+const clrCorrelation = (context) => context?.CorrelationId?.value ?? context?.CorrelationId ?? null;
 const requestNameOf = (message) =>
   message.method === 'Execute' ? message.arguments?.[0]?.requestName : message.method;
 
@@ -2810,8 +2818,11 @@ function failureAnswer(message, innerCode, plugin, asynchronous) {
   };
   enterPluginExecution();
   if (awaitIo && session) worker.ref();
+  let waited = null;
   try {
-    if (awaitIo && !independentSdkCalls) store?.isolatePluginTransaction?.();
+    // A request with the correlation id of the step is made for it.
+    if (awaitIo && !independentSdkCalls)
+      waited = store?.isolatePluginTransaction?.({ correlationId: clrCorrelation(input.context) });
     while (!result) {
       // Concurrent calls can enter while one host starts. Whichever receives the session's startup
       // packets publishes them for the other invocations before it yields again.
@@ -2978,6 +2989,7 @@ function failureAnswer(message, innerCode, plugin, asynchronous) {
     }
     completed = true;
   } finally {
+    waited?.();
     leavePluginExecution();
     if (session) {
       session.active--;

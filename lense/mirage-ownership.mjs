@@ -164,11 +164,9 @@ async function saveOwnedSessions(paths, sessions, { signal } = {}) {
  *   the holder's own start, advanced monotonically (`lockStamp`), so no clock step after the holder started can put
  *   `at` before that start: a process that started more than this margin after `at` is another program. The margin
  *   covers the granularity of the start times read (one second for `ps`).
- * - A lock without `ticks` (an older toolkit's lock: the PID alone, its file time standing for `at`, or `{pid, at}`
- *   with the wall clock at the take; or a Linux holder that could not read its own ticks) is judged by the time rule
- *   above. For it, a clock stepped back by more than the margin between the holder's start and its take (Windows,
- *   `ps`), or forward by more than the margin after the take (Linux, whose start times follow the current clock),
- *   could make a live holder look reused.
+ * - A Linux lock without `ticks` (its holder could not read its own) is judged by the time rule above. For it, a clock
+ *   stepped forward by more than the margin after the take could make a live holder look reused: Linux start times
+ *   follow the current clock.
  * - `host` names the operating system and machine the lock was taken on (`lockHost`). Process numbers mean nothing in
  *   another process namespace (Windows and WSL, or a host and a container, sharing one workspace), so a lock from
  *   another host is held: its holder is never judged here. A lock without `host` (an older toolkit's) counts as local.
@@ -192,7 +190,7 @@ const ownStartTicks = new WeakMap();
 const heldLocks = new Map();
 const leftLocks = new Map();
 
-/** The holder a lock text records, or null: the PID alone (an older Mirage lock) or JSON `{pid, at, ticks, host}`. */
+/** The holder a lock text records as JSON `{pid, at, ticks, host}`, or null for any other text. */
 function lockRecord(text) {
   let value;
   try {
@@ -200,7 +198,6 @@ function lockRecord(text) {
   } catch {
     return null;
   }
-  if (Number.isInteger(value) && value > 0) return { pid: value, at: null, ticks: null, host: null };
   if (!Number.isInteger(value?.pid) || value.pid <= 0) return null;
   const ticks = typeof value.ticks === 'string' && /^\d+$/.test(value.ticks) ? value.ticks : null;
   const host = typeof value.host === 'string' ? value.host : null;

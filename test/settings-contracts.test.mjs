@@ -68,7 +68,9 @@ const RUNTIME_MODULES = [
 // catalogue settings. It counts module files, not time: 80 on the day of writing (the configuration reader, the settings
 // table and one validation module per setting), against 217 while the same import registered the parsers by loading the
 // provider runtimes. The headroom allows a few new settings modules; a runtime graph is several times larger.
-const CONFIG_MODULE_BOUND = 84;
+// 85: mirage/lib/removed-project-keys.mjs, which imports nothing. Every project document is checked with it before its
+// `extends` is read, so it is needed also when no removed key is there.
+const CONFIG_MODULE_BOUND = 85;
 // The provider runtimes that register a setting parser when they load, and the keys in the order of registration when
 // they are imported in this order: a runtime registers at the end of its module, so after the runtimes it imports (the
 // connector runtime imports the message bus and the secret resolver).

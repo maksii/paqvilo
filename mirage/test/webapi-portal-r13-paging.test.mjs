@@ -15,7 +15,6 @@ const PAGE = { Prefer: 'odata.include-annotations="OData.Community.Display.V1.Fo
 const FORMATTED = { Prefer: 'odata.include-annotations="OData.Community.Display.V1.FormattedValue"' };
 
 const BASE_OBSERVED = {
-  webApiReadResponse: 'jsonnet-indented',
   webApiWriteResponse: 'portal-empty-204',
   webApiAntiForgery: 'decryption-401',
   evidence: 'Invented loopback fixture for the dec17-portal round 13 recordings.',

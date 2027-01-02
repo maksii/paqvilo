@@ -111,7 +111,6 @@ test('authenticated portal scalar HTTP create/update with complete audit relatio
   const sim = await simulatorFixture(t, {
     prefix: 'paq-audit-bindings-',
     watch: false,
-    observed: { webApiWriteHeaders: 'local' },
     trace: { level: 'full' },
     files: {
       'website.yml': 'adx_websiteid: invented\nadx_name: Invented audit fixture',
@@ -127,15 +126,14 @@ test('authenticated portal scalar HTTP create/update with complete audit relatio
         ...signInHeaders(sim, 'visitor', { roles: ['Writer'] }),
         'content-type': 'application/json',
         __RequestVerificationToken: sim.csrf,
-        prefer: 'return=representation',
       },
       body: JSON.stringify(body),
     });
   const update = await call('PATCH', '(item)', { x_name: 'HTTP updated' });
-  assert.equal(update.status, 200, await update.clone().text());
+  assert.equal(update.status, 204, await update.clone().text());
   assert.equal(sim.store.tableRows('x_item')[0].x_name, 'HTTP updated');
   const create = await call('POST', '', { x_name: 'HTTP created' });
-  assert.equal(create.status, 201, await create.clone().text());
+  assert.equal(create.status, 204, await create.clone().text());
   assert.equal(sim.store.tableRows('x_item').length, 2);
   assert.ok(sim.store.tableRows('x_item')[0].modifiedby);
   const denied = await call('PATCH', '(item)', { x_name: 'Denied', x_reviewer: ref('other') });

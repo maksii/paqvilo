@@ -53,19 +53,12 @@ async function request(store, path, headers = {}, observed, settings = {}) {
 // The list of a site whose pages name the primary key.
 const KEYED_WIDGET = { 'Webapi/widget/fields': 'widgetid,title' };
 
-const LOCAL_HEADERS = { webApiWriteHeaders: 'local' };
-
-test('read responses wait for the SDK observation persistence boundary, including raw properties and 304', async () => {
-  for (const [path, headers, expected] of [
-    ['/_api/widgets?$select=title', {}, 200],
-    [
-      '/_api/widgets?fetchXml=' +
-        encodeURIComponent('<fetch><entity name="widget"><attribute name="title"/></entity></fetch>'),
-      {},
-      200,
-    ],
-    [`/_api/widgets(${recordId})/title/$value`, {}, 200],
-    [`/_api/widgets(${recordId})`, { 'if-none-match': 'W/"1"' }, 304],
+test('read responses wait for the SDK observation persistence boundary, including raw properties', async () => {
+  for (const path of [
+    '/_api/widgets?$select=title',
+    '/_api/widgets?fetchXml=' +
+      encodeURIComponent('<fetch><entity name="widget"><attribute name="title"/></entity></fetch>'),
+    `/_api/widgets(${recordId})/title/$value`,
   ]) {
     const store = fixture();
     let completed = false;
@@ -73,15 +66,15 @@ test('read responses wait for the SDK observation persistence boundary, includin
       await fn();
       completed = true;
     };
-    const events = await request(store, path, headers, LOCAL_HEADERS);
+    const events = await request(store, path);
     assert.equal(completed, true);
-    assert.equal(events[0].status, expected);
+    assert.equal(events[0].status, 200);
     const failure = fixture();
     failure.readOperation = async (fn) => {
       await fn();
       throw new DataError('Invented persistence conflict', 409, 'StateConflict');
     };
-    const rejected = await request(failure, path, headers, LOCAL_HEADERS);
+    const rejected = await request(failure, path);
     assert.equal(rejected.length, 2, 'No successful response escapes before commit');
     assert.equal(rejected[0].status, 409);
     assert.match(rejected[1].body.error.message, /persistence conflict/);
@@ -402,9 +395,7 @@ test('observed FetchXML applies structural order to the row and omits empty cont
       store,
       '/_api/widgets?fetchXml=' + encodeURIComponent(xml),
       {},
-      {
-        webApiReadResponse: 'jsonnet-indented',
-      },
+      {},
       KEYED_WIDGET,
     );
     assert.equal(response.status, 200);

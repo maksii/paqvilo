@@ -82,9 +82,9 @@ test('qualified portal link conversion retains ordinary multiplicity and aliases
 });
 
 test('qualified portal filter rejection is distinct from backend quantifier semantics', () => {
-  const store = fixture({ ...profile, fetchAllWithoutFilter: 'modeled' });
+  const store = fixture(profile);
   for (const type of ['not any', 'all', 'not all']) {
-    const source = `<fetch><entity name="parent"><attribute name="parentid"/><filter><link-entity name="child" from="parentid" to="parentid" link-type="${type}"/></filter></entity></fetch>`;
+    const source = `<fetch><entity name="parent"><attribute name="parentid"/><filter><link-entity name="child" from="parentid" to="parentid" link-type="${type}"><filter><condition attribute="childid" operator="eq" value="a"/></filter></link-entity></filter></entity></fetch>`;
     assert.throws(
       () => store.fetchXml(source, visitor, api),
       (error) => error.status === 400 && error.details.innerCode === '0x8004111c',

@@ -137,6 +137,7 @@ test('capture derives bounded plugins and exact timestamp sprite URLs without ex
   assert.ok(!cache.calls.includes(editor + 'lang/en.js'));
   assert.ok(cache.calls.includes(editor + 'lang/editor-language-resources.js'));
   assert.equal(result.nativeReady, false);
+  assert.equal(result.editorReady, true);
   assert.equal(result.complete, false);
   assert.ok(cache.calls.every((path) => path.startsWith(base)));
   assert.ok(result.diagnostics.some((d) => d.code === 'RICHTEXT_MANAGED_MANIFEST_MISSING'));
@@ -520,6 +521,24 @@ test('native stylesheet CRM icon font uses an explicit Microsoft CDN fallback on
   });
   assert.deepEqual(ignored.cssDependencies, []);
   assert.ok(!unrelated.calls.includes(font));
+});
+
+test('a missing icon font leaves the captured editor usable, a missing editor file does not', async () => {
+  const font = '/uclient/resources/styles/CRMMDL2.woff';
+  const capture = (failure) => {
+    const cache = cacheFixture({ failure }),
+      get = cache.get.bind(cache);
+    cache.get = async (path) =>
+      path === editor + 'skins/superowa/editor.css'
+        ? { body: Buffer.from(`@font-face{font-family:'CRMMDL2';src:url("${font}") format('woff')}`) }
+        : get(path);
+    cache.capturePublicAlias = async () => ({ captured: [], failures: [{ path: font, code: 'ASSET_HTTP' }] });
+    return captureRichTextAssets(cache, live, { schemas: { fields: [{ richText: true }] } });
+  };
+  const withoutFont = await capture(font);
+  assert.equal(withoutFont.assetsComplete, false);
+  assert.equal(withoutFont.editorReady, true);
+  assert.equal((await capture(editor + 'contents.css')).editorReady, false);
 });
 
 test('a settled native editor can qualify with its observed missing CRM font and unused Office font families', async () => {

@@ -4,6 +4,10 @@ import { createHash } from 'node:crypto';
 import YAML from '../../lense/yaml-lazy.mjs';
 import { jsonErrorLocation } from './json-diagnostics.mjs';
 import { isPagesModule, loadPagesModule } from './pages-profile-module.mjs';
+import { inheritProfile } from './startup-profiles.mjs';
+import { nameChoices } from './close-matches.mjs';
+import { appliedSwitch, CORRECTION_SWITCH } from './corrections-settings.mjs';
+import { expectedBranches } from './expected-branches.mjs';
 
 const PROFILE_SECTIONS = Object.freeze(['pages', 'environmentVariables', 'connectionReferences']);
 const object = (value) => value && typeof value === 'object' && !Array.isArray(value);
@@ -28,13 +32,100 @@ function flags(value = {}, label = 'deploymentProfiles.enabled') {
   return { ...value };
 }
 
-/** String paths belong to the config; explicit source bases follow the selected checkout. */
+// The profiles a resolved profile extends, nearest first. A symbol key: resolved profiles map sections to files, and
+// they are resolved again wherever a caller passes them on, which must not add the files of a parent twice.
+const ANCESTORS = Symbol('deployment profiles that a profile extends');
+/** The ids of the profiles that the profile `id` of a resolved configuration extends, directly or not, nearest first. */
+export const extendedProfiles = (config, id) => [...(config?.profiles?.[id]?.[ANCESTORS] ?? [])];
+
+// The branches that the sources of a profile should be on, beside its files for the same reason.
+const EXPECTED_BRANCH = Symbol('expected branches of a deployment profile');
+/** The branches that the profile `id`, else the nearest profile it extends that says it, expects; null without any. */
+export function expectedBranchesOf(config, id) {
+  const stated = [id, ...extendedProfiles(config, id)].find((name) => config?.profiles?.[name]?.[EXPECTED_BRANCH]);
+  return stated === undefined ? null : config.profiles[stated][EXPECTED_BRANCH];
+}
+
+const filesOf = (sources, section) => [sources[section] ?? []].flat();
+
+/** The files of a section: those of the parent, then its own; null drops those of the parent. */
+function overParentFiles(inherited, own) {
+  const merged = { ...inherited, ...own };
+  for (const section of PROFILE_SECTIONS) {
+    if (own[section] === null) delete merged[section];
+    else if (own[section] && inherited[section])
+      merged[section] = [...filesOf(inherited, section), ...filesOf(own, section)];
+  }
+  return merged;
+}
+
+/** The declared profiles with the files of the profiles they extend. */
+function withParentFiles(profiles) {
+  const inherited = (id) => {
+    try {
+      return inheritProfile(profiles, id, 'deploymentProfiles.profiles', overParentFiles);
+    } catch (error) {
+      return fail(error.message);
+    }
+  };
+  return Object.fromEntries(
+    Object.entries(profiles).map(([id, declared]) => {
+      if (declared.extends === undefined) return [id, declared];
+      const sources = inherited(id);
+      delete sources[EXPECTED_BRANCH];
+      if (declared[EXPECTED_BRANCH]) sources[EXPECTED_BRANCH] = declared[EXPECTED_BRANCH];
+      const ancestors = [];
+      for (let parent = declared.extends; parent !== undefined; parent = profiles[parent].extends)
+        ancestors.push(parent, ...(profiles[parent][ANCESTORS] ?? []));
+      return [id, { ...sources, [ANCESTORS]: ancestors }];
+    }),
+  );
+}
+
+/** A resolved profile as a configuration file states it: the profile it extends and its own files. */
+export function declaredProfile(config, id) {
+  const sources = config.profiles[id];
+  const [parent] = extendedProfiles(config, id);
+  const { [EXPECTED_BRANCH]: expectedBranch } = sources;
+  const stated = expectedBranch ? { expectedBranch } : {};
+  if (parent === undefined) return { ...stated, ...sources };
+  const declared = { extends: parent, ...stated };
+  for (const section of PROFILE_SECTIONS) {
+    const inherited = filesOf(config.profiles[parent], section);
+    const files = filesOf(sources, section);
+    const own = files.slice(inherited.length);
+    if (own.length) declared[section] = own.length === 1 ? own[0] : own;
+    else if (inherited.length && !files.length) declared[section] = null;
+  }
+  return declared;
+}
+
+/** The entries of `differs`: a name or pattern, or `{ key, orMissing }`, by which a profile may also lack the variable. */
+function differingKeys(value) {
+  const isEntry = (entry) => {
+    if (!object(entry)) return typeof entry === 'string' && entry.trim() !== '';
+    keys(entry, ['key', 'orMissing'], 'An entry of deploymentProfiles.differs');
+    return typeof entry.key === 'string' && entry.key.trim() !== '' && typeof (entry.orMissing ?? false) === 'boolean';
+  };
+  if (object(value)) keys(value, ['replace'], 'deploymentProfiles.differs');
+  const listed = object(value) ? value.replace : value;
+  if (!Array.isArray(listed) || !listed.every(isEntry))
+    fail(
+      'deploymentProfiles.differs must list the names of records or environment variables, each as a text or as { key, orMissing: true }, or hold that list in replace.',
+    );
+  return [...listed];
+}
+
+/**
+ * String paths belong to the config; explicit source bases follow the selected checkout. `parents: false` checks one part
+ * of a catalogue alone: what a profile extends can stand in another part.
+ */
 export function resolveDeploymentProfiles(
   value = {},
   base = process.cwd(),
-  { sourceDir = base, sourceRoot = sourceDir } = {},
+  { sourceDir = base, sourceRoot = sourceDir, parents = true } = {},
 ) {
-  keys(value, ['default', 'required', 'enabled', 'profiles'], 'deploymentProfiles');
+  keys(value, ['default', 'required', 'enabled', 'differs', 'profiles'], 'deploymentProfiles');
   const required = value.required ?? [];
   if (
     !Array.isArray(required) ||
@@ -45,15 +136,25 @@ export function resolveDeploymentProfiles(
   const enabled = flags(value.enabled);
   const profiles = value.profiles ?? {};
   if (!object(profiles)) fail('deploymentProfiles.profiles must map IDs to file mappings.');
-  const resolved = Object.fromEntries(
-    Object.entries(profiles).map(([id, sources]) => {
+  const declared = Object.fromEntries(
+    Object.entries(profiles).map(([id, declaration]) => {
       if (!safe(id)) fail('Deployment profile IDs must be safe names.');
-      keys(sources, PROFILE_SECTIONS, `deploymentProfiles.profiles.${id}`);
-      if (!Object.keys(sources).length) fail(`Deployment profile '${id}' requires at least one file mapping.`);
+      const label = `deploymentProfiles.profiles.${id}`;
+      keys(declaration, ['extends', 'expectedBranch', ...PROFILE_SECTIONS], label);
+      const { extends: parent, expectedBranch, ...sources } = declaration;
+      const branches =
+        expectedBranch === undefined
+          ? declaration[EXPECTED_BRANCH]
+          : expectedBranches(expectedBranch, `${label}.expectedBranch`, fail);
+      const ancestors = declaration[ANCESTORS];
       return [
         id,
-        Object.fromEntries(
-          Object.entries(sources).map(([section, input]) => {
+        Object.fromEntries([
+          ...(parent === undefined ? [] : [['extends', parent]]),
+          ...(ancestors ? [[ANCESTORS, ancestors]] : []),
+          ...(branches ? [[EXPECTED_BRANCH, branches]] : []),
+          ...Object.entries(sources).map(([section, input]) => {
+            if (input === null && parent !== undefined) return [section, null];
             const files = Array.isArray(input) ? input : [input];
             if (!files.length) fail(`Profile '${id}' ${section} requires a nonempty list of files.`);
             const resolvedFiles = files.map((file) => {
@@ -78,18 +179,35 @@ export function resolveDeploymentProfiles(
             });
             return [section, Array.isArray(input) ? resolvedFiles : resolvedFiles[0]];
           }),
-        ),
+        ]),
       ];
     }),
   );
+  const resolved = parents ? withParentFiles(declared) : declared;
+  // A profile without files is one that only observed.profiles tells apart; dropping every file of a parent is a mistake.
+  for (const [id, sources] of Object.entries(resolved))
+    if (!Object.keys(sources).length && PROFILE_SECTIONS.some((section) => declared[id][section] === null))
+      fail(`Deployment profile '${id}' requires at least one file mapping.`);
   const defaultProfile = value.default ?? null;
   if (defaultProfile !== null && !Object.hasOwn(resolved, defaultProfile))
     fail('deploymentProfiles.default must name a configured profile.');
-  const result = { default: defaultProfile, required: [...required], enabled, profiles: resolved };
+  const differs = differingKeys(value.differs ?? []);
+  const result = {
+    default: defaultProfile,
+    required: [...required],
+    enabled,
+    ...(differs.length ? { differs } : {}),
+    profiles: resolved,
+  };
   Object.defineProperty(result, 'configDirectory', { value: base });
-  profileSelection(result);
+  // The files of a parent in another part of the catalogue can be the required ones.
+  if (parents || !Object.values(resolved).some((sources) => sources.extends)) profileSelection(result);
   return result;
 }
+
+/** The profile `id` with the profiles it extends before it, the farthest first. Empty without a profile. */
+export const deploymentProfileChain = (config, id) =>
+  id == null ? [] : [...extendedProfiles(config, id).toReversed(), id];
 
 function unconfiguredProfileMessage(config, profile, pinStateFile) {
   if (!pinStateFile) return 'Select a configured deployment profile.';
@@ -97,19 +215,26 @@ function unconfiguredProfileMessage(config, profile, pinStateFile) {
   return `Select a configured deployment profile: the locally pinned profile ${JSON.stringify(String(profile))} is not configured (configured: ${configured}). Remove simulator.deploymentProfilePin from ${pinStateFile}, or restore the profile.`;
 }
 
+function checkPin(pin) {
+  keys(pin, ['profile', 'enabled', 'corrections'], 'Deployment profile pin');
+  if (!Object.hasOwn(pin, 'profile') && (pin.corrections === undefined || pin.enabled !== undefined))
+    fail('Deployment profile pin requires profile (an ID or null).');
+  flags(pin.enabled, 'Deployment profile pin.enabled');
+  if (pin.corrections !== undefined && !CORRECTION_SWITCH.includes(pin.corrections))
+    fail(`Deployment profile pin.corrections must be ${CORRECTION_SWITCH.join(', ')}.`);
+}
+
 /**
- * A null pin follows config defaults; {profile:null} explicitly selects no profile. `pinStateFile` names the state file
+ * A null pin follows config defaults; {profile:null} explicitly selects no profile, and {corrections} alone keeps the
+ * default profile with another switch of the corrections. `pinStateFile` names the state file
  * a restored pin came from, so a pin that no longer matches the configuration names its remedy.
  */
 export function profileSelection(config, pin = null, { pinStateFile = null } = {}) {
-  if (pin !== null) {
-    keys(pin, ['profile', 'enabled'], 'Deployment profile pin');
-    if (!Object.hasOwn(pin, 'profile')) fail('Deployment profile pin requires profile (an ID or null).');
-    flags(pin.enabled, 'Deployment profile pin.enabled');
-  }
-  const profile = pin === null ? config.default : pin.profile;
+  if (pin !== null) checkPin(pin);
+  const pinned = pin !== null && Object.hasOwn(pin, 'profile');
+  const profile = pinned ? pin.profile : config.default;
   if (profile !== null && (typeof profile !== 'string' || !Object.hasOwn(config.profiles, profile)))
-    fail(unconfiguredProfileMessage(config, profile, pin !== null && pinStateFile));
+    fail(unconfiguredProfileMessage(config, profile, pinned && pinStateFile));
   const sources = profile === null ? {} : config.profiles[profile];
   const enabled = Object.fromEntries(
     PROFILE_SECTIONS.map((section) => [
@@ -123,7 +248,7 @@ export function profileSelection(config, pin = null, { pinStateFile = null } = {
   for (const section of PROFILE_SECTIONS)
     if (pin?.enabled?.[section] === true && !sources[section])
       fail(`Selected profile has no '${section}' file mapping.`);
-  return { profile, enabled, sources, pinned: pin !== null };
+  return { profile, enabled, sources, pinned };
 }
 
 function relativeProfilePath(config, file) {
@@ -240,6 +365,70 @@ function profileDiagnostics(unset) {
   ];
 }
 
+/** The pages files of a loaded profile as a list. */
+export const pagesFilesOf = (active) => [active?.pagesFile ?? []].flat();
+
+const profileFiles = (sources) => Object.values(sources).flat();
+
+/** What a profile gives to a correction that takes a value from it, with the files and the fingerprint of that. */
+async function borrowedProfile(config, profile) {
+  const loaded = await loadDeploymentProfiles(config, { profile });
+  return {
+    pagesFiles: pagesFilesOf(loaded),
+    environmentVariables: loaded.environmentVariables,
+    connectionReferences: loaded.connectionReferences,
+    files: profileFiles(loaded.sources),
+    fingerprint: loaded.fingerprint,
+  };
+}
+
+/**
+ * The corrections that a run with the selected profile applies, read and checked (corrections.mjs), for importPortal and
+ * withDefinedVariables: `entries`, the switch value `apply`, and the profiles that entries take values from.
+ */
+async function correctionPlan(config, corrections, { profile, pin }) {
+  if (!corrections) return null;
+  // Loaded here, so that reading a configuration without corrections does not load them.
+  const [
+    { readCorrections, selectsProfile },
+    { applyVariableCorrections, checkVariableCorrections },
+    { correctSolution, solutionCorrectionsKey },
+  ] = await Promise.all([
+    import('./corrections.mjs'),
+    import('./corrections-apply.mjs'),
+    import('./corrections-solution.mjs'),
+  ]);
+  const { entries, files, revisions } = await readCorrections(corrections, { profileConfig: config });
+  const names = entries.flatMap(({ set, expect }) => [set?.profile, expect?.profile]);
+  const borrowed = new Map();
+  for (const name of new Set(names.filter((item) => item !== undefined)))
+    borrowed.set(name, await borrowedProfile(config, name));
+  const apply = appliedSwitch(corrections, pin);
+  const taken = [...borrowed.values()];
+  return {
+    entries,
+    selected: entries.filter((entry) => selectsProfile(entry, config, profile)).length,
+    applyVariables: applyVariableCorrections,
+    applySolution: correctSolution,
+    solutionKey: solutionCorrectionsKey({ entries, profileConfig: config, profile, apply }),
+    checkVariables: checkVariableCorrections,
+    revisions,
+    profileConfig: config,
+    profile,
+    apply,
+    borrowed,
+    files: [...new Set([...files, ...taken.flatMap((item) => item.files)])],
+    // An empty file changes nothing, so it leaves the fingerprint of the profile as it is.
+    fingerprint: entries.length
+      ? JSON.stringify([apply, profile, [...revisions], taken.map((item) => item.fingerprint)])
+      : '',
+  };
+}
+
+/**
+ * Loads the files of the selected profile. With `options.corrections` (resolveCorrections) the result carries the plan
+ * of the site's corrections too; `options.profileName` is the profile of the export that `deploymentProfile` names.
+ */
 export async function loadDeploymentProfiles(config, pin = null, options = {}) {
   const selection = profileSelection(config, pin, options);
   const loaded = new Map(),
@@ -276,16 +465,70 @@ export async function loadDeploymentProfiles(config, pin = null, options = {}) {
       });
     }
   }
+  const plan = await correctionPlan(config, options.corrections, {
+    profile: selection.profile ?? options.profileName ?? null,
+    pin,
+  });
+  const contentHash = createHash('sha256').update(
+    JSON.stringify({ profile: selection.profile, enabled: selection.enabled, contents }),
+  );
+  if (plan) contentHash.update(plan.fingerprint);
   return {
     ...selection,
     environmentVariables,
+    ...(plan ? { corrections: plan } : {}),
     connectionReferences,
     diagnostics: profileDiagnostics(unset),
     pagesFile: selection.enabled.pages ? selection.sources.pages : undefined,
     // Hash every active file so external settings changes participate in runtime evidence.
-    fingerprint: createHash('sha256')
-      .update(JSON.stringify({ profile: selection.profile, enabled: selection.enabled, contents }))
-      .digest('hex'),
+    fingerprint: contentHash.digest('hex'),
+  };
+}
+
+/**
+ * What `--deployment-profile` selects for one run: `{ pin }` for a configured profile, `{ deploymentProfile }` for one in
+ * the export of a site that configures none, and nothing without the option. An unknown id is refused with the known ones.
+ */
+export function requestedProfile(profiles, id) {
+  if (id === undefined) return {};
+  const known = Object.keys(profiles?.profiles ?? {});
+  if (!known.length) return { deploymentProfile: id };
+  if (!known.includes(id))
+    throw new Error(
+      `Unknown deployment profile ${JSON.stringify(id)}. ${nameChoices(id, known, 'deployment profiles')}`,
+    );
+  return { pin: { profile: id } };
+}
+
+/** The refusal of `deploymentProfile`, which names a profile file of the export, beside the mapped `deploymentProfiles`. */
+export const bothProfileKinds = (deploymentProfile) =>
+  'Use deploymentProfiles or deploymentProfile (a profile file of the export), not both. To start with one of deploymentProfiles, name it as ' +
+  `their default: deploymentProfiles: { default: ${JSON.stringify(deploymentProfile)}, profiles: … }.`;
+
+/** Loads the profile and corrections of a portal entry or site: `deploymentProfiles`, `corrections`, `deploymentProfile`. */
+export function loadPortalProfile({ deploymentProfiles, corrections, deploymentProfile }, pin = null, options = {}) {
+  if (deploymentProfile && Object.keys(deploymentProfiles?.profiles ?? {}).length)
+    throw new Error(bothProfileKinds(deploymentProfile));
+  return loadDeploymentProfiles(deploymentProfiles ?? resolveDeploymentProfiles(), pin, {
+    ...options,
+    corrections,
+    profileName: exportedProfileName(deploymentProfile),
+  });
+}
+
+const exportedProfileName = (name) => name?.replace(/\.deployment\.ya?ml$/i, '');
+
+/**
+ * The pin after a selection in `/_sim/` or by its API. A body that names only the profile keeps the pinned switch of the
+ * corrections, and one that names only the switch keeps the pinned profile. Null removes both.
+ */
+export function selectedPin(previous, body) {
+  if (body === null) return null;
+  const { corrections: pinned, ...pinnedProfile } = previous ?? {};
+  const { corrections = pinned, ...given } = body;
+  return {
+    ...(Object.keys(given).length ? given : pinnedProfile),
+    ...(corrections === undefined ? {} : { corrections }),
   };
 }
 
@@ -293,7 +536,8 @@ export async function loadDeploymentProfiles(config, pin = null, options = {}) {
  * The active profile with its EnvironmentVariables limited to the Solution's definitions (`{ schemaName }` rows):
  * types and definitions are never invented, so an entry without a definition changes nothing, is not counted, and is
  * a DEPLOYMENT_PROFILE_VARIABLE_UNDEFINED warning naming the profile and the schema name. Repeatable as the
- * definitions change: it always starts from the entries the profile files loaded.
+ * definitions change: it always starts from the entries the profile files loaded. The site's corrections of variables
+ * apply to what is left.
  */
 export function withDefinedVariables(active, definitions = []) {
   const loaded = active.loadedEnvironmentVariables ?? active.environmentVariables ?? {};
@@ -304,9 +548,7 @@ export function withDefinedVariables(active, definitions = []) {
     if (defined.has(name.toLowerCase())) environmentVariables[name] = value;
     else undefinedNames.push(name);
   return {
-    ...active,
-    loadedEnvironmentVariables: loaded,
-    environmentVariables,
+    ...withCorrectedVariables({ ...active, environmentVariables, loadedEnvironmentVariables: loaded }, definitions),
     diagnostics: [
       ...(active.diagnostics ?? []).filter((entry) => entry.code !== 'DEPLOYMENT_PROFILE_VARIABLE_UNDEFINED'),
       ...undefinedNames.map((schemaName) => ({
@@ -320,6 +562,38 @@ export function withDefinedVariables(active, definitions = []) {
   };
 }
 
+/** What a report says about a profile that extends others: their ids, nearest first. */
+function extendsEntry(config, id) {
+  const ancestors = extendedProfiles(config, id);
+  return ancestors.length ? { extends: ancestors } : {};
+}
+
+/**
+ * The scan of the Solutions with the corrections of the active profile: call it after every scan, before anything reads it.
+ * Without such a correction it is the given scan. What became of each entry is in `active.corrections.solution`.
+ */
+export const withCorrectedSolution = (active, scan) =>
+  active?.corrections ? active.corrections.applySolution(active, scan) : scan;
+
+/** The active profile with the site's corrections of environment variables and connections applied, and what became of each of them. */
+export function withCorrectedVariables(active, definitions = []) {
+  if (!active?.corrections) return active;
+  // Repeatable: a reload corrects what the profile files loaded, not what an earlier pass made of it.
+  const loaded = active.loadedConnectionReferences ?? active.connectionReferences;
+  const { environmentVariables, connectionReferences, rows } = active.corrections.applyVariables(
+    active.corrections,
+    { ...active, connectionReferences: loaded },
+    definitions,
+  );
+  return {
+    ...active,
+    environmentVariables,
+    connectionReferences,
+    loadedConnectionReferences: loaded,
+    variableCorrections: rows,
+  };
+}
+
 /** Status contains file mappings and counts, never environment-variable values. */
 export function deploymentProfilesSummary(config, active) {
   return {
@@ -327,13 +601,41 @@ export function deploymentProfilesSummary(config, active) {
     default: config.default,
     defaults: config.enabled,
     required: config.required,
-    profiles: Object.entries(config.profiles).map(([id, sources]) => ({ id, sources })),
+    profiles: Object.entries(config.profiles).map(([id, sources]) => ({ id, ...extendsEntry(config, id), sources })),
     counts: {
       environmentVariables: Object.keys(active.environmentVariables).length,
       connectionReferences: active.connectionReferences.length,
     },
     diagnostics: active.diagnostics ?? [],
   };
+}
+
+/**
+ * Whether the corrections of a site can be used with each of its profiles: `{ files, configured, profiles, errors }`,
+ * null without any. Doctor reports it. No source is read, so it does not say which entries apply.
+ */
+export async function correctionsStatus({ deploymentProfiles, corrections, deploymentProfile }) {
+  if (!corrections?.files.length) return null;
+  const configured = deploymentProfiles ?? resolveDeploymentProfiles();
+  const ids = Object.keys(configured.profiles);
+  const errors = new Set();
+  const profiles = [];
+  let entries = [];
+  for (const id of ids.length ? ids : [null]) {
+    try {
+      const { corrections: plan } = await loadPortalProfile(
+        { deploymentProfiles: configured, corrections, deploymentProfile: ids.length ? null : deploymentProfile },
+        id === null ? null : { profile: id },
+      );
+      entries = plan.entries;
+      profiles.push({ id, valid: true, selected: plan.selected });
+    } catch (error) {
+      profiles.push({ id, valid: false, selected: 0 });
+      // The profile's own files are reported with the profile.
+      if (error.code === 'InvalidCorrections') errors.add(error.message);
+    }
+  }
+  return { files: corrections.files, configured: entries.length, profiles, errors: [...errors] };
 }
 
 // A profile as a start loads it, with its pages modules imported but not run.
@@ -358,9 +660,15 @@ export async function deploymentProfilesStatus(config) {
       }
     try {
       const loaded = await loadCheckedProfile(config, id);
-      profiles.push({ id, files, valid: true, diagnostics: loaded.diagnostics });
+      profiles.push({ id, ...extendsEntry(config, id), files, valid: true, diagnostics: loaded.diagnostics });
     } catch (cause) {
-      profiles.push({ id, files, valid: false, error: { message: cause.message, ...cause.details } });
+      profiles.push({
+        id,
+        ...extendsEntry(config, id),
+        files,
+        valid: false,
+        error: { message: cause.message, ...cause.details },
+      });
     }
   }
   return {

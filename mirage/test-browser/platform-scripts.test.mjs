@@ -505,7 +505,7 @@ test('confined pages load hosted platform script and stylesheet URLs from the lo
   assert.ok(html.includes(`href='${cdn}${css}?a=1&amp;b=2'`));
 });
 
-// @test-kind contract: authored scripts reconfigure installed local date pickers before a visitor edits their text.
+// @test-kind observation: the platform's own scripts of a Bootstrap 3 page, dist/preform.moment_2_29_4.bundle-750b699ecd.js (583160 bytes) and crmentityformview-datetime.js (46807 bytes), run in Chromium with the same steps on 2027-01-01: format() and options() reformat the box, a second datetimepicker() call is ignored, and the bound box loses the seconds that the first format lacks
 for (const transport of ['postback', 'json'])
   test(`an installed picker reformats the visible date and submits typed values through ${transport}`, async (t) => {
     const { app, page } = await schedulePage(t, transport);
@@ -515,18 +515,16 @@ for (const transport of ['postback', 'json'])
       const $ = window.jQuery;
       const group = $(input).closest('.datetimepicker');
       const picker = group.data('DateTimePicker');
-      picker.date('2026-03-19');
+      picker.date('3/19/2026');
       const values = [picker.format(), input.value];
       values.push(picker.format('DD/MM/YYYY') === picker, picker.format(), input.value);
       group.datetimepicker('format', 'YYYY-MM-DD');
       values.push(picker.options().format, input.value);
       picker.options({ format: 'D MMM YYYY' });
       values.push(input.value);
-      group.datetimepicker({ format: 'DD/MM/YYYY' });
+      group.datetimepicker({ format: 'MM/YYYY' });
       values.push(picker === group.data('DateTimePicker'), input.value);
-      window.dateEvents = [];
-      group.on('dp.change', () => window.dateEvents.push('dp.change'));
-      $('#effectiveon').on('change', () => window.dateEvents.push('change'));
+      picker.format('DD/MM/YYYY');
       return values;
     });
     assert.deepEqual(formats, [
@@ -539,23 +537,213 @@ for (const transport of ['postback', 'json'])
       '2026-03-19',
       '19 Mar 2026',
       true,
-      '19/03/2026',
+      '19 Mar 2026',
     ]);
     await display.fill('20/03/2026');
     await display.press('Tab');
     assert.equal(await display.inputValue(), '20/03/2026');
-    assert.equal(await page.locator('#effectiveon').inputValue(), '2026-03-20');
-    assert.deepEqual(await page.evaluate(() => window.dateEvents), ['change', 'dp.change']);
+    assert.equal(await page.locator('#effectiveon').inputValue(), '2026-03-20T00:00:00.0000000');
     const time = page.locator('#expires_datepicker_description');
     await time.evaluate((input) => {
-      window.jQuery(input).closest('.datetimepicker').datetimepicker({ format: 'DD/MM/YYYY HH:mm:ss' });
+      window.jQuery(input).closest('.datetimepicker').data('DateTimePicker').format('DD/MM/YYYY HH:mm:ss');
     });
     await time.fill('20/03/2026 16:04:52');
     await time.press('Tab');
-    assert.equal(await page.locator('#expires').inputValue(), '2026-03-20T16:04:52.0000000');
+    assert.equal(await time.inputValue(), '20/03/2026 16:04:52');
+    assert.equal(await page.locator('#expires').inputValue(), '2026-03-20T16:04:00.0000000');
     await page.getByRole('button', { name: 'Submit', exact: true }).click();
     await page.locator('#MessageLabel').waitFor();
     const [saved] = app.store.snapshot().tables.widget;
     assert.equal(saved?.effectiveon, '2026-03-20');
-    assert.equal(saved?.expires, '2026-03-20T16:04:52Z');
+    assert.equal(saved?.expires, '2026-03-20T16:04:00Z');
   });
+
+// @test-kind observation: the platform's own scripts of a Bootstrap 3 page, dist/preform.moment_2_29_4.bundle-750b699ecd.js (583160 bytes) and crmentityformview-datetime.js (46807 bytes), run in Chromium with the same steps on 2027-01-01: the bound box raises adx:datetimepicker:init before the picker is made and adx:datetimepicker:change before its value changes, through jQuery and up to the document, and never a change event
+test('a date field reports to the page through the events of the platform', async (t) => {
+  const { app, page } = await schedulePage(t);
+  await page.addInitScript(() => {
+    const say = (...entry) => (window.dateEvents ||= []).push(entry.join(' '));
+    document.addEventListener('change', (event) => event.target.id === 'effectiveon' && say('DOM change'), true);
+    document.addEventListener('DOMContentLoaded', () => {
+      const $ = window.jQuery;
+      $(document)
+        .on('adx:datetimepicker:init', (event) => {
+          say('init', event.target.id, event.element === event.target, event.config.format);
+          if (event.target.id === 'effectiveon') event.config.showClear = true;
+          else event.preventDefault();
+        })
+        .on('adx:datetimepicker:change', (event) => {
+          say('change', event.target.id, event.date?.getDate() ?? event.date, event.target.value || 'empty');
+          if (event.date?.getDate() === 21) event.preventDefault();
+        })
+        .on('change', '#effectiveon', () => say('jQuery change'));
+    });
+  });
+  await page.goto(app.url);
+  const display = page.locator('#effectiveon_datepicker_description');
+  await display.waitFor();
+  const type = async (text) => {
+    await display.fill(text);
+    await display.press('Tab');
+    return page.locator('#effectiveon').inputValue();
+  };
+  assert.equal(await type('3/20/2026'), '2026-03-20T00:00:00.0000000');
+  assert.equal(await type('3/21/2026'), '2026-03-20T00:00:00.0000000');
+  assert.equal(await type(''), '');
+  assert.deepEqual(await page.evaluate(() => window.dateEvents), [
+    'init effectiveon true M/D/YYYY',
+    'init expires true M/D/YYYY h:mm A',
+    'change effectiveon 20 empty',
+    'change effectiveon 21 2026-03-20T00:00:00.0000000',
+    'change effectiveon  2026-03-20T00:00:00.0000000',
+  ]);
+  // A page that cancels init keeps the bound box alone.
+  assert.equal(await page.locator('#expires').isVisible(), true);
+  assert.equal(await page.locator('#expires_datepicker_description').count(), 0);
+  await page.locator('#effectiveon + div .input-group-addon').click();
+  assert.equal(await page.getByTitle('Clear selection').count(), 1);
+});
+
+/** A schedule form on a given day whose `effectiveon` picker and an authored one, `own`, get the same limits. */
+async function limitedPage(t, { today, minDate, maxDate, held = false, useCurrent }) {
+  const { app, page } = await schedulePage(t);
+  await page.clock.setFixedTime(new Date(today));
+  await page.addInitScript(
+    ({ limits, held, useCurrent }) => {
+      document.addEventListener('DOMContentLoaded', () => {
+        const $ = window.jQuery;
+        const own = () => Object.fromEntries(Object.entries(limits).map(([name, day]) => [name, window.moment(day)]));
+        $('form').append(
+          `<div id="group" class="input-group"><input id="own" name="own" value="${held ? '1/12/2027' : ''}"><span class="input-group-addon">x</span></div>`,
+        );
+        $('#group').datetimepicker({ format: 'M/D/YYYY', useCurrent, ...own() });
+        $(document).on('adx:datetimepicker:init', (event) => {
+          if (event.target.id !== 'effectiveon') return;
+          if (held) event.target.value = '2027-01-12T00:00:00.0000000';
+          Object.assign(event.config, { useCurrent, ...own() });
+        });
+      });
+    },
+    { limits: { ...(minDate && { minDate }), ...(maxDate && { maxDate }) }, held, useCurrent },
+  );
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(app.url);
+  await page.locator('#effectiveon_datepicker_description').waitFor();
+  const state = () =>
+    page.evaluate(() => {
+      const $ = window.jQuery;
+      const shown = (group) => group.data('DateTimePicker').date()?.format('M/D/YYYY') ?? null;
+      const field = document.querySelector('#effectiveon');
+      return {
+        field: [field.nextElementSibling.querySelector('input').value, shown($(field).next()), field.value],
+        own: [document.querySelector('#own').value, shown($('#group'))],
+      };
+    });
+  /** Submits the form; answers what the browser sent for both boxes and what the runtime saved. */
+  const submit = async () => {
+    const sent = page.waitForRequest((request) => request.method() === 'POST');
+    await page.getByRole('button', { name: 'Submit', exact: true }).click();
+    const request = await sent;
+    await page.locator('#MessageLabel').waitFor();
+    const body = await new Response(request.postDataBuffer(), {
+      headers: { 'content-type': request.headers()['content-type'] },
+    }).formData();
+    const field = [...body.keys()].find((name) => name.endsWith('effectiveon'));
+    return [body.get(field), body.get('own'), app.store.snapshot().tables.widget[0].effectiveon ?? null];
+  };
+  return { page, errors, state, submit };
+}
+
+// @test-kind observation: the platform's own scripts of a Bootstrap 3 page, dist/preform.moment_2_29_4.bundle-750b699ecd.js (583160 bytes) and crmentityformview-datetime.js (46807 bytes), run in Chromium with the same steps on 2027-01-01: after a typed date a script's date outside the limits leaves box and getter alone, yet raises change and error and goes to the bound box; before any typed date it raises an error only
+test('a date that a script sets outside the limits is refused as on the platform, and the form posts it', async (t) => {
+  const { page, errors, state, submit } = await limitedPage(t, {
+    today: '2027-01-10T12:00:00',
+    minDate: '2027-01-05',
+    maxDate: '2027-01-20',
+    useCurrent: false,
+  });
+  const call = (day) =>
+    page.evaluate((day) => {
+      const $ = window.jQuery;
+      const seen = [];
+      for (const group of [$('#effectiveon').next(), $('#group')]) {
+        group.on('dp.change.test dp.error.test', (event) =>
+          seen.push(`${group[0].id || 'field'} ${event.type}.${event.namespace} ${event.date.format('M/D/YYYY')}`),
+        );
+        group.data('DateTimePicker').date(day);
+        group.off('.test');
+      }
+      return seen.map((entry) => entry.replace('.test', ''));
+    }, day);
+  await call('1/12/2027');
+  const before = await state();
+  assert.deepEqual(before, {
+    field: ['1/12/2027', '1/12/2027', '2027-01-12T00:00:00.0000000'],
+    own: ['1/12/2027', '1/12/2027'],
+  });
+  assert.deepEqual(await call('1/27/2027'), ['field dp.error 1/27/2027', 'group dp.error 1/27/2027']);
+  assert.deepEqual(await state(), before);
+  await page.evaluate(() => window.Page_Validators.push({ id: 'DateFormatValidatorown', errormessage: '' }));
+  for (const box of ['#effectiveon_datepicker_description', '#own']) {
+    await page.locator(box).fill('1/13/2027');
+    await page.locator(box).press('Tab');
+  }
+  // The picker needs the entry while it reads typed text; the form's validation knows no such validator.
+  await page.evaluate(() => window.Page_Validators.pop());
+  assert.deepEqual(await call('1/27/2027'), [
+    'field dp.change 1/27/2027',
+    'field dp.error 1/27/2027',
+    'group dp.change 1/27/2027',
+    'group dp.error 1/27/2027',
+  ]);
+  assert.deepEqual(await state(), {
+    field: ['1/13/2027', '1/13/2027', '2027-01-27T00:00:00.0000000'],
+    own: ['1/13/2027', '1/13/2027'],
+  });
+  assert.deepEqual(await submit(), ['2027-01-27T00:00:00.0000000', '1/13/2027', '2027-01-27']);
+  assert.deepEqual(errors, []);
+});
+
+// @test-kind observation: the platform's own scripts of a Bootstrap 3 page, dist/preform.moment_2_29_4.bundle-750b699ecd.js (583160 bytes) and crmentityformview-datetime.js (46807 bytes), run in Chromium with the same steps on 2027-01-01: a picker with useCurrent starts at a limit that today is beyond; in a form field the stored value is set afterwards and wins, and the limit alone is shown but not stored; an authored box loses even an allowed date
+test('a picker whose limits exclude today starts as on the platform, and the form posts what it holds', async (t) => {
+  const future = { today: '2027-01-01T12:00:00', minDate: '2027-01-05' };
+  const past = { today: '2027-01-30T12:00:00', maxDate: '2027-01-20' };
+  const empty = ['', null, ''];
+  const held = ['1/12/2027', '1/12/2027', '2027-01-12T00:00:00.0000000'];
+  for (const [limit, limits, day] of [
+    ['a future minimum', future, '1/5/2027'],
+    ['a past maximum', past, '1/20/2027'],
+  ])
+    for (const [name, options, field, own] of [
+      ['empty', { useCurrent: true }, [day, day, ''], day],
+      ['with an allowed date', { useCurrent: true, held: true }, held, day],
+      ['empty, without useCurrent', { useCurrent: false }, empty, ''],
+      ['with an allowed date, without useCurrent', { useCurrent: false, held: true }, held, '1/12/2027'],
+    ])
+      await t.test(`${limit}, ${name}`, async (t) => {
+        const { errors, state, submit } = await limitedPage(t, { ...limits, ...options });
+        assert.deepEqual(await state(), { field, own: [own, own || null] });
+        assert.deepEqual(await submit(), [field[2], own, field[2].slice(0, 10) || null]);
+        assert.deepEqual(errors, []);
+      });
+});
+
+// @test-kind observation: script of the platform's Bootstrap 3 picker, dist/preform.moment_2_29_4.bundle-750b699ecd.js (583160 bytes, read 2027-01-01): its change handler gives the field's DateFormatValidator a check of the typed text and puts today's date in the message
+test('a form with text that is not a date in a date field does not submit', async (t) => {
+  const { app, page } = await schedulePage(t);
+  await page.clock.setFixedTime(new Date('2027-01-10T12:00:00'));
+  await page.goto(app.url);
+  const display = page.locator('#effectiveon_datepicker_description');
+  await display.fill('soon');
+  await display.press('Tab');
+  await page.getByRole('button', { name: 'Submit', exact: true }).click();
+  await page.getByText('Effective must have a valid date format. Example: 1/10/2027').first().waitFor();
+  assert.equal(await display.inputValue(), 'soon');
+  assert.equal(app.store.snapshot().tables.widget.length, 0);
+  await display.fill('1/12/2027');
+  await display.press('Tab');
+  await page.getByRole('button', { name: 'Submit', exact: true }).click();
+  await page.locator('#MessageLabel').waitFor();
+  assert.equal(app.store.snapshot().tables.widget[0].effectiveon, '2027-01-12');
+});

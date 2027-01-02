@@ -16,7 +16,7 @@ import { importedIdOf, metadataComponentName, metadataUuidV5 } from './metadata-
 import { parseSolutionXml, pickLabel } from './solution-xml.mjs';
 import { ATTRIBUTE_TYPE_NAMES, attributeMetadata, isSecurableLookup } from './attribute-metadata.mjs';
 import { tableFields } from './solution-fields.mjs';
-import { pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
+import { connectionReference, pluralizeEntitySetName, standardTable } from './solution-standard.mjs';
 import {
   ACCESS_RIGHTS,
   hasTablePrivileges,
@@ -634,6 +634,14 @@ const auditFlag = (value, canBeChanged, name) => ({
   CanBeChanged: canBeChanged,
   ManagedPropertyLogicalName: name,
 });
+
+// As the connection relationships of the import (solution-schema.mjs): the export says it, else the reference that lists
+// the relationships of a standard table. What the metadata API wrote wins. Another table gets no answer here.
+function connectionsFlag({ s, m, logical }) {
+  const written = m?.dataverseMetadata?.IsConnectionsEnabled;
+  const enabled = written ?? s?.connections ?? (connectionReference(logical) ? true : undefined);
+  return enabled === undefined ? {} : { IsConnectionsEnabled: managed('canmodifyconnectionsettings', boolOf(enabled)) };
+}
 
 // Mapping dataverseMetadata: a key the shape already has takes the mapping's value (identity keys excluded).
 function withOverrides(shape, overrides) {
@@ -1806,9 +1814,25 @@ export function createMetadataService({
     return tables.get(logical);
   }
 
+  // The export of a site writes a relationship to web roles as a member of the record. The table has the navigation property
+  // of that name, and no column.
+  function siteColumns(logical, columns) {
+    const navigations = Object.keys(own(virtualRoot().relationships, logical) ?? {}).filter(
+      (name) => columns[name]?.projected,
+    );
+    if (!navigations.length) return columns;
+    return Object.fromEntries(Object.entries(columns).filter(([name]) => !navigations.includes(name)));
+  }
+  // A Solution that extends a table of the site can hold a few of its columns only: the table keeps those that the platform
+  // gives it (model-driven-storage.mjs marks them as projected).
+  const platformColumns = (s, columns) =>
+    s.schemaComplete || s.completeFile
+      ? {}
+      : Object.fromEntries(Object.entries(columns).filter(([, field]) => field?.projected));
+
   // The columns of a table: s is its Solution schema table, m its mapping.
   function columnsOf(root, logical, s, m) {
-    const thin = mappedColumns(m);
+    const thin = siteColumns(logical, mappedColumns(m));
     // API-created columns (customColumns, reapplied onto the mapping) stay above the standard columns.
     const custom = Object.fromEntries(
       Object.entries(thin).filter(
@@ -1818,7 +1842,7 @@ export function createMetadataService({
     const declaresColumns = s?.schemaComplete || s?.completeFile || Object.keys(s?.attributes ?? {}).length > 0;
     const fields = s
       ? {
-          ...(!declaresColumns ? thin : {}),
+          ...(!declaresColumns ? thin : platformColumns(s, thin)),
           ...standardFields(logical),
           ...solutionColumnsOf(root, logical),
           ...custom,
@@ -1982,6 +2006,7 @@ export function createMetadataService({
           ? !(src.s?.isIntersect || src.m?.intersect)
           : optimisticConcurrencyOf(src.logical)),
       IsAuditEnabled: auditFlag(dm.IsAuditEnabled ?? src.s?.isAuditEnabled ?? false, true, 'canmodifyauditsettings'),
+      ...connectionsFlag(src),
       ...(src.def ? { HasNotes: src.s?.relatedNotes ?? standardNoteTables().includes(src.logical) } : {}),
     };
     // Elastic tables take no charts or duplicate detection (the CanManyToMany message refuses their N:N relationships;
@@ -2539,8 +2564,10 @@ export function createMetadataService({
     }
     const mappingStore = storeOf();
     const names = logicalNames();
+    const site = virtualRoot().relationships;
+    const declared = (logical) => ({ ...own(site, logical), ...source(logical).m?.relationships });
     for (const logical of names)
-      for (const [nav, rel] of Object.entries(relationshipsOf(mappingStore, logical, source(logical).m?.relationships)))
+      for (const [nav, rel] of Object.entries(relationshipsOf(mappingStore, logical, declared(logical))))
         mappedRecords(logical, nav, rel).forEach(add);
     for (const logical of names) addImplicitRelationships(records, source(logical));
     return [...records.values()];
@@ -3390,7 +3417,7 @@ export function createMetadataService({
   // The navigations only the platform declares, read by a direct request alone.
   function httpPlatformNavigations(logical) {
     const src = source(logical);
-    if (!src?.s) return {};
+    if (!src?.s && !(src && createdThroughWebApi(src))) return {};
     const images = Object.entries(src.fields).filter(
       ([, field]) => String(field?.columnMetadata?.type ?? field?.dataverseType ?? '').toLowerCase() === 'image',
     );

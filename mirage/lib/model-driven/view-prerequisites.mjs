@@ -1,5 +1,6 @@
 import { parseSolutionXml, descendants } from '../solution-xml.mjs';
 import { standardFields } from '../dataverse-standard.mjs';
+import { formSubgrids, isMainForm } from './solution.mjs';
 
 const norm = (value) =>
   String(value ?? '')
@@ -94,22 +95,58 @@ function appTables(app) {
   );
 }
 
-/** What an app shows: its tables, the views it declares, and the tables it declares a view of. */
-function appSurface(app, views) {
-  const declaredIds = new Set(
-    (app.components ?? []).filter((component) => component.type === 26).map((component) => norm(component.id)),
-  );
+const componentIds = (app, type) =>
+  new Set((app.components ?? []).filter((component) => component.type === type).map(({ id }) => norm(id)));
+const isGridView = (view) => !view.queryType;
+
+// The subgrids of the forms that an app shows: of each of its tables the main forms it declares, or all of them.
+function appSubgrids(app, tables, forms) {
+  const declaredIds = componentIds(app, 60);
+  const ofTables = forms.filter((form) => tables.has(norm(form.entity)) && isMainForm(form));
+  const declared = ofTables.filter((form) => declaredIds.has(norm(form.id)));
+  const limited = new Set(declared.map((form) => form.entity));
+  return [...declared, ...ofTables.filter((form) => !limited.has(form.entity))].flatMap((form) => formSubgrids(form));
+}
+
+/** What an app shows: its tables, the views it declares, the tables it declares a view of, and the subgrids of its forms. */
+function appSurface(app, views, forms) {
+  const declaredIds = componentIds(app, 26);
   const declared = new Set(views.filter((view) => declaredIds.has(norm(view.id))));
-  return { app, tables: appTables(app), declared, limited: new Set([...declared].map((view) => view.entity)) };
+  const tables = appTables(app);
+  let subgrids;
+  return {
+    app,
+    tables,
+    declared,
+    limited: new Set([...declared].map((view) => view.entity)),
+    limitedGrids: new Set([...declared].filter(isGridView).map((view) => view.entity)),
+    // Read only for a view with a gap: it parses the forms.
+    subgrids: () => (subgrids ??= appSubgrids(app, tables, forms)),
+  };
+}
+
+// A subgrid shows its own view, and the others that its view picker offers, of any table and whatever views the app declares.
+const isInSubgrid = (view, subgrids) =>
+  isGridView(view) &&
+  subgrids.some(
+    (subgrid) =>
+      subgrid.entity === norm(view.entity) &&
+      (subgrid.view === norm(view.id) ||
+        (subgrid.viewPickerEnabled && (!subgrid.views?.length || subgrid.views.includes(norm(view.id))))),
+  );
+
+// An app that declares views of a table shows only those; without one it shows every view of the table. A declared view of
+// another kind, such as a lookup view, leaves the grid its views.
+function isShown(view, { tables, declared, limited, limitedGrids }) {
+  const limits = isGridView(view) ? limitedGrids : limited;
+  return tables.has(norm(view.entity)) && (declared.has(view) || !limits.has(view.entity));
 }
 
 function appendViewGaps(results, view, missing, surfaces) {
   if (!missing.size) return;
-  const table = norm(view.entity);
-  for (const { app, tables, declared, limited } of surfaces) {
-    // An app that declares views of a table shows only those; without one it shows every view of the table.
-    if (limited.has(view.entity) && !declared.has(view)) continue;
-    if (!tables.has(table)) continue;
+  for (const surface of surfaces) {
+    if (!isShown(view, surface) && !isInSubgrid(view, surface.subgrids())) continue;
+    const { app } = surface;
     for (const gap of missing.values())
       results.push({
         app: app.uniqueName ?? app.id,
@@ -143,7 +180,7 @@ export function viewColumnPrerequisites({ metadata = {}, mappings = {} } = {}) {
   }
   const results = [];
   const views = metadata.views ?? [];
-  const surfaces = (metadata.modelDrivenApps ?? []).map((app) => appSurface(app, views));
+  const surfaces = (metadata.modelDrivenApps ?? []).map((app) => appSurface(app, views, metadata.forms ?? []));
   for (const view of views) {
     const missing = collectViewMissing(view, fields);
     if (!missing) continue;

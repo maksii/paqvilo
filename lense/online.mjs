@@ -7,7 +7,8 @@ const MAX_COMPARISON_BYTES = 32 * 1024 * 1024;
 const retryableStatus = (status) => status >= 500 || status === 429;
 const retryableAttempt = (status, attempt, attempts) => retryableStatus(status) && attempt < attempts - 1;
 const shouldReadBody = (readBody, status) => readBody && status === 200;
-const exceedsComparisonLimit = (length, limit) => Number(length) > limit;
+const exceedsLimit = (length, limit) => Number(length) > limit;
+const tooLarge = (limit) => ({ status: 0, body: null, error: `The answer exceeds ${limit / 1024 / 1024} MiB` });
 
 /** Metadata stores URL paths, sometimes already percent-encoded. Never let them change authority. */
 export function portalResourceUrl(origin, urlPath) {
@@ -41,16 +42,15 @@ export function portalResourceUrl(origin, urlPath) {
 }
 
 /** One attempt through a Playwright request context: the browser's own sign-in, no redirects followed. */
-async function fetchWithRequest(request, url, { timeout, readBody }) {
+async function fetchWithRequest(request, url, { timeout, readBody, maxBytes }) {
   const res = await request.fetch(url, { method: 'GET', maxRedirects: 0, timeout, failOnStatusCode: false });
   try {
     const status = res.status();
     if (!readBody || status !== 200) return { status, body: null };
-    if (Number(res.headers()['content-length']) > MAX_COMPARISON_BYTES)
-      return { status: 0, body: null, error: 'Comparison exceeds 32 MiB' };
+    if (exceedsLimit(res.headers()['content-length'], maxBytes)) return tooLarge(maxBytes);
     const body = await res.body();
-    if (body.length > MAX_COMPARISON_BYTES) return { status: 0, body: null, error: 'Comparison exceeds 32 MiB' };
-    return { status, body };
+    if (body.length > maxBytes) return tooLarge(maxBytes);
+    return { status, body, contentType: res.headers()['content-type'] ?? null };
   } finally {
     await res.dispose?.().catch(() => {});
   }
@@ -59,13 +59,13 @@ async function fetchWithRequest(request, url, { timeout, readBody }) {
 /**
  * `request`: an optional Playwright APIRequestContext; with it the comparison runs with the
  * browser's sign-in (a signed-in portal serves its web files only to that session).
- * @returns {Promise<{status: number, body: Buffer|null, error?: string}>} status 0 on network failure
+ * @returns {Promise<{status: number, body: Buffer|null, contentType?: string|null, error?: string}>} status 0 on network failure
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function fetchOnline(
   origin,
   urlPath,
   attempts = 3,
-  { signal, timeout = 15_000, readBody = true, request = null } = {},
+  { signal, timeout = 15_000, readBody = true, request = null, maxBytes = MAX_COMPARISON_BYTES } = {},
 ) {
   if (!Number.isInteger(attempts) || attempts < 1) throw new Error('Attempts must be a positive integer');
   const url = portalResourceUrl(origin, urlPath);
@@ -75,7 +75,7 @@ async function fetchWithRequest(request, url, { timeout, readBody }) {
       if (signal?.aborted) break;
       if (attempt) await delay(400 * attempt, undefined, { signal });
       if (request) {
-        const result = await fetchWithRequest(request, url, { timeout, readBody });
+        const result = await fetchWithRequest(request, url, { timeout, readBody, maxBytes });
         if (signal?.aborted) break;
         if (retryableAttempt(result.status, attempt, attempts)) {
           error = `HTTP ${result.status}`;
@@ -99,21 +99,20 @@ async function fetchWithRequest(request, url, { timeout, readBody }) {
       }
       const parts = [];
       let size = 0;
-      const limit = MAX_COMPARISON_BYTES;
-      if (exceedsComparisonLimit(res.headers.get('content-length'), limit)) {
+      if (exceedsLimit(res.headers.get('content-length'), maxBytes)) {
         await res.body?.cancel();
-        return { status: 0, body: null, error: 'Comparison exceeds 32 MiB' };
+        return tooLarge(maxBytes);
       }
       for await (const part of res.body ?? []) {
         size += part.length;
-        if (size > limit) return { status: 0, body: null, error: 'Comparison exceeds 32 MiB' };
+        if (size > maxBytes) return tooLarge(maxBytes);
         parts.push(part);
       }
       const body =
         parts.length === 1
           ? Buffer.from(parts[0].buffer, parts[0].byteOffset, parts[0].byteLength)
           : Buffer.concat(parts, size);
-      return { status: res.status, body };
+      return { status: res.status, body, contentType: res.headers.get('content-type') };
     } catch (err) {
       error = err.cause?.message ?? err.message;
     }

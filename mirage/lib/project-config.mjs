@@ -1,22 +1,32 @@
 import path from 'node:path';
-import { importPortal } from './importer.mjs';
+import { importProfiledPortal } from './profiled-portal.mjs';
 import { importSolutionMetadata } from './solution-metadata.mjs';
 import { importSolutionData } from './solution-data.mjs';
 import { scanSolutionSources, buildSolutionSchema } from './solution-schema.mjs';
 import { solutionSideFileHashes } from './solution-content-fingerprint.mjs';
 import { SolutionFileCache } from './solution-cache.mjs';
-import { applyObserved } from './redirects.mjs';
+import { applyObserved } from './observed-export-findings.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
-import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
+import {
+  loadPortalProfile,
+  resolveDeploymentProfiles,
+  withCorrectedSolution,
+  withCorrectedVariables,
+} from './deployment-profiles.mjs';
 // Register pack exports before a runtime reads project data packs. Settings-only readers use project-settings directly.
 import './provider-modules.mjs';
-import { defaultedSetting } from './project-settings.mjs';
+import { declaredFacts } from './platform-facts.mjs';
+import { defaultedSetting, observedConfig, observedForProfile } from './project-settings.mjs';
 
 export * from './project-settings.mjs';
 
-/** Import all configured sources locally and deterministically; this performs no network access. */
+/**
+ * Import all configured sources locally and deterministically; this performs no network access. A portal is read with its
+ * default deployment profile, or with the one that its `profilePin` selects.
+ */
 export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, cacheFile } = {}) {
   if (project.runtime?.kind && project.runtime.kind !== 'power-pages') {
+    const deploymentProfiles = project.deploymentProfiles ?? resolveDeploymentProfiles();
     const organization = await loadOrganizationSources({
       solutionRoots: project.solutionRoots,
       analysisLimits: project.analysisLimits,
@@ -26,6 +36,11 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       cacheFile,
       pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
       pluginAssemblySources: project.pluginAssemblySources ?? null,
+      observed: observedForProfile(
+        observedConfig(project.observed, 'observed', { deploymentProfiles }),
+        deploymentProfiles,
+        deploymentProfiles.default ?? null,
+      ),
     });
     return { project, portals: [], solutionData: organization.solutionData, organization };
   }
@@ -48,32 +63,42 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
     }
     return scans.get(key);
   };
+  // Portals share the layers unless the corrections of one of them change its Solutions.
+  const correctedLayers = async (profiles, roots) => {
+    const loaded = await loadLayers(roots);
+    const scan = await withCorrectedSolution(profiles, loaded.scan);
+    if (scan === loaded.scan) return loaded;
+    return { ...loaded, scan, schema: buildSolutionSchema(scan, { lcid, sideHashes: loaded.sideHashes }) };
+  };
   const portals = [];
   for (const source of project.portals) {
-    if (source.deploymentProfile && Object.keys(source.deploymentProfiles?.profiles ?? {}).length)
-      throw new Error('Use deploymentProfiles or legacy deploymentProfile, not both.');
-    const activeProfiles = await loadDeploymentProfiles(source.deploymentProfiles ?? resolveDeploymentProfiles());
+    const deploymentProfiles = source.deploymentProfiles ?? resolveDeploymentProfiles();
+    const loadedProfiles = await loadPortalProfile(source, source.profilePin);
+    const observed = observedForProfile(
+      observedConfig(source.observed ?? project.observed, 'observed', { deploymentProfiles }),
+      deploymentProfiles,
+      loadedProfiles.profile,
+    );
     const portal = applyObserved(
-      await importPortal(source.sourceDir, {
+      await importProfiledPortal(source.sourceDir, loadedProfiles, {
         lcid,
         cache: portalCache,
-        ...(source.deploymentProfile ? { deploymentProfile: source.deploymentProfile } : {}),
-        ...(activeProfiles.pagesFile
-          ? { deploymentProfile: activeProfiles.profile, deploymentProfileFile: activeProfiles.pagesFile }
-          : {}),
-        ...(source.dataModel ? { dataModel: source.dataModel } : {}),
+        profileName: source.deploymentProfile,
+        sources: source.sourceCache ?? null,
+        ...declaredFacts(source),
       }),
-      source.observed,
+      observed,
+      loadedProfiles.profile,
     );
     const roots = source.solutionRoots ?? project.solutionRoots;
-    const { scan, schema, sideHashes } = await loadLayers(roots);
+    const { scan, schema, sideHashes } = await correctedLayers(loadedProfiles, roots);
     const metadata = await importSolutionMetadata(roots, {
       portal,
       lcid,
       scan,
       schema,
       sideHashes,
-      observed: source.observed,
+      observed,
       pluginAssemblyBuilds: project.pluginAssemblyBuilds ?? null,
       pluginAssemblySources: project.pluginAssemblySources ?? null,
       selectedPluginRoot: project.selectedPluginRoot ?? null,
@@ -85,7 +110,8 @@ export async function bootstrapProject(project, { lcid = project.lcid ?? 1033, c
       lcid,
       allowUnreadableRoots: true,
     });
-    portals.push({ ...source, portal, metadata, solutionData, activeProfiles });
+    const activeProfiles = withCorrectedVariables(loadedProfiles, solutionData.environmentVariables);
+    portals.push({ ...source, portal, metadata, solutionData, activeProfiles, layers: scan.layers });
   }
   const shared = await loadLayers(project.solutionRoots);
   const solutionData = await importSolutionData(project.solutionRoots, { ...shared, lcid, allowUnreadableRoots: true });

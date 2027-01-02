@@ -6,6 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { startSetupServer } from '../lense/setup/server.mjs';
+import { miragePaths } from '../mirage/lib/source-state.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { alive, workspace } from './mirage-stop-workspace.mjs';
 
@@ -210,6 +211,31 @@ for (const kind of ['project', 'catalogue'])
     assert.match(status.runtime.restartCommand, /--dataverse-port 0/);
     assert.doesNotMatch(status.runtime.restartCommand, /--source-profile/);
     await page.control('stop', selectedPid(next));
+    assert.deepEqual(await page.sessions(), []);
+  });
+
+// @test-kind contract: a preview that recorded no launch flags is never restarted with guessed ones
+for (const kind of ['project', 'catalogue'])
+  test(`Setup refuses to restart a ${kind} preview without recorded flags and names the way on`, async (t) => {
+    const { directory, defaults, start } = await workspace(t);
+    const project = kind === 'project' ? path.join(directory, 'api.project.json') : undefined;
+    const site = { source: 'portal', environments: { test: 'https://preview.invalid' }, mirage: { port: 0 } };
+    const config = project ?? path.join(directory, 'paqvilo.config.yml');
+    const settings = project
+      ? { version: 2, runtime: { kind: 'dataverse-api' }, solutions: [], port: 0 }
+      : { sourceRoot: defaults, sites: { sample: site } };
+    await fs.writeFile(config, JSON.stringify(settings));
+    const started = await start(project ? ['--project', project] : ['--config', config, '--site', 'sample']);
+    const { ownershipFile } = miragePaths(null, project ? { project } : { config });
+    const records = JSON.parse(await fs.readFile(ownershipFile, 'utf8'));
+    for (const entry of records.sessions) delete entry.setupLaunchFlags;
+    await fs.writeFile(ownershipFile, JSON.stringify(records));
+    const page = await setup(t, directory, project);
+    const [before] = await page.sessions();
+    const { error } = await page.control('restart', selectedPid(before), 409);
+    assert.match(error.message, /did not record the options it was started with.*Use Stop, then Start, once\./);
+    await alive(started);
+    await page.control('stop', selectedPid(before));
     assert.deepEqual(await page.sessions(), []);
   });
 

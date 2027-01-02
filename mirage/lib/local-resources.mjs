@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { parse } from 'parse5';
 import { STAND_INS } from './local-resource-settings.mjs';
 import { readLocalFile } from '../../lense/local-file.mjs';
+import { portalContentSecurityPolicy } from './content-policy.mjs';
 import { documentAnchors, insertAt, scriptMarker } from './document-injection.mjs';
 import { TELEMETRY_SCRIPTS } from './telemetry-stand-ins.mjs';
 
@@ -11,7 +12,13 @@ export { localResourceSettings } from './local-resource-settings.mjs';
 // Where the runtime serves local stand-ins for external page resources: `<root><entry number>/<element>`.
 const LOCAL_RESOURCE_ROOT = '/_sim-local/resources/';
 const CLIENT = LOCAL_RESOURCE_ROOT + 'client.js';
-const MAX_BYTES = 32 * 1024 * 1024;
+/** Where a page reports the external URLs that its confinement policy blocked. */
+export const BLOCKED_REPORT = LOCAL_RESOURCE_ROOT + 'blocked';
+/** The largest local file that answers for an external one. */
+export const MAX_BYTES = 32 * 1024 * 1024;
+const MAX_BLOCKED = 200;
+const MAX_PAGES = 5;
+const INTEGRITY = /^\s*sha(?:256|384|512)-[\w+/=-]+(?:\s+sha(?:256|384|512)-[\w+/=-]+)*\s*$/;
 
 // What the page reads in a finding, per stand-in.
 const STAND_IN_SERVICES = {
@@ -32,13 +39,12 @@ const escapeAttribute = (value) => value.replaceAll('&', '&amp;').replaceAll('"'
 const SOURCE_ATTRIBUTE = { script: 'src', link: 'href', iframe: 'src' };
 
 /**
- * The stand-ins of a project that states no `localResources`. Confinement blocks these services anyway, and a page that
- * waits for one of them stops there, so both are answered while it is on: never without it, and not the external content
- * that `policy` admits.
+ * The stand-ins of a project that chooses none itself. Confinement blocks these services anyway, and a page that waits for
+ * one of them stops there, so both are answered while it is on: never without it, and not the external content that
+ * `policy` admits.
  */
 const derivedStandIn = (policy) => (entry) =>
-  policy.confinePortalPages === true &&
-  policy.externalAssets !== true &&
+  confines(policy) &&
   !(entry.standIn === 'report-embed' && new Set(policy.externalFrameOrigins).has('https://app.powerbi.com'));
 
 // The local address of an external URL: `{ index, path }`, or null when no entry maps it. `rules` holds one
@@ -59,6 +65,10 @@ function localAddress(rules, root, tag, value) {
   const script = tag === 'script' && rules[index].find(([text, prefix]) => prefix && target.startsWith(text))?.[2];
   return { index, path: `${root}${index}/${tag}${script ? '/' + script : ''}${url.search}${url.hash}` };
 }
+
+// The first directive names the policy that Mirage adds.
+const CONFINEMENT = portalContentSecurityPolicy().split(';')[0];
+const confines = (policy) => policy.confinePortalPages === true && policy.externalAssets !== true;
 
 const rulesOf = (entry) =>
   entry.standIn
@@ -315,6 +325,44 @@ function installRequests(rules, root, address) {
   };
 }
 
+// Tells the runtime which external URLs the confinement policy blocked. The browser reports them after it decided to
+// request them, so a URL that is only text in the page never counts. The values of a query stay in the page.
+function installReporter(endpoint, attributes, confinement) {
+  const TAGS = { 'script-src-elem': 'script', 'style-src-elem': 'link', 'frame-src': 'iframe' };
+  const { fetch } = globalThis;
+  const sent = new Set();
+  const send = (url, directive, tag, integrity) => {
+    const address = url.origin + url.pathname;
+    const key = directive + ' ' + address;
+    if (sent.has(key) || sent.size >= 200) return;
+    sent.add(key);
+    const page = location.pathname;
+    const body = { url: address, query: Boolean(url.search), element: tag, directive, integrity, page };
+    fetch(endpoint, {
+      method: 'POST',
+      keepalive: true,
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    }).catch(() => {});
+  };
+  document.addEventListener('securitypolicyviolation', ({ blockedURI, effectiveDirective, originalPolicy }) => {
+    const url = /^https?:/i.test(blockedURI) && URL.parse(blockedURI);
+    // Another policy of the page is the site's own: it blocks the URL on the live site too.
+    if (!url || !originalPolicy.startsWith(confinement)) return;
+    const tag = TAGS[effectiveDirective] ?? null;
+    const elements = tag ? [...document.querySelectorAll(tag)] : [];
+    if (tag !== 'iframe') {
+      const element = elements.find((item) => item[attributes[tag]] === blockedURI);
+      return send(url, effectiveDirective, tag, element?.integrity || null);
+    }
+    // Chromium names only the origin of a blocked frame.
+    for (const { src } of elements) {
+      const frame = URL.parse(src);
+      if (frame?.origin === url.origin) send(frame, effectiveDirective, tag, null);
+    }
+  });
+}
+
 // The text without the `integrity` attribute: the stand-in has other bytes than the external file.
 function replacementsOf(node, rules) {
   const name = SOURCE_ATTRIBUTE[node.tagName];
@@ -328,6 +376,15 @@ function replacementsOf(node, rules) {
   return { index: found.index, edits };
 }
 
+// Markup before the doctype (faceted search) makes the browser imply the head and body. A real body tag at either
+// end still distinguishes a document from a fragment. Install the client before any script can request an external URL.
+function clientPosition(html) {
+  const { headStart, bodyStart, bodyEnd, firstScript } = documentAnchors(html, { scripts: true });
+  if (headStart >= 0) return headStart;
+  if (bodyStart < 0 && bodyEnd < 0) return -1;
+  return bodyStart >= 0 && bodyStart < firstScript ? bodyStart : firstScript;
+}
+
 /**
  * The runtime's side of `localResources`: rewrites documents, answers the local URLs and reports what was replaced.
  * `stated` is the checked setting, or undefined when the project states none. `policy()` reads the current content policy;
@@ -337,9 +394,16 @@ export function createLocalResources(
   stated,
   { projectRoot, mime, diagnostics, recordDiagnostic, policy = () => ({}) },
 ) {
-  const entries = stated ?? Object.keys(STAND_INS).map((standIn) => ({ standIn }));
+  // Mapping files says nothing about stand-ins: only an empty list or a stand-in entry chooses them.
+  const chosen = stated !== undefined && (!stated.length || stated.some((entry) => entry.standIn));
+  const derived = chosen ? [] : Object.keys(STAND_INS).map((standIn) => ({ standIn, derived: true }));
+  // Derived ones come last, so a mapped file wins over the stand-in of its address.
+  const entries = [...(stated ?? []).filter((entry) => entry.standIn !== 'none'), ...derived];
   // Confinement can be switched while the runtime serves. An entry keeps its number, and has no rules while it is off.
-  const selection = (current) => (stated === undefined ? derivedStandIn(current ?? policy()) : () => true);
+  const selection = (current) => {
+    const admitted = derivedStandIn(current ?? policy());
+    return (entry) => !entry.derived || admitted(entry);
+  };
   const activeEntries = (current) => entries.filter(selection(current));
   const rulesFor = (active) => entries.map((entry) => (active.includes(entry) ? rulesOf(entry) : []));
   const shown = (entry) => path.relative(projectRoot, entry.file).replaceAll('\\', '/');
@@ -364,18 +428,19 @@ export function createLocalResources(
   }
   function reportDerived(active) {
     if (diagnostics.some((item) => item.code === 'LOCAL_RESOURCE_STAND_IN')) return;
-    const standIns = active.map(({ standIn }) => standIn);
+    const standIns = active.filter((entry) => entry.derived).map(({ standIn }) => standIn);
+    const off = stated === undefined ? 'localResources: []' : 'A { standIn: none } entry in localResources';
     recordDiagnostic({
       code: 'LOCAL_RESOURCE_STAND_IN',
       severity: 'info',
       standIn: standIns.join(', '),
       message: `confinePortalPages blocks external content, so Mirage answers these services locally: ${standIns
         .map((name) => STAND_IN_SERVICES[name])
-        .join('; ')}. Pages get a stand-in, not the service, and nothing is sent. localResources: [] switches it off.`,
+        .join('; ')}. Pages get a stand-in, not the service, and nothing is sent. ${off} switches it off.`,
     });
   }
   function reportReplaced(entry, active) {
-    if (stated === undefined) return reportDerived(active);
+    if (entry.derived) return reportDerived(active);
     if (entry.standIn) {
       if (!diagnostics.some((item) => item.code === 'LOCAL_RESOURCE_STAND_IN' && item.standIn === entry.standIn))
         recordDiagnostic({
@@ -413,15 +478,17 @@ export function createLocalResources(
       html,
       edits.map(([location, replacement]) => [location.startOffset, location.endOffset, replacement]),
     );
-    const head = documentAnchors(text).headStart;
-    if (head < 0 || text.includes(`src="${CLIENT}"`)) return text;
+    const position = clientPosition(text);
+    if (position < 0 || text.includes(`src="${CLIENT}"`)) return text;
     return insertAt(
       text,
-      head,
+      position,
       `<script${scriptMarker(injectedScripts)} data-sim-local-only="resources" src="${CLIENT}"></script>`,
     );
   }
 
+  const reporter = () =>
+    `(${installReporter})(${JSON.stringify(BLOCKED_REPORT)}, ${JSON.stringify(SOURCE_ATTRIBUTE)}, ${JSON.stringify(CONFINEMENT)});\n`;
   const clientScript = (active) => `{
 const rules = ${JSON.stringify(rulesFor(active))}, root = ${JSON.stringify(LOCAL_RESOURCE_ROOT)}, attributes = ${JSON.stringify(SOURCE_ATTRIBUTE)};
 const address = ${localAddress};
@@ -456,8 +523,10 @@ ${active.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, add
     if (!pathname.startsWith(LOCAL_RESOURCE_ROOT)) return null;
     const active = activeEntries();
     if (!active.length) return null;
-    if (pathname === CLIENT)
-      return { status: 200, contentType: EMPTY.script[0], body: Buffer.from(clientScript(active)) };
+    if (pathname === CLIENT) {
+      const script = (confines(policy()) ? reporter() : '') + clientScript(active);
+      return { status: 200, contentType: EMPTY.script[0], body: Buffer.from(script) };
+    }
     const [, number, element, script] =
       /^(\d{1,3})\/(script|link|iframe|data)(?:\/([a-z-]+))?$/.exec(pathname.slice(LOCAL_RESOURCE_ROOT.length)) ?? [];
     const entry = entries[number];
@@ -470,9 +539,40 @@ ${active.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, add
     return { status: 200, contentType: EMPTY[element][0], body: Buffer.from(scripts[script ?? '']) };
   }
 
+  const blocked = new Map();
+  /** Records what a page reported (BLOCKED_REPORT). The page is not trusted: anything unexpected is left out. */
+  function reportBlocked({ url, query, element, directive, integrity, page }) {
+    const parsed = typeof url === 'string' && url.length <= 2048 ? URL.parse(url) : null;
+    if (!parsed || !/^https?:$/.test(parsed.protocol) || parsed.username || parsed.password) return false;
+    if (typeof directive !== 'string' || !/^[a-z-]{1,40}$/.test(directive)) return false;
+    const address = parsed.origin + parsed.pathname;
+    const key = `${directive} ${address}`;
+    if (!blocked.has(key) && blocked.size >= MAX_BLOCKED) return false;
+    const entry = blocked.get(key) ?? {
+      url: address,
+      query: query === true,
+      element: Object.hasOwn(SOURCE_ATTRIBUTE, element) ? element : null,
+      directive,
+      integrity: null,
+      pages: [],
+    };
+    if (typeof integrity === 'string' && integrity.length <= 1024 && INTEGRITY.test(integrity))
+      entry.integrity ??= integrity.trim();
+    const path = typeof page === 'string' && /^\/[^?#]{0,500}$/.test(page) ? page : null;
+    if (path && entry.pages.length < MAX_PAGES && !entry.pages.includes(path)) entry.pages.push(path);
+    blocked.set(key, entry);
+    return true;
+  }
+
   return {
     localize,
     answer,
+    reportBlocked,
+    /** The external URLs that confinement blocked in this run. A page without any entry is unchanged and reports none. */
+    blocked: () => ({
+      recording: confines(policy()) && activeEntries().length > 0,
+      blocked: structuredClone([...blocked.values()]),
+    }),
     /** Reports every configured file that does not exist, before a page asks for it. */
     check() {
       for (const entry of entries) if (entry.file && !existsSync(entry.file)) reportMissing(entry);
@@ -480,7 +580,7 @@ ${active.some((entry) => entry.standIn) ? `(${installRequests})(rules, root, add
     status: (contentPolicy) =>
       activeEntries(contentPolicy).map((entry) =>
         entry.standIn
-          ? { standIn: entry.standIn, ...(stated === undefined && { derived: true }) }
+          ? { standIn: entry.standIn, ...(entry.derived && { derived: true }) }
           : { url: address(entry), file: shown(entry), available: existsSync(entry.file) },
       ),
   };

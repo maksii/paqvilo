@@ -88,21 +88,28 @@ internal static class OutboundGuard {
   }
  }
 
- // Calls that this process cannot refuse are written to standard error and, for the diagnostics of Mirage, to a file: a
- // parent process may keep the standard error of this one to itself.
+ // Calls that this process cannot refuse go to the file that Mirage reads for its diagnostics. Standard error is only for a
+ // process without that file: MSBuild takes each line that a compiler writes there for a build error.
  static readonly HashSet<string> Reported=new HashSet<string>();
  static void Report(string text) {
   lock(Reported)if(!Reported.Add(text))return;
-  Console.Error.WriteLine("Not blocked by outbound: loopback-only: "+text);
   var file=Environment.GetEnvironmentVariable("PAQVILO_OUTBOUND_REPORT");
-  if(string.IsNullOrEmpty(file))return;
-  try {
-   var line=System.Text.Encoding.UTF8.GetBytes(text+"\n");
-   using(var stream=new FileStream(file,FileMode.Append,FileAccess.Write,FileShare.ReadWrite|FileShare.Delete))stream.Write(line,0,line.Length);
-  } catch(Exception error) when(error is IOException||error is UnauthorizedAccessException) {
-   // The runtime that reads it has ended.
-  }
+  if(string.IsNullOrEmpty(file)){Console.Error.WriteLine("Not blocked by outbound: loopback-only: "+text);return;}
+  var line=System.Text.Encoding.UTF8.GetBytes(text+"\n");
+  // Appending is a seek and a write in .NET, so two processes of one build would overwrite each other: one writes at a
+  // time. On Unix only FileShare.None locks other writers out; on Windows Mirage must still be able to read.
+  var share=RuntimeInformation.IsOSPlatform(OSPlatform.Windows)?FileShare.Read|FileShare.Delete:FileShare.None;
+  for(var attempt=0;attempt<ReportAttempts;attempt++)
+   try {
+    using(var stream=new FileStream(file,FileMode.Append,FileAccess.Write,share))stream.Write(line,0,line.Length);
+    return;
+   } catch(Exception error) when(error is DirectoryNotFoundException||error is UnauthorizedAccessException) {
+    return; // The runtime that reads it has ended.
+   } catch(IOException) {
+    Thread.Sleep(ReportPauseMs);
+   }
  }
+ const int ReportAttempts=100,ReportPauseMs=10;
 
  // The request that this asynchronous flow sends, until RequestObserver has checked it. A handler without that check can
  // still reach a proxy that its code names; such a request is refused when it is about to be written.

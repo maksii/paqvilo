@@ -231,8 +231,9 @@ describe('web hook and Service Bus delivery spans', () => {
     assert.equal(stats.byKind.servicebus.count, 1);
     assert.equal(stats.byModule.messaging.count, 1);
     assert.equal(stats.byKind.webhook, undefined);
-    const legacy = session.traces.spans({ kind: 'webhook', module: 'webhooks' });
-    assert.deepEqual(legacy.items, [send], 'saved filters still find these sends');
+    assert.deepEqual(session.traces.spans({ module: 'messaging' }).items, [send]);
+    assert.deepEqual(session.traces.spans({ module: 'webhooks' }).items, [], 'a bus send is no web hook');
+    assert.throws(() => session.traces.spans({ kind: 'webhook' }), { code: 'InvalidTraceFilter', parameter: 'kind' });
     assert.equal(send.status, 'ok');
     assert.equal(send.recordId, WIDGET);
     assert.equal(send.attributes.transport, 'servicebus');

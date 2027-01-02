@@ -9,12 +9,12 @@ const EVERY_WEBSITE = '*';
 const exportedIds = (portal) =>
   new Set(portal.records.filter((row) => row.kind === 'tablepermission').map((row) => row.id));
 
-/** The websites that need no first copies. A state of an earlier release does not name them: the ones with copies count. */
+/** The websites that need no first copies. The state of one website does not name them: the ones with copies count. */
 function copiedWebsites(state, rules, sites) {
   const named = state.simulator.permissionWebsites;
   const copied = new Set(Array.isArray(named) ? named : []);
   for (const rule of rules) if (rule.imported && rule.websiteId) copied.add(rule.websiteId);
-  // The first website of such a state had copies, and all of them were deleted.
+  // The website of such a state had copies, and all of them were deleted.
   if (!Array.isArray(named) && !rules.some((rule) => rule.imported)) copied.add(sites[0].websiteId);
   return copied;
 }

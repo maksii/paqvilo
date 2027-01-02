@@ -1,8 +1,18 @@
 // Source diagnostics only: no provider, workflow, project module or external reference is executed.
 import YAML from '../yaml-lazy.mjs';
+import { propertyKey } from '../../mirage/lib/flow-property-names.mjs';
 import { expressionSegments, inspectFlowExpressions } from './flow-source-expressions.mjs';
 import { inspectConnectorSource } from './flow-source-connectors.mjs';
 import { inspectMcpTools } from './flow-source-mcp.mjs';
+import {
+  credentialForm,
+  holdsCredential,
+  isCredentialMember,
+  isQueryCredential,
+  literalCredential,
+  namesCredential,
+  shownName,
+} from './credentials.mjs';
 import { unencryptedTarget } from './flow-source-common.mjs';
 import { structuredLocator } from './structured-location.mjs';
 
@@ -141,6 +151,15 @@ export const flowRules = [
     },
   ),
   rule(
+    'FLOW-SEC-005',
+    'Literal credential outside the action inputs',
+    'warning',
+    'security',
+    'A flow contains a literal credential in a parameter, a tracked property or a connection reference.',
+    'Take the value from a secret store or a secure input and rotate a real exposed secret; tracked properties are also written to the run history. No value is printed.',
+    'https://learn.microsoft.com/power-automate/guidance/coding-guidelines/use-secure-inputs-outputs-triggers',
+  ),
+  rule(
     'FLOW-PERF-001',
     'Flow complexity review',
     'hint',
@@ -187,7 +206,7 @@ export const flowRules = [
     'warning',
     'reliability',
     'A literal action reference in a workflow expression is not present in the supplied definition.',
-    'Check the exact action identity and scope; source analysis cannot validate dynamic action references.',
+    'Check the action name (its letter case matters only for items()) and scope; source analysis cannot validate dynamic action references.',
   ),
   rule(
     'FLOW-EXPR-003',
@@ -445,7 +464,7 @@ function invalidAfter(action, actions) {
   if (!object(action.runAfter)) return true;
   return Object.entries(action.runAfter).some(
     ([name, states]) =>
-      !Object.hasOwn(actions, name) ||
+      propertyKey(actions, name) === undefined ||
       !Array.isArray(states) ||
       states.length === 0 ||
       states.some((value) => typeof value !== 'string' || !status.has(value.toLowerCase())),
@@ -456,8 +475,9 @@ function dependencyGraph(actions) {
   const degree = new Map(Object.keys(actions).map((name) => [name, 0]));
   const next = new Map();
   for (const [name, action] of Object.entries(actions)) {
-    for (const parent of Object.keys(object(action?.runAfter) ? action.runAfter : {})) {
-      if (!degree.has(parent)) continue;
+    for (const key of Object.keys(object(action?.runAfter) ? action.runAfter : {})) {
+      const parent = propertyKey(actions, key);
+      if (parent === undefined) continue;
       degree.set(name, degree.get(name) + 1);
       if (!next.has(parent)) next.set(parent, []);
       next.get(parent).push(name);
@@ -526,84 +546,160 @@ function connectorHost(action, references, emit, at) {
 const armExpression = (value) =>
   typeof value === 'string' && value.startsWith('[') && !value.startsWith('[[') && value.endsWith(']');
 
-function credentialMember(action, key, member, owner, { emit, at, arm }) {
-  const azureHeader =
-    action.type === 'Http' &&
-    owner === action.inputs.headers &&
-    /^(?:x-functions-key|ocp-apim-subscription-key)$/i.test(key);
-  const credential = /^(?:authorization|password|clientsecret|client_secret|access_token|apikey|api-key)$/i.test(key);
-  if ((!azureHeader && !credential) || !nonempty(member)) return;
-  // A value with any expression segment, including interpolation inside a larger string, is dynamic.
-  if (!expressionSegments(member).length && !(arm && armExpression(member))) {
-    emit('FLOW-SEC-002', at(owner, key), 'inputs');
-    return;
-  }
-  const secured = action.runtimeConfiguration?.secureData?.properties;
-  if (!Array.isArray(secured) || !secured.includes('inputs'))
-    emit('FLOW-SEC-003', at(action, 'runtimeConfiguration'), 'runtimeConfiguration');
-}
-
-function credentialInputs(action, context) {
-  const pending = [{ value: action.inputs, depth: 0 }];
-  let count = 0;
-  while (pending.length && count++ < nodeLimit) {
-    const { value, depth } = pending.pop();
-    if (!object(value) || depth > 64) continue;
-    for (const [key, member] of Object.entries(value)) {
-      if (object(member)) pending.push({ value: member, depth: depth + 1 });
-      credentialMember(action, key, member, value, context);
-    }
-  }
-}
-
 const escapedExpression = /^@@(?:item|body|outputs)\s*\(/i;
 const guid = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/i;
-// A source-authored name shown in a finding stays short and on one line.
-const shown = (name) =>
-  String(name)
-    .replace(/\p{Cc}+/gu, ' ')
-    .slice(0, 80);
+
+const AZURE_KEY_HEADER = /^(?:x-functions-key|ocp-apim-subscription-key)$/i;
+const AUTHENTICATION_SECRET = /^(?:password|pfx|secret|value)$/i;
+
+/** The HTTP requests that an action or a trigger describes. */
+function requestsOf({ type, inputs }) {
+  if (type === 'Http') return [inputs];
+  return type === 'HttpWebhook' ? [inputs?.subscribe, inputs?.unsubscribe] : [];
+}
+
+/** Whether the place of an input in a request says that its literal is a credential, beyond the names that count everywhere. */
+const isRequestCredential = (action, owner, key, value) =>
+  requestsOf(action).some((request) => {
+    if (owner === request?.headers) return /^cookie$/i.test(key);
+    if (owner === request?.queries) return isQueryCredential(key, value);
+    return owner === request?.authentication && AUTHENTICATION_SECRET.test(key);
+  });
+
+/** The inputs in which the words of a name count, below them too: what an action sends, and the variables that it sets. */
+function namedInputs(action) {
+  const { type, inputs } = action;
+  if (/^(?:Initialize|Set|AppendToArray|AppendToString)Variable$/i.test(type)) return [inputs];
+  if (/^(?:OpenApiConnection|ApiConnection)/i.test(type))
+    return [inputs?.parameters, inputs?.body, inputs?.headers, inputs?.queries];
+  const sent = type === 'Workflow' ? [inputs] : requestsOf(action);
+  return sent.flatMap((request) => [request?.body, request?.headers]);
+}
+
+// A value with any expression segment, including interpolation inside a larger string, is dynamic.
+const isDynamic = (value, arm) => expressionSegments(value).length > 0 || (arm && armExpression(value));
+
+/** The form of a literal under a credential name, else of a text that is a credential itself, as in an expression. */
+const literalForm = (value, named, arm) =>
+  isDynamic(value, arm) ? credentialForm(value) : literalCredential(value, named);
+
+/** A finding about a literal credential names the flow, the place and the form, and nothing of the value. */
+function emitCredential(ruleId, { emit, at, flow }, { owner, key, field, place, form }) {
+  const source = at(owner, key);
+  // Without a position of its own, the place tells the findings of one file apart.
+  const identity = source.exactLocation === false ? { identity: [place] } : undefined;
+  emit(ruleId, source, field, undefined, `Flow '${flow}', ${place}: ${form}.`, identity);
+}
+
+function credentialInputs(action, label, context) {
+  const { emit, at, arm } = context;
+  const scopes = namedInputs(action).filter((value) => value !== null && typeof value === 'object');
+  for (const member of memberStrings(action, 'inputs', { scopes })) {
+    const { owner, key, path, value, listed } = member;
+    const azureHeader = action.type === 'Http' && owner === action.inputs.headers && AZURE_KEY_HEADER.test(key);
+    const named = azureHeader || (!Array.isArray(owner) && isCredentialMember(key));
+    const form = literalForm(value, named || member.named || isRequestCredential(action, owner, key, value), arm);
+    if (form)
+      emitCredential('FLOW-SEC-002', context, { owner, key, field: 'inputs', place: `${label}, input ${path}`, form });
+    // A connector parameter with a path has no finding about its logging.
+    if (!named || listed || String(key).includes('/') || !isDynamic(value, arm)) continue;
+    const secured = action.runtimeConfiguration?.secureData?.properties;
+    if (!Array.isArray(secured) || !secured.includes('inputs'))
+      emit('FLOW-SEC-003', at(action, 'runtimeConfiguration'), 'runtimeConfiguration');
+  }
+}
+
+/** Reports the literal credentials below a member that is no action input. */
+function credentialMembers(owner, key, { field, place, named = false }, context) {
+  for (const member of memberStrings(owner, key, { scopes: [owner], named })) {
+    const form = literalForm(member.value, member.named, context.arm);
+    if (form) emitCredential('FLOW-SEC-005', context, { ...member, field, place: `${place} ${member.path}`, form });
+  }
+}
+
+const objectMembers = (value) => Object.entries(object(value) ? value : {}).filter(([, member]) => object(member));
+
+/** The places of a flow outside its actions that hold literals: parameter defaults and values, and connection references. */
+function credentialSettings(document, { definition, references }, context) {
+  const inspect = (parameter, key, name, named) =>
+    credentialMembers(
+      parameter,
+      key,
+      { field: 'parameters', place: `parameter '${shownName(name)}',`, named },
+      context,
+    );
+  for (const [name, parameter] of objectMembers(definition.parameters)) {
+    const secure = /^secure(?:string|object)$/i.test(parameter.type);
+    const schemaName = String(parameter.metadata?.schemaName ?? '');
+    inspect(parameter, 'defaultValue', name, secure || namesCredential(name) || namesCredential(schemaName));
+  }
+  // The values that a Logic App resource gives to its own parameters.
+  const values = context.arm ? document.properties?.parameters : undefined;
+  for (const [name, parameter] of objectMembers(values)) inspect(parameter, 'value', name, namesCredential(name));
+  for (const [name] of objectMembers(references))
+    credentialMembers(references, name, { field: 'connectionReferences', place: 'connection reference' }, context);
+}
 
 // The flow as its export names it, else its file name without the Solution's trailing id.
 function flowName(document, entry) {
   const named = document.properties?.displayName ?? document.name;
-  if (nonempty(named) && !armExpression(named) && !guid.test(named)) return shown(named);
+  if (nonempty(named) && !armExpression(named) && !guid.test(named)) return shownName(named);
   const file = entry.file
     .split('/')
     .at(-1)
     .replace(/\.[^.]*$/, '');
-  return shown(file.replace(new RegExp(`-${guid.source}$`, 'i'), ''));
+  return shownName(file.replace(new RegExp(`-${guid.source}$`, 'i'), ''));
 }
 
-// Every string of an action's inputs, in maps and arrays too, with its path below the action.
-function* inputStrings(action) {
-  const pending = [{ owner: action, key: 'inputs', path: 'inputs', depth: 0 }];
+// Every string of a member such as an action's inputs, in maps and arrays too, with its path below the owner. `listed` says
+// that an array is on the path, and `named` that a name on it says that the string is a credential: a list takes that from
+// its own name, and below the `scopes` every member does, where also the words of a name count.
+function* memberStrings(container, name, { scopes = [], named = false } = {}) {
+  const pending = [
+    {
+      owner: container,
+      key: name,
+      path: shownName(name),
+      depth: 0,
+      listed: false,
+      scoped: scopes.includes(container),
+      named,
+    },
+  ];
   for (let count = 0; pending.length && count < nodeLimit; count++) {
-    const { owner, key, path, depth } = pending.pop();
+    const { owner, key, path, depth, ...above } = pending.pop();
     const value = owner[key];
-    if (typeof value === 'string') yield { owner, key, path, value };
+    if (typeof value === 'string') yield { owner, key, path, value, listed: above.listed, named: above.named };
     if (value === null || typeof value !== 'object' || depth >= 64) continue;
     const listed = Array.isArray(value);
+    const scoped = above.scoped || scopes.includes(value);
+    const isNamed = (member) => {
+      if (scoped) return holdsCredential(value, member, above.named);
+      return listed ? above.named : isCredentialMember(member);
+    };
     for (const member of Object.keys(value).reverse())
       pending.push({
         owner: value,
         key: listed ? Number(member) : member,
-        path: listed ? `${path}[${member}]` : `${path}.${shown(member)}`,
+        path: listed ? `${path}[${member}]` : `${path}.${shownName(member)}`,
         depth: depth + 1,
+        listed: above.listed || listed,
+        scoped,
+        named: isNamed(member),
       });
   }
 }
 
 function escapedInputs(action, name, { flow, emit, at }) {
-  for (const { owner, key, path, value } of inputStrings(action)) {
+  for (const { owner, key, path, value } of memberStrings(action, 'inputs')) {
     if (!escapedExpression.test(value)) continue;
-    const detail = `Flow '${flow}', action '${shown(name)}', input ${path}.`;
-    emit('FLOW-EXPR-003', at(owner, key), `actions.${shown(name)}.${path}`, undefined, detail);
+    const detail = `Flow '${flow}', action '${shownName(name)}', input ${path}.`;
+    emit('FLOW-EXPR-003', at(owner, key), `actions.${shownName(name)}.${path}`, undefined, detail);
   }
 }
 
 // `here()` is the location of the action itself: its member in the enclosing scope or trigger map.
-function inspectAction(action, context, here) {
+function inspectAction(action, label, context, here) {
   const { references, emit, at } = context;
   if (deferredStructure(action, context, here)) return false;
   if (!object(action) || !nonempty(action.type)) {
@@ -611,7 +707,8 @@ function inspectAction(action, context, here) {
     return false;
   }
   connectorHost(action, references, emit, at);
-  credentialInputs(action, context);
+  credentialInputs(action, label, context);
+  credentialMembers(action, 'trackedProperties', { field: 'trackedProperties', place: `${label},` }, context);
   if (action.type === 'Http') {
     if (unencryptedTarget(action.inputs?.uri)) emit('FLOW-SEC-001', at(action.inputs, 'uri'), 'uri');
     if (!Object.hasOwn(action.inputs ?? {}, 'retryPolicy'))
@@ -630,7 +727,7 @@ function invokerReference(value) {
 function inspectTriggers(definition, context) {
   const { references, emit, at } = context;
   for (const [name, trigger] of Object.entries(definition.triggers)) {
-    inspectAction(trigger, context, () => at(definition.triggers, name));
+    inspectAction(trigger, `trigger '${shownName(name)}'`, context, () => at(definition.triggers, name));
     if (trigger?.type !== 'Request' || trigger.kind !== 'Http') continue;
     emit('FLOW-SEC-004', at(definition.triggers, name), 'triggers');
     const invoker = object(references)
@@ -646,7 +743,7 @@ function inspectActionScope(actions, names, context) {
   if (cyclic(actions)) emit('FLOW-GRAPH-002', at(actions), 'runAfter');
   for (const [name, action] of Object.entries(actions)) {
     names.add(name);
-    if (!inspectAction(action, context, () => at(actions, name))) continue;
+    if (!inspectAction(action, `action '${shownName(name)}'`, context, () => at(actions, name))) continue;
     escapedInputs(action, name, context);
     if (invalidAfter(action, actions)) emit('FLOW-GRAPH-001', at(action, 'runAfter'), 'runAfter');
     children.push(...nestedScopes(action, context));
@@ -685,7 +782,8 @@ function collectActions(definition, source, context) {
 const isLogicApp = (resource) =>
   typeof resource?.type === 'string' && resource.type.toLowerCase() === 'microsoft.logic/workflows';
 
-// ARM deployment expressions are resolved by Azure. Only inspect the inline workflow, never template parameters.
+// ARM deployment expressions are resolved by Azure. Only inspect the inline workflow and its own parameters, never those
+// of the template.
 function inlineWorkflow(resource, context) {
   const definition = resource.properties?.definition;
   if (!object(definition)) return null;
@@ -707,6 +805,7 @@ function inspectFlow(document, entry, context) {
     flow = arm ? inlineWorkflow(document, { ...context, arm }) : unwrapFlow(document);
   } catch {
     emit('FLOW-SOURCE-001', sourceAt(entry));
+    limited.push({ file: entry.file, reason: 'source-syntax-invalid' });
     return false;
   }
   if (!flow) {
@@ -716,11 +815,15 @@ function inspectFlow(document, entry, context) {
   }
   const { definition, references } = flow,
     source = sourceAt(entry);
+  const workflow = { ...context, references, arm, flow: flowName(document, entry) };
+  credentialSettings(document, flow, workflow);
   if (!object(definition.triggers) || !object(definition.actions)) {
     emit('FLOW-DEF-001', arm ? at(document.properties, 'definition') : source);
+    // Triggers or actions that are there in another form were not read.
+    if ([definition.triggers, definition.actions].some((value) => value !== undefined && !object(value)))
+      limited.push({ file: entry.file, reason: 'flow-definition-unrecognized' });
     return !flow.partial;
   }
-  const workflow = { ...context, references, arm, flow: flowName(document, entry) };
   inspectTriggers(definition, workflow);
   const names = collectActions(definition, source, workflow);
   inspectFlowExpressions(definition, names, source, emit, limited, at, budget);

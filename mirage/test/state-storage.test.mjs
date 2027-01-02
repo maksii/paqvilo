@@ -353,34 +353,6 @@ test('section reads checksum table operations without parsing them', async (t) =
   await assert.rejects(new StateStorage(file).load({ sections: ['settings'] }), { code: 'StateIntegrity' });
 });
 
-test('journals written with escaped chunk fragments still load, select and verify', async (t) => {
-  const root = await makeTemporaryDirectory(join(tmpdir(), 'mirage-legacy-fragments-'));
-  t.after(() => fs.rm(root, { recursive: true, force: true }));
-  const file = join(root, 'state.json');
-  const settings = { permissionMode: 'enforce', text: 'Legacy "chunk" text '.repeat(5000) };
-  const entry = JSON.stringify({ op: 'section', key: 'settings', value: settings });
-  const third = Math.ceil(entry.length / 3);
-  const body = [
-    '{"$paqvilo":"mirage-state-journal-v1"}',
-    '{"op":"begin"}',
-    '{"op":"fragments"}',
-    ...[0, 1, 2].map((part) => JSON.stringify({ chunk: entry.slice(part * third, (part + 1) * third) })),
-    '{"op":"end-fragments"}',
-    '{"op":"table","table":"item"}',
-  ]
-    .map((line) => line + '\n')
-    .join('');
-  const { createHash } = await import('node:crypto');
-  const digest = createHash('sha256').update(body).digest('hex');
-  await fs.writeFile(file, body + JSON.stringify({ op: 'commit', digest }) + '\n');
-  const storage = new StateStorage(file);
-  assert.deepEqual(await storage.load(), { tables: { item: [] }, settings });
-  assert.equal(storage.digest, await hashStateFile(file));
-  const selected = new StateStorage(file);
-  assert.deepEqual(await selected.load({ sections: ['simulator'] }), {});
-  assert.equal(selected.skippedFragmentEntries, 1);
-});
-
 test('stale and concurrent runtimes cannot replace committed rows', async (t) => {
   const { file, store } = await workspace(t);
   const stale = await new DataStore({ file }).init();

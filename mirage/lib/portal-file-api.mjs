@@ -45,7 +45,6 @@ import { releaseBody } from './storage-provider.mjs';
 import { validBlobContainer } from './storage-settings.mjs';
 import { BLOB_LINK_HEADER_REFUSED, blobLinkHeader, contentDisposition, siteHeaders } from './response-headers.mjs';
 import { assertAntiForgeryToken, correlationHeaders, webApiErrorResponse } from './webapi-handler.mjs';
-import { observedValue } from './observed-settings.mjs';
 import { clockFunction, systemClock } from './runtime-clock.mjs';
 
 const MB = 1024 * 1024;
@@ -591,11 +590,9 @@ async function initializeUpload(route, req, res, deps) {
   const size = integer(sizeHeader);
   if (size === null) throw fu('FU00014');
   if (size === 0) throw fu('FU00001');
-  // Admission uses the configured extensions and MIME allowlist in both modes. The recorded portal
-  // stored and served the accepted file as a binary attachment independently of that admission check.
-  const admittedType = admitType(name, deps.portal);
-  const hosted = observedValue(deps.portal?.observed, 'azureFileResponse') === 'hosted';
-  const type = hosted ? NOTE_TYPE : admittedType;
+  // Admission uses the configured extensions and MIME allowlist. The recorded portal stored and served the accepted file
+  // as a binary attachment independently of that check.
+  admitType(name, deps.portal);
   assertMaxSize(size, deps.portal);
   const { mapping, id: recordId } = await regardingRecord(route, deps);
   const identity = deps.identity;
@@ -613,18 +610,14 @@ async function initializeUpload(route, req, res, deps) {
     if (!allowed(deps.store, 'annotation', operation, candidate, identity)) throw deny('annotation', operation);
   assertUploadRoom(deps);
   const session = newUpload(deps, storage);
-  Object.assign(session, { name, size, type, key: `${container}/${annotationId}/${keyName(name)}` });
+  Object.assign(session, { name, size, type: NOTE_TYPE, key: `${container}/${annotationId}/${keyName(name)}` });
   const { objectid: _objectid, ...columns } = candidate; // NOSONAR: binding is excluded from the rest object
   await write(deps, (writes) =>
     writes.create('annotation', { ...columns, ...objectBinding(deps.store, mapping, recordId) }, identity),
   );
   uploadsOf(deps.store).set(annotationId, session);
-  if (hosted) {
-    res.writeHead(200, { ...apiHeaders(deps.portal), 'content-type': 'text/html; charset=utf-8' });
-    res.end(annotationId);
-    return;
-  }
-  return deps.json(res, 200, annotationId, apiHeaders(deps.portal));
+  res.writeHead(200, { ...apiHeaders(deps.portal), 'content-type': 'text/html; charset=utf-8' });
+  res.end(annotationId);
 }
 
 function assertUploadRoom(deps) {
@@ -678,10 +671,9 @@ function sentFile(req, url, deps) {
   const size = integer(url.searchParams.get('fileSize'));
   if (size === null) throw fu('FU00014');
   if (size === 0) throw fu('FU00001');
-  const admitted = admitBlockType(name, deps.portal);
+  admitBlockType(name, deps.portal);
   assertMaxSize(size, deps.portal);
-  const type = observedValue(deps.portal?.observed, 'azureFileResponse') === 'hosted' ? NOTE_TYPE : admitted;
-  return { name, size, type };
+  return { name, size, type: NOTE_TYPE };
 }
 
 function blockGeometry(url, size) {
@@ -820,7 +812,7 @@ async function azureNote(route, deps, operation) {
       code: 'FILE_API_NOTE_MARK_MISSING',
       severity: 'warning',
       note: id,
-      message: `The note ${id} has a file of the Azure file Web API, but its note text does not start with ${WEB_MARK}, so download and delete answer FU00010. An earlier version of Mirage uploaded notes without this mark: put ${WEB_MARK} at the start of the note text, or upload the file again to a new note.`,
+      message: `The note ${id} has a file of the Azure file Web API, but its note text does not start with ${WEB_MARK}, so download and delete answer FU00010. Put ${WEB_MARK} at the start of the note text, or upload the file again to a new note.`,
     });
   if (!marked || (!key && !empty)) throw fu('FU00010', operation);
   return { id, note, placeholder, key };

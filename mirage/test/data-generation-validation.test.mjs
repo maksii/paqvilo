@@ -136,6 +136,18 @@ test('additive generation and dangling lookup checks use shared decorated GUID i
   );
 });
 
+test('a lookup written with logicalName needs a target row too', () => {
+  const original = state();
+  const children = (key) => [{ child_key: 'one', parent_ref: { id: key, logicalName: 'sample_parent' } }];
+  const missing = { tables: { sample_child: children('missing') } };
+  assert.deepEqual(findDanglingLookups({ ...original, ...missing }), [
+    { table: 'sample_child', id: 'one', field: 'parent_ref', target: 'sample_parent', value: 'missing' },
+  ]);
+  assert.throws(() => mergeDataset(original, missing), { code: 'DATASET_LOOKUP_UNRESOLVED' });
+  const merged = mergeDataset(original, { tables: { sample_child: children(id) } });
+  assert.deepEqual(findDanglingLookups(merged.state), []);
+});
+
 test('malformed dataset, base and existing state shapes fail with source-specific diagnostics before mutation', () => {
   const original = state(),
     before = structuredClone(original);
@@ -240,7 +252,7 @@ test('schema-complete fields use own metadata keys when validating prototype-nam
   );
 });
 
-test('scaffold rows without the mapped key are appended even when existing rows lack the key too', async (t) => {
+test('a scaffold requires the configured key but an existing row without it hides no generated rows', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'invented-scaffold-keys-')),
     owner = ownedFixture(t);
   owner.remove(() => fs.rm(root, { recursive: true, force: true }));
@@ -269,18 +281,26 @@ test('scaffold rows without the mapped key are appended even when existing rows 
       tables: { x_item: [{ x_name: 'Existing without key' }] },
     },
   });
+  owner.add(() => store.closeRecordStorage());
   await store.init();
   await store.save();
-  const result = await runDataCommand(['scaffold'], {
-    state: file,
-    source: portal,
-    'solution-root': [solution],
-    profile: 'smoke',
+  const scaffold = () =>
+    runDataCommand(['scaffold'], { state: file, source: portal, 'solution-root': [solution], profile: 'smoke' });
+  const before = await fs.readFile(file);
+  await assert.rejects(scaffold(), {
+    code: 'DATASET_KEY_CONFLICT',
+    details: { table: 'x_item', keys: ['x_itemid', 'x_customid'], sources: ['the scaffold', 'the configured mapping'] },
   });
+  assert.deepEqual(await fs.readFile(file), before);
+  store.state.mappings.x_item.idColumn = 'x_itemid';
+  await store.save();
+  const result = await scaffold();
   assert.deepEqual(result.rows.x_item, { added: 3, alreadyPresent: 0 });
   const saved = await new DataStore({ file }).init();
   owner.add(() => saved.closeRecordStorage());
   assert.equal(saved.state.tables.x_item.length, 4);
+  assert.equal(saved.state.tables.x_item[0].x_name, 'Existing without key');
+  assert.ok(saved.state.tables.x_item.slice(1).every((row) => row.x_itemid));
 });
 
 // Saves a state file whose item table is paged on disk, as a large generated state is stored.

@@ -1,6 +1,5 @@
 import { withoutEvidence } from './merge-settings.mjs';
 import { normalizePortalPath } from './portal-path.mjs';
-import { observedRedundancies, observedValue } from './observed-settings.mjs';
 
 /**
  * Request routing for paths that no exported page or web file resolves, and for
@@ -109,13 +108,13 @@ function loginPathFinding(portal, observed) {
 /**
  * Attach a site's observed configuration (lib/project-config.mjs observedConfig) to an
  * imported portal without annotating the cached export shared by other runtimes, with the
- * findings about the values that are ignored or change nothing.
+ * finding about its sign-in path. Values that change nothing: observed-export-findings.mjs.
  */
-export function applyObserved(portal, observed) {
+export function withObserved(portal, observed) {
   if (!Object.keys(withoutEvidence(observed) ?? {}).length) return portal;
   const applied = { ...portal, observed: { ...withoutEvidence(observed) } };
-  const findings = [loginPathFinding(portal, observed), ...observedRedundancies(observed)].filter(Boolean);
-  if (findings.length) applied.diagnostics = [...(portal.diagnostics ?? []), ...findings];
+  const finding = loginPathFinding(portal, observed);
+  if (finding) applied.diagnostics = [...(portal.diagnostics ?? []), finding];
   return applied;
 }
 
@@ -203,20 +202,15 @@ function resolveRedirect(portal, redirect, requested) {
   if (!pathMatch) return { matched: false };
   const { inbound } = pathMatch;
   if (redirect.redirectUrl && redirect.redirectUrl === inbound) return { matched: true, result: null };
+  // Recorded: a redirect record of 301 answers 302.
   const configuredStatus = redirect.statusCode ?? 302;
-  const status =
-    configuredStatus === 301 && observedValue(portal.observed, 'redirect301') === 'temporary' ? 302 : configuredStatus;
+  const status = configuredStatus === 301 ? 302 : configuredStatus;
   const page = redirect.webPageId ? (portal.pages ?? []).find((item) => item.id === redirect.webPageId) : null;
   const marker = redirect.siteMarkerId
     ? (portal.siteMarkers ?? []).find((item) => item.id === redirect.siteMarkerId)
     : null;
   const markerPage = marker ? (portal.pages ?? []).find((item) => item.id === marker.pageId) : null;
-  if (
-    redirect.siteMarkerId &&
-    !redirect.redirectUrl &&
-    !redirect.webPageId &&
-    observedValue(portal.observed, 'siteMarkerRedirect') === 'null-reference'
-  )
+  if (redirect.siteMarkerId && !redirect.redirectUrl && !redirect.webPageId)
     return {
       matched: true,
       result: {

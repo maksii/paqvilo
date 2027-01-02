@@ -12,6 +12,7 @@ import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { createOrganizationRuntime } from '../lib/dataverse-organization.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
 import { sourceOrganizationExtensions } from '../lib/source-organization-extensions.mjs';
+import { installRuleSwitches } from '../lib/rule-switches.mjs';
 import { createScheduler, fixedClock } from '../lib/runtime-clock.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -24,7 +25,8 @@ const RULES = [
     operations: ['create'],
     when: 'x_kind ne null',
     after: { delayMs: 5000 },
-    set: { x_status: 2, x_fileurl: { op: 'concat', args: ['/files/', '$record.x_exportid'] } },
+    values: { url: { op: 'concat', args: ['/files/', '$record.x_exportid'] } },
+    set: { x_status: 2, x_fileurl: '$values.url' },
     secondary: [
       { entity: 'x_log', operation: 'create', set: { x_name: { op: 'concat', args: ['done ', '$record.x_name'] } } },
     ],
@@ -49,6 +51,7 @@ function initialState() {
     entitySet: 'x_exports',
     idColumn: 'x_exportid',
     nameColumn: 'x_name',
+    ownership: 'UserOwned',
     fields: {
       x_name: { type: 'string' },
       x_kind: { type: 'string' },
@@ -63,6 +66,7 @@ function initialState() {
     entitySet: 'x_logs',
     idColumn: 'x_logid',
     nameColumn: 'x_name',
+    ownership: 'UserOwned',
     fields: { x_name: { type: 'string' } },
   };
   state.tables.x_export = [];
@@ -71,8 +75,9 @@ function initialState() {
   return state;
 }
 
-async function runtime(t, { file, clock, scheduler, fresh = false }) {
+async function runtime(t, { file, clock, scheduler, fresh = false, switches }) {
   const store = await new DataStore({ file, clock, state: fresh ? initialState() : undefined }).init();
+  installRuleSwitches(store, switches);
   const core = await createOrganizationRuntime({
     store,
     scheduler,
@@ -134,6 +139,104 @@ test('a delayed rule writes its outcome after the triggering Create committed, w
   await store.create('x_export', { x_name: 'No kind', x_status: 1 }, ADMIN);
   await backend.settle();
   assert.equal(ruleJobs(store).length, 0);
+});
+
+test('the rows of a delayed rule name the user of the triggering write, also after a restart', async (t) => {
+  const file = await stateFile(t);
+  const clock = fixedClock();
+  const scheduler = createScheduler({ clock, manual: true });
+  const first = await runtime(t, { file, clock, scheduler, fresh: true });
+  const write = (name) =>
+    first.store.transact(() =>
+      first.store.recordPipeline.createInternal(
+        { identity: ADMIN, portal: true, caller: null, method: 'POST', headers: {} },
+        'x_export',
+        { x_name: name, x_kind: 'pdf', x_status: 1 },
+        { authorized: true },
+      ),
+    );
+  const created = { ...(await write('By a user')) };
+  assert.ok(created.createdby.id && created.owninguser.id);
+  await first.backend.settle();
+  await first.close();
+
+  const secondScheduler = createScheduler({ clock, manual: true });
+  const second = await runtime(t, { file, clock, scheduler: secondScheduler });
+  await secondScheduler.advance(5000);
+  await second.backend.settle();
+  const [log] = second.store.tableRows('x_log');
+  assert.equal(log.x_name, 'done By a user');
+  for (const name of ['createdby', 'modifiedby', 'ownerid', 'owninguser', 'owningbusinessunit'])
+    assert.deepEqual(log[name], created[name], name);
+  assert.deepEqual([log.statecode, log.statuscode], [0, 1]);
+  assert.ok(log.createdon > created.createdon);
+  assert.ok(log.versionnumber > created.versionnumber);
+});
+
+test('the update of a delayed rule stamps what a direct update by the user of the triggering write stamps', async (t) => {
+  const clock = fixedClock();
+  const scheduler = createScheduler({ clock, manual: true });
+  const { store, backend } = await runtime(t, { file: await stateFile(t), clock, scheduler, fresh: true });
+  const USER = { identity: ADMIN, portal: true, caller: null, method: 'POST', headers: {} };
+  const [team] = store.tableRows('team');
+  const owner = { id: team.teamid, logical_name: 'team' };
+  store.state.plugins.find((rule) => rule.after).set.ownerid = { literal: owner };
+  const create = (name, kind) =>
+    store.transact(() =>
+      store.recordPipeline.createInternal(
+        USER,
+        'x_export',
+        { x_name: name, x_kind: kind, x_status: 1 },
+        { authorized: true },
+      ),
+    );
+  const delayed = await create('Delayed', 'pdf');
+  const direct = await create('Direct', null);
+  // Somebody else changes both rows before the delay ends.
+  const somebody = { id: '20000000-0000-4000-8000-0000000000b1', logical_name: 'systemuser', name: 'Invented user' };
+  for (const { x_exportid: id } of [delayed, direct])
+    await store.update('x_export', id, { modifiedby: somebody, modifiedonbehalfby: somebody }, ADMIN);
+  await scheduler.advance(5000);
+  await backend.settle();
+  await store.transact(() =>
+    store.recordPipeline.updateInternal(
+      USER,
+      'x_export',
+      direct.x_exportid,
+      { x_status: 2, ownerid: owner },
+      { authorized: true },
+    ),
+  );
+  const [after, expected] = ['Delayed', 'Direct'].map((name) => exportRow(store, name));
+  assert.equal(after.x_status, 2);
+  assert.equal(after.modifiedby.id, delayed.createdby.id);
+  assert.equal(after.owningteam.id, team.teamid);
+  for (const name of [
+    'modifiedby',
+    'modifiedonbehalfby',
+    'owninguser',
+    'owningteam',
+    'owningbusinessunit',
+    'modifiedon',
+  ])
+    assert.deepEqual(after[name], expected[name], name);
+  assert.equal(after.ownerid.id, expected.ownerid.id);
+});
+
+test('a delayed rule whose trigger named no user leaves the modifier and still moves the owner columns', async (t) => {
+  const clock = fixedClock();
+  const scheduler = createScheduler({ clock, manual: true });
+  const { store, backend } = await runtime(t, { file: await stateFile(t), clock, scheduler, fresh: true });
+  const [team] = store.tableRows('team');
+  store.state.plugins.find((rule) => rule.after).set.ownerid = { literal: { id: team.teamid, logical_name: 'team' } };
+  await store.create('x_export', { x_name: 'No user', x_kind: 'pdf', x_status: 1 }, ADMIN);
+  await scheduler.advance(5000);
+  await backend.settle();
+  const row = exportRow(store, 'No user');
+  assert.deepEqual(
+    [row.x_status, row.modifiedby, row.owningteam.id, row.owninguser],
+    [2, undefined, team.teamid, null],
+  );
 });
 
 test('a write that rolls back stages no delayed job', async (t) => {
@@ -218,4 +321,80 @@ test('closing on the wall clock leaves a pending delayed rule for the next start
   assert.equal(exportRow(first.store, 'Pending').x_status, 1);
   assert.equal(ruleJobs(first.store).length, 1);
   assert.equal(first.store.tableRows('x_log').length, 0);
+});
+
+test('whether a delayed rule applies is decided with the write, by the switch in force then', async (t) => {
+  const rule = 'x-export-completes-later';
+  for (const { name, flag, atWrite, later, status } of [
+    { name: 'stored off, switched on', flag: false, atWrite: true, later: true, status: 2 },
+    { name: 'stored off, switched on, the switch gone when due', flag: false, atWrite: true, status: 2 },
+    { name: 'stored on, switched off when due', flag: true, later: false, status: 2 },
+    { name: 'stored on, switched off', flag: true, atWrite: false, later: true, status: 1 },
+    { name: 'stored off, switched on when due', flag: false, later: true, status: 1 },
+  ])
+    await t.test(name, async (t) => {
+      const file = await stateFile(t);
+      const clock = fixedClock();
+      const switches = (on) => (on === undefined ? undefined : { [rule]: on });
+      const open = (scheduler, on, fresh) => runtime(t, { file, clock, scheduler, fresh, switches: switches(on) });
+      const first = await open(createScheduler({ clock, manual: true }), atWrite, true);
+      await first.store.transact(() => {
+        first.store.state.plugins.find(({ id }) => id === rule).enabled = flag;
+      });
+      await first.store.create('x_export', { x_name: 'Switched', x_kind: 'pdf', x_status: 1 }, ADMIN);
+      await first.backend.settle();
+      await first.close();
+      const scheduler = createScheduler({ clock, manual: true });
+      const { store, backend } = await open(scheduler, later);
+      assert.equal(ruleJobs(store).length, status === 2 ? 1 : 0);
+      await scheduler.advance(5000);
+      await backend.settle();
+      assert.equal(exportRow(store, 'Switched').x_status, status);
+      assert.equal(ruleJobs(store).length, 0);
+    });
+});
+
+test('a pending delayed rule keeps its decision when its flag or its steps change, and ends without its rule or row', async (t) => {
+  const pending = async (t) => {
+    const clock = fixedClock();
+    const scheduler = createScheduler({ clock, manual: true });
+    const run = await runtime(t, { file: await stateFile(t), clock, scheduler, fresh: true });
+    const rule = run.store.state.plugins.find(({ after }) => after);
+    rule.pluginSteps = ['d5100000-0000-4000-8000-000000000001'];
+    let runs = false;
+    run.store.pluginStepExecutes = () => runs;
+    const row = await run.store.create('x_export', { x_name: 'Pending', x_kind: 'pdf', x_status: 1 }, ADMIN);
+    await run.backend.settle();
+    assert.equal(ruleJobs(run.store).length, 1);
+    const due = async () => {
+      await scheduler.advance(5000);
+      await run.backend.settle();
+      assert.equal(ruleJobs(run.store).length, 0);
+      return run.notes
+        .filter(({ code }) => code.startsWith('RULE_FOLLOW_UP'))
+        .map(({ code, reason }) => [code, reason]);
+    };
+    return { ...run, row, due, stepsRun: () => (runs = true) };
+  };
+  const change = (store, edit) => store.transact(() => edit(store.state));
+  await t.test('the flag', async (t) => {
+    const { store, due } = await pending(t);
+    await change(store, (state) => (state.plugins.find(({ after }) => after).enabled = false));
+    assert.deepEqual(await due(), [['RULE_FOLLOW_UP_COMPLETED', undefined]]);
+  });
+  await t.test('the steps', async (t) => {
+    const { due, stepsRun } = await pending(t);
+    stepsRun();
+    assert.deepEqual(await due(), [['RULE_FOLLOW_UP_COMPLETED', undefined]]);
+  });
+  await t.test('no rule', async (t) => {
+    const { store, due } = await pending(t);
+    await change(store, (state) => (state.plugins = state.plugins.filter(({ after }) => !after)));
+    assert.deepEqual(await due(), [['RULE_FOLLOW_UP_SKIPPED', 'rule']]);
+  });
+  await t.test('no row', async (t) => {
+    const { store, row, due } = await pending(t);
+    await store.remove('x_export', row.x_exportid, ADMIN);
+    assert.deepEqual(await due(), [['RULE_FOLLOW_UP_SKIPPED', 'row']]);
+  });
 });

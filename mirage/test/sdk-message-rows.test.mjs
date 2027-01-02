@@ -140,43 +140,35 @@ test('AddPrivilegesRole runs the steps of AddPrivileges, and a step that names t
   assert.equal(pluginUnsupported(step('AddPrivileges')), null);
 });
 
-// @test-kind contract: a saved state of an earlier release keeps its registered steps when a message takes its recorded id
-test('a saved step on a local message id moves to the recorded message', async (t) => {
+// @test-kind contract: the ids are Paqvilo's own; no message of a hosted organization has one of them
+test('a row of a data pack that names a local message id is refused with the recorded one', async (t) => {
   const f = await fixture(t);
   const namespace = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse');
-  const steps = [
-    ['AddMembers', 'AddMembers'],
-    ['AddPrivilegesRole', 'AddPrivileges'],
-    ['Send', 'Send'],
-    ['SetParent', 'SetParent', false],
-  ].map(([saved, name, hasMessage = true], index) => ({
-    id: `30000000-0000-4000-8000-00000000000${index + 1}`,
-    old: uuidV5(namespace, `sdkmessage:${saved}`),
-    saved,
-    name,
-    hasMessage,
-  }));
-  const ids = { Send: `18bebb1b${suffix}`, SetParent: `1abebb1b${suffix}` };
-  const { tables } = f.store.state;
-  await f.store.transact(() => {
-    for (const { id, old, saved, hasMessage } of steps) {
-      // A step of a data pack can name the local id without the message row.
-      if (hasMessage) f.store.insertRow('sdkmessage', tables.sdkmessage, { sdkmessageid: old, name: saved });
-      f.store.insertRow('sdkmessageprocessingstep', (tables.sdkmessageprocessingstep ??= []), {
-        sdkmessageprocessingstepid: id,
-        name: saved,
-        sdkmessageid: old,
-      });
+  const rowsOf = (table) => (f.store.state.tables[table] ??= []);
+  const step = { sdkmessageprocessingstepid: '30000000-0000-4000-8000-000000000001', name: 'Invented step' };
+  for (const [named, name, current] of [
+    ['AddMembers', 'AddMembers', RECORDED.AddMembers[0]],
+    ['AddPrivilegesRole', 'AddPrivileges', RECORDED.AddPrivileges[0]],
+    ['Send', 'Send', `18bebb1b${suffix}`],
+  ]) {
+    const local = uuidV5(namespace, `sdkmessage:${named}`);
+    for (const [table, row, label] of [
+      ['sdkmessage', { sdkmessageid: local, name: named }, `The SDK message '${named}'`],
+      ['sdkmessageprocessingstep', { ...step, sdkmessageid: local }, "The plug-in step 'Invented step'"],
+      ['sdkmessageprocessingstep', { ...step, sdkmessageid: { id: local.toUpperCase() } }, "The plug-in step 'Inv"],
+    ]) {
+      await f.store.transact(() => f.store.insertRow(table, rowsOf(table), row));
+      await assert.rejects(
+        async () => REGISTRATION.reset(f.api),
+        (error) => {
+          assert.equal(error.code, 'SdkMessageIdReplaced');
+          assert.ok(error.message.startsWith(label), error.message);
+          for (const part of [local, current, `'${name}'`]) assert.ok(error.message.includes(part), error.message);
+          return true;
+        },
+      );
+      await f.store.transact(() => f.store.removeRow(table, rowsOf(table), rowsOf(table).length - 1));
     }
-  });
-  await REGISTRATION.reset(f.api);
-  for (const { id, old, name } of steps) {
-    const saved = tables.sdkmessageprocessingstep.find((row) => row.sdkmessageprocessingstepid === id);
-    assert.equal(saved.sdkmessageid, ids[name] ?? RECORDED[name][0]);
-    assert.equal(tables.sdkmessage.filter((row) => row.name === name).length, 1);
-    assert.equal(
-      tables.sdkmessage.some((row) => row.sdkmessageid === old),
-      false,
-    );
   }
+  await REGISTRATION.reset(f.api);
 });

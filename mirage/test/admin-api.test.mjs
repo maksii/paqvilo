@@ -357,7 +357,7 @@ test('a state without a simulator block, or with part of one, takes persona and 
     if (simulator) state.simulator = simulator;
     else delete state.simulator;
     const stateFile = path.join(folder, `state-${index}.json`);
-    if (source === 'state file') await fs.writeFile(stateFile, JSON.stringify(state));
+    if (source === 'state file') await fs.writeFile(stateFile, JSON.stringify({ ...state, version: undefined }));
     const { app, call } = await setup(t, source === 'initial' ? { initial: state } : { initial: undefined, stateFile });
     const created = await call('/__sim/api/personas', 'POST', { lastname: 'Plain', roleIds: ['editor'], select: true });
     assert.equal(created.status, 201, label + ' ' + created.text);

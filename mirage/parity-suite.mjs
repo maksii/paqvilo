@@ -23,6 +23,7 @@ import {
   scenarioPath,
   ruleRegex,
   rulesFor,
+  scenarioSources,
   PORTAL_DISCOVERY,
 } from './lib/parity-plan.mjs';
 export {
@@ -47,9 +48,11 @@ import { assertToolPaths, parseToolArgs } from './tool-options.mjs';
 import { mirageToolUsage, toolArguments } from './tool-registry.mjs';
 import { fileURLToPath } from 'node:url';
 import { CDP_CONNECT_FAILURE, decodePagingCookie } from './lib/live.mjs';
+import { correctionsStamp } from './lib/corrections-report.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
 import { isToolkitAttribute, isToolkitElement } from './lib/render-provenance.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
+import { assertKeepsInputs, assertKeepsSources } from './lib/report-output.mjs';
 import {
   normalizeSemicolonWhitespace,
   replaceParenthesizedPath,
@@ -4344,6 +4347,17 @@ function selectScenarios(scenarios, { only, tags, excludeTags } = {}) {
   return selected;
 }
 
+/** The reference portal has the defect that a `fixes-defect` correction repairs, so the two would differ by design. */
+function refuseRepairedDefects(state) {
+  const repaired = (state.status?.corrections?.entries ?? []).filter(
+    (entry) => entry.status === 'applied' && entry.purpose === 'fixes-defect',
+  );
+  if (repaired.length)
+    throw new Error(
+      `Parity compares with the hosted site, and this runtime repairs defects of it: ${repaired.map(({ id }) => id).join(', ')}. Start it with --corrections faithful or none.`,
+    );
+}
+
 /** Execute a validated plan against prepared drivers and write report.json + summary.md. */
 export async function runParitySuite({
   plan,
@@ -4375,6 +4389,7 @@ export async function runParitySuite({
   await fs.mkdir(outDir, { recursive: true });
   const redactor = createRedactor({ corpus });
   const before = await localState(local.origin);
+  refuseRepairedDefects(before);
   const dataBefore = await localDataFingerprint(local.origin);
   const report = {
     version: 1,
@@ -4401,6 +4416,7 @@ export async function runParitySuite({
     persona,
     conditions: [...(plan.conditions ?? []), ...conditions],
     localRuntime: {
+      ...(before.status?.corrections ? { corrections: correctionsStamp(before.status.corrections) } : {}),
       deploymentProfileApplied: (before.diagnostics ?? []).some((item) =>
         String(item.code ?? '').startsWith('DEPLOYMENT_PROFILE'),
       ),
@@ -4705,6 +4721,15 @@ function argumentPhase(validate) {
   }
 }
 
+/** The same for a check that reads the disk. */
+async function argumentCheck(validate) {
+  try {
+    await validate();
+  } catch (error) {
+    throw Object.assign(error, { verbatim: true });
+  }
+}
+
 const cliMessage = (error) => (error.verbatim ? error.message : normalizeText(error.message));
 
 async function main() {
@@ -4720,13 +4745,55 @@ async function main() {
     return;
   }
   if (values.reclassify) {
-    await reclassifyMainReport(values, sourceOptions);
+    await reclassifyMainReport(values, site, sourceOptions);
     return;
   }
   const { origin, sourceDir } = argumentPhase(() => resolveMainTarget(values, site));
   const anonymousBrowser = values['anonymous-browser'] ?? 'owned';
   argumentPhase(() => validateAnonymousBrowser(anonymousBrowser, values));
+  await assertMainOutputs(values, await mainInputs(values, site), [
+    sourceDir,
+    site?.sourceDir,
+    ...(site?.mirageConfig?.solutionRoots ?? []),
+  ]);
   await runMainExecution({ values, site, explicit, sourceOptions, origin, sourceDir, anonymousBrowser });
+}
+
+/** The files that the options and the catalogue site name. */
+async function mainInputs({ scenarios, 'pack-module': modules, ids, state, config }, site) {
+  const { siteInputFiles } = await import('./lib/site-input-files.mjs');
+  return [
+    ...parseMainList(scenarios),
+    ...parseMainList(modules),
+    ids,
+    state,
+    config,
+    ...(await siteInputFiles({ configFile: site?.configFile }, site?.mirageConfig)),
+  ];
+}
+
+/** The plan files of the selected sources, and the files of read contracts that their scenarios name. */
+async function planInputs(options, plan) {
+  const sources = await scenarioSources(options);
+  const contracts = plan.scenarios.filter(({ plan: file }) => typeof file === 'string');
+  return [...sources.map(({ file }) => file), ...contracts.map(({ plan: file }) => path.resolve(ROOT, file))];
+}
+
+const WRITTEN_BY_SCENARIO = /(?:^|[\\/])(?:root-\d+\.(?:live|local)|reference-parity)\.json$/i;
+
+/** Refuses an --out where a file of the report would replace one of `inputs` or lie in one of `sourceRoots`. */
+async function assertMainOutputs({ out }, inputs, sourceRoots = []) {
+  // Only a file of a scenario that is there can be an input.
+  const written = await fs.readdir(path.join(out, 'scenarios'), { recursive: true }).catch((error) => {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  });
+  const names = written.filter((name) => WRITTEN_BY_SCENARIO.test(name)).map((name) => path.join('scenarios', name));
+  const outputs = ['report.json', 'summary.md', ...names].map((name) => path.join(out, name));
+  await argumentCheck(async () => {
+    await assertKeepsInputs(outputs, inputs);
+    await assertKeepsSources(outputs, sourceRoots);
+  });
 }
 
 function parseMainArgs() {
@@ -4788,12 +4855,19 @@ async function prepareMainOptions(values) {
   return { site, explicit, sourceOptions };
 }
 
-async function reclassifyMainReport(values, sourceOptions) {
+async function reclassifyMainReport(values, site, sourceOptions) {
   // Offline: apply the current classification rules to a saved report without new requests.
-  const plan = await loadScenarioPlans(sourceOptions(null, 'all'));
+  const options = sourceOptions(null, 'all');
+  const plan = await loadScenarioPlans(options);
+  const inputs = [...(await mainInputs(values, site)), ...(await planInputs(options, plan))];
+  const summary = path.join(path.dirname(values.reclassify), 'summary.md');
+  await argumentCheck(async () => {
+    await assertKeepsInputs(values.reclassify, inputs);
+    await assertKeepsInputs(summary, [values.reclassify, ...inputs]);
+  });
   const report = reclassifyReport(await readJsonOption('reclassify', values.reclassify), plan);
   await fs.writeFile(values.reclassify, JSON.stringify(report, null, 2));
-  await fs.writeFile(path.join(path.dirname(values.reclassify), 'summary.md'), summaryMarkdown(report));
+  await fs.writeFile(summary, summaryMarkdown(report));
   console.log(
     JSON.stringify(
       reportResult({
@@ -4890,11 +4964,18 @@ async function runMainExecution({ values, site, explicit, sourceOptions, origin,
   }
 }
 
+/** The plan of a run, whose selection and outputs are checked before a runtime, a browser or a request uses it. */
+async function loadMainPlan(values, options, sourceRoots) {
+  const plan = await loadScenarioPlans(options);
+  assertScenarioSelection(plan, values);
+  await assertMainOutputs(values, await planInputs(options, plan), sourceRoots);
+  return plan;
+}
+
 async function prepareMainRun({ values, site, explicit, sourceOptions, origin, sourceDir, resources }) {
   const { importPortal } = await import('./lib/importer.mjs');
   let portal = sourceDir ? await importPortal(path.resolve(sourceDir)) : null;
-  let plan = portal ? await loadScenarioPlans(sourceOptions(portal, 'auto')) : null;
-  if (plan) assertScenarioSelection(plan, values);
+  let plan = portal ? await loadMainPlan(values, sourceOptions(portal, 'auto')) : null;
   let catalogue = null;
   if (sourceDir) {
     const ownedRun = await startMainOwnedRuntime({ values, site, explicit, origin, sourceDir, plan });
@@ -4907,8 +4988,7 @@ async function prepareMainRun({ values, site, explicit, sourceOptions, origin, s
   validateLocalMainState(state);
   if (!portal) {
     portal = await importPortal(state.status.sourceDir);
-    plan = await loadScenarioPlans(sourceOptions(portal, 'auto'));
-    assertScenarioSelection(plan, values);
+    plan = await loadMainPlan(values, sourceOptions(portal, 'auto'), [state.status.sourceDir]);
   }
   await activatePackDeniedRoutes(portal, { explicit });
   const delayMs = values['delay-ms'] ? Number(values['delay-ms']) : (plan.defaults?.delayMs ?? 400);
@@ -4928,9 +5008,11 @@ async function startMainOwnedRuntime({ values, site, explicit, origin, sourceDir
   // A catalogue site (--site/--env without --source) brings its mirage settings: solution
   // roots and order, and observed behaviour the export cannot express.
   const siteMirage = site && !values.source ? (site.mirageConfig ?? null) : null;
+  const { observedWithoutProfiles } = await import('./lib/project-settings.mjs');
   let roots = null;
   let catalogue = null;
   if (siteMirage) {
+    const observedNames = Object.keys(observedWithoutProfiles(siteMirage.observed) ?? {});
     const { resolveSolutionRoots } = await import('./lib/solution-roots.mjs');
     roots = await resolveSolutionRoots({
       sourceDir: path.resolve(sourceDir),
@@ -4942,11 +5024,7 @@ async function startMainOwnedRuntime({ values, site, explicit, origin, sourceDir
       env: values.env ?? null,
       solutionRoots: roots.source,
       solutionOrder: roots.order,
-      observed: siteMirage.observed
-        ? Object.keys(siteMirage.observed)
-            .filter((key) => key !== 'evidence')
-            .sort(/* NOSONAR: preserve default string coercion */)
-        : [],
+      observed: observedNames.sort(/* NOSONAR: preserve default string coercion */),
     };
   }
   const owned = await startIsolatedMirage({
@@ -4955,7 +5033,7 @@ async function startMainOwnedRuntime({ values, site, explicit, origin, sourceDir
     baselineState: values.state ? path.resolve(values.state) : undefined,
     ...(roots ? { solutionRoots: roots.roots, solutionOrder: roots.order } : {}),
     ...selectedPluginSettings(siteMirage),
-    ...(siteMirage?.observed ? { observed: siteMirage.observed } : {}),
+    observed: observedWithoutProfiles(siteMirage?.observed),
     preset: preset === 'none' ? null : preset,
     origin,
     workDir,
@@ -4971,6 +5049,7 @@ function validateLocalMainState(state) {
     (state.config?.endpoints ?? []).some((endpoint) => endpoint.mode === 'live')
   )
     throw new Error('Parity requires exclusively local providers.');
+  refuseRepairedDefects(state);
 }
 
 async function setupMainDrivers({ run, values, origin, resources, anonymousBrowser }) {

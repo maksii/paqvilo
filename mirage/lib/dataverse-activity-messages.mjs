@@ -11,16 +11,16 @@ import { idKey as idText, readMessageRecords, writeMessageRecord } from './datav
 // users when it is added. Email attachments are activitymimeattachment rows of the email.
 import { DataError } from './data-error.mjs';
 import { parseEntityReference } from './entity-reference.mjs';
-import { belongsToActivity, callerParties } from './dataverse-activity-parties.mjs';
+import { belongsToActivity, listedParties } from './dataverse-activity-parties.mjs';
 import { objectTypeCode } from './dataverse-metadata.mjs';
 import { modelOf } from './dataverse-misc-messages.mjs';
 import { annotationMatcher, contextUrl, parsePrefer } from './dataverse-odata.mjs';
 import { fullMetadata } from './dataverse-json-response.mjs';
 import { ownerColumns, teamsOfUser, uuidV5 } from './dataverse-security.mjs';
 import { createThroughPipeline } from './dataverse-files.mjs';
-import { partyListMasks, standardPartyLists, standardTableDef } from './dataverse-standard.mjs';
+import { standardTableDef } from './dataverse-standard.mjs';
 import { toFetchXml } from './dataverse-soap-query.mjs';
-import { reportDeferredEffects } from './local-organization-service.mjs';
+import { authorizeGrant, holdsGrant, reportDeferredEffects } from './local-organization-service.mjs';
 import { idsOf } from './runtime-clock.mjs';
 
 // Email statuscode values from the standard option set (Draft 1 ... Pending Send 6, Sent 3).
@@ -627,6 +627,15 @@ function stored(api, token) {
   return { trackingtoken: token.slice(0, Number(maxLength) || 50) };
 }
 
+// A send changes the email. For a flow whose principal has explicit grants, its Update grant on the table decides, as for
+// the flow's "Update a row"; without that grant, and for every other caller, the roles of the user decide.
+function authorizeSend(api, ctx) {
+  const principal = ctx.backendPrincipal;
+  const granted = principal && !principal.dataverseSecurity && holdsGrant(api.store, principal, 'email', 'update');
+  if (granted) authorizeGrant(api.store, principal, 'email', 'update', ctx.target.row);
+  else authorize(api, ctx, 'email', 'write', ctx.target.row);
+}
+
 // SendEmail (bound to one email): IssueSend moves it to Pending Send or to Sent. An email in any state is sent; one that is
 // already sent answers without a change (recorded 2026-12-22, two runs, for IssueSend false).
 // A classic workflow already holds the change slot and transaction of its triggering write.
@@ -634,7 +643,7 @@ export async function sendEmail(api, ctx, { nested = false } = {}) {
   const args = argsOf(ctx);
   const issueSend = flagOf(args, 'IssueSend');
   const trackingToken = textOf(args, 'TrackingToken');
-  authorize(api, ctx, 'email', 'write', ctx.target.row);
+  authorizeSend(api, ctx);
   const outbox = api.providers?.outbox ?? null;
   const send = async () => {
     const email = rowOf(api, ctx, ctx.target);
@@ -664,30 +673,6 @@ export async function sendEmail(api, ctx, { nested = false } = {}) {
   return respond(ctx, 'SendEmail', { Subject: rowOf(api, ctx, ctx.target).subject ?? null });
 }
 
-// The Target email's columns with its party lists (from, to, cc and bcc, as an SDK request names them) as the collection of
-// parties a Web API body holds. A list replaces the parties of its own type; a stored email keeps its others.
-function withPartyCollection(api, columns, emailId) {
-  const lists = standardPartyLists('email').filter((name) => Array.isArray(columns[name]));
-  if (!lists.length) return columns;
-  const replaced = partyListMasks(lists);
-  const kept = (emailId ? callerParties(api.store, emailId, 'email') : [])
-    .filter((party) => !replaced.has(Number(party.participationtypemask)))
-    .map(({ partyid, participationtypemask, addressused }) => ({
-      participationtypemask,
-      ...(addressused == null ? {} : { addressused }),
-      ...(partyid?.logical_name && {
-        [`partyid_${partyid.logical_name}@odata.bind`]: `/${api.store.resolveMapping(partyid.logical_name).entitySet}(${partyid.id})`,
-      }),
-    }));
-  const named = lists.flatMap((name) => {
-    const [participationtypemask] = partyListMasks([name]);
-    // A party read from another email becomes a row of this one.
-    return columns[name].map(({ activitypartyid, activityid, ...party }) => ({ ...party, participationtypemask }));
-  });
-  const others = Object.fromEntries(Object.entries(columns).filter(([name]) => !lists.includes(name)));
-  return { ...others, email_activity_parties: [...named, ...kept] };
-}
-
 // The record a template is filled from: Regarding, or RegardingType and RegardingId as the SDK request names it.
 function regardingOf(api, args) {
   if (args.Regarding == null && args.RegardingType && args.RegardingId) {
@@ -708,7 +693,7 @@ async function sendTargetEmail(api, ctx, targetRef, columns, regarding, template
   await write(api, async () => {
     if (id && isClosed(rowOf(api, ctx, targetRef))) throw closedEmailText();
     if (!id || Object.keys(columns).length)
-      id = await writeMessageRecord(api, ctx, 'email', withPartyCollection(api, columns, id), id);
+      id = await writeMessageRecord(api, ctx, 'email', listedParties(api.store, 'email', columns, id), id);
     await updated(api, ctx, 'email', id, { ...templatedFields(template, regarding), ...sendState(true) });
   });
   return { status: 200, body: await formatted(api, ctx, 'email', id) };
@@ -936,6 +921,9 @@ function addToQueue(api, ctx, place) {
 function* queueItemWrites(api, ctx, { target, source, extra }, options) {
   const current = rowOf(api, ctx, target);
   const { item, others } = movedQueueItems(api, target, current, ctx.target.id, source?.id);
+  // All before the first write, whose steps would keep the message from starting again after a wait.
+  if (!options.sync)
+    yield api.store.claimRows([...others, ...(item ? [item] : [])].map((row) => ['queueitem', row.queueitemid]));
   for (const other of others) yield api.records.removeInternal(ctx, 'queueitem', other.queueitemid, options);
   const placed = {
     queueid: ref('queue', ctx.target.id),

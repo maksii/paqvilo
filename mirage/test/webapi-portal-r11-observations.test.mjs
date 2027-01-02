@@ -33,9 +33,7 @@ const schema = () => ({
 });
 
 const OBSERVED = {
-  webApiErrorDetails: 'odata-wrapper',
   webApiCdsErrorCode: 'cdscode',
-  webApiReferenceErrors: 'unexpected',
   evidence: 'Invented loopback fixture for the dec17-portal round 11 recordings.',
 };
 

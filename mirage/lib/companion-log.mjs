@@ -38,7 +38,7 @@ function openLog(stateDir, file, name) {
 }
 
 /** Splits the chunks of one stream into complete lines; a line without an end is given up at MAX_LINE_CHARS. */
-function lineReader(write) {
+export function lineReader(write) {
   let rest = '',
     skipping = false;
   return {
@@ -64,7 +64,8 @@ function lineReader(write) {
   };
 }
 
-function logWriter(descriptor, mask, maxBytes) {
+/** Writes lines to an open, empty log file, each masked before it reaches the file. */
+export function logWriter(descriptor, mask, maxBytes = Infinity) {
   let size = 0,
     open = true;
   const append = (text) => {

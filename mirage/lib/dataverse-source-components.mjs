@@ -4,8 +4,9 @@
 import { isDeepStrictEqual, types } from 'node:util';
 import { standardTableDef } from './dataverse-standard.mjs';
 import { ensureSolutionComponentMapping, withSolutionAppMembers } from './dataverse-solution-components.mjs';
+import { withRowVersion } from './dataverse-changes.mjs';
 import { dropUnpublished } from './dataverse-unpublished.mjs';
-import { copyPlainGraph } from './state-clone.mjs';
+import { copyPlainGraph, writableOverlays } from './state-clone.mjs';
 import { sourceContents } from './dataverse-web-resource-content.mjs';
 import { notedRow, processKey, togetherWith } from './kept-source-columns.mjs';
 
@@ -21,7 +22,7 @@ const system = (name) =>
 const keyOf = (table, id) => `${table}/${lower(id)}`;
 const idOf = (table) => (table === 'systemform' ? 'formid' : `${table}id`);
 const WORKFLOW = 'workflow';
-// Only a Solution decides it: a row of an earlier version, which has no such column, was not changed by a person.
+// Only a Solution decides it, so another value is no change by a person.
 const MANAGED = 'ismanaged';
 const settingsOf = (state) => {
   const settings = ((state.dataverse ??= {}).sourceSolutionComponents ??= { version: 1, baseline: {}, overlays: {} }); // NOSONAR: preserve proxy access and assignment order
@@ -48,7 +49,10 @@ function withSource({ values, unset }, source, content) {
   const said = { ...source, content: source?.content ?? content };
   return { values, unset, from: notedRow(Object.fromEntries([...columns].map((name) => [name, said[name]]))) };
 }
-/** The delta without the columns that `source` changed since. One of an earlier version holds nothing to compare with. */
+/**
+ * The delta without the columns that `source` changed since. The first one of a row that was there before its source has
+ * nothing to compare with.
+ */
 function followingSource(delta, source, content) {
   if (!columnsOf(delta).length) return delta;
   const next = withSource(delta, source, content);
@@ -105,7 +109,7 @@ export function createSourceSolutionComponentStorage({ store, components, entity
       idColumn = idOf(event.entity),
       key = keyOf(event.entity, event.row[idColumn]);
     if (event.entity === WORKFLOW) {
-      settings.overlays[processKey(event.row.workflowid)] = null;
+      writableOverlays(settings)[processKey(event.row.workflowid)] = null;
       return;
     }
     const before = settings.baseline[key];
@@ -115,14 +119,14 @@ export function createSourceSolutionComponentStorage({ store, components, entity
     const component = before.row ? null : sourceComponentsOf(store.state).get(key);
     const source = before.row ?? (component && { ...component.row, [idColumn]: lower(component.id) });
     if (event.operation === 'delete') {
-      settings.overlays[key] = null;
+      writableOverlays(settings)[key] = null;
       return;
     }
     const delta = deltaOf(source, event.row, idColumn),
       // What the file said when its content was changed first: the source may have changed since, unread.
       content =
         settings.overlays[key]?.from?.content ?? changedContents([[source, delta]]).get(lower(source?.webresourceid));
-    settings.overlays[key] = withSource(delta, source, content);
+    writableOverlays(settings)[key] = withSource(delta, source, content);
   };
   const unsubscribe = store.addMutationObserver(observe, {
     matches: (event) =>
@@ -162,9 +166,6 @@ export function createSourceSolutionComponentStorage({ store, components, entity
   };
 
   const updateReconciledRow = (state, row, current) => {
-    // A row of an earlier version only gets its column: that is no new version of it.
-    const isMarked = row && current && own(row, MANAGED) && !own(current, MANAGED);
-    if (isMarked && isDeepStrictEqual(row, { ...current, [MANAGED]: row[MANAGED] })) return row;
     if (row && current && !isDeepStrictEqual(row, current)) {
       state.rowVersion = Math.max(state.rowVersion ?? 0, Number(current.__simVersion ?? 0)) + 1;
       row.__simVersion = state.rowVersion;
@@ -177,7 +178,7 @@ export function createSourceSolutionComponentStorage({ store, components, entity
     return row;
   };
 
-  /* NOSONAR */ const storeReconciledRow = (rows, positions, index, id, row, deleted, compact, { table }) => {
+  /* NOSONAR */ const storeReconciledRow = (rows, positions, index, id, row, deleted, compact, { table, state }) => {
     if (index !== undefined) {
       rows[index] = row ?? deleted;
       if (!row) {
@@ -186,7 +187,7 @@ export function createSourceSolutionComponentStorage({ store, components, entity
       }
     } else if (row) {
       positions.set(id, rows.length);
-      rows.push(row);
+      rows.push(withRowVersion({ state }, row));
     }
   };
 
@@ -208,19 +209,19 @@ export function createSourceSolutionComponentStorage({ store, components, entity
       return;
     }
     if (!own(settings.overlays, key) && current)
-      settings.overlays[key] = deltaOf(before?.row ?? source, current, idColumn);
+      writableOverlays(settings)[key] = deltaOf(before?.row ?? source, current, idColumn);
     const delta = settings.overlays[key];
     if (delta) {
       const followed = followingSource(delta, source, contents.get(id));
-      if (followed !== delta) settings.overlays[key] = followed;
+      if (followed !== delta) writableOverlays(settings)[key] = followed;
     }
     let row = applyDelta(source, settings.overlays[key]);
     if (row && current) copySystemProperties(row, current);
     row = updateReconciledRow(state, row, current);
-    storeReconciledRow(rows, positions, index, id, row, deleted, compact, { table });
+    storeReconciledRow(rows, positions, index, id, row, deleted, compact, { table, state });
     // A reconciled key always has an overlay, so a later restart never needs the previous source row to tell
     // local edits from source changes.
-    if (row && !own(settings.overlays, key)) settings.overlays[key] = { values: {}, unset: [] };
+    if (row && !own(settings.overlays, key)) writableOverlays(settings)[key] = { values: {}, unset: [] };
     ensureSolutionComponentMapping(state, component, standardTableDef);
     next[key] = { component: { logical: component.logical, id: component.id } };
   };

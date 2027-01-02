@@ -13,6 +13,9 @@ import {
 } from './plugin-images.mjs';
 import { currentRequest } from './request-context.mjs';
 import { collectPackExport } from './pack-exports.mjs';
+import { stepNameOf } from './plugin-step-names.mjs';
+import { CASE_MESSAGES, conditionText, possibleModes } from './operation-keys.mjs';
+import { caseRows, choiceText, chosenGroupStep, chosenStep, decidedStep } from './plugin-step-cases.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { systemClock, systemIds } from './runtime-clock.mjs';
 import { DataError } from './data-error.mjs';
@@ -851,6 +854,10 @@ function stepConstructorTrace(store, item) {
   }
 }
 
+/** Whether an item of the catalogue runs an implementation of its own: a rule that models it then stands aside. */
+export const stepRunsItself = (item) =>
+  item.kind === 'plugin-step' && item.enabled && !item.unsupported && !['placeholder', 'disabled'].includes(item.mode);
+
 export function pluginCatalogue({
   plugins,
   handlers = new Map(),
@@ -898,6 +905,8 @@ export function pluginCatalogue({
       ...step,
       unsupported,
       key,
+      // The other way to write the key in a configuration (plugin-step-names.mjs).
+      namedKey: stepNameOf(step) && `plugin-step:${stepNameOf(step)}`,
       kind: 'plugin-step',
       registered,
       clrAvailable,
@@ -910,6 +919,15 @@ export function pluginCatalogue({
         ? { defaultModeSource: 'uploadedAssemblies' }
         : {}),
       configuration,
+      ...(configuration?.cases
+        ? {
+            cases: configuration.cases.map((entry, index) => ({
+              case: index + 1,
+              condition: conditionText(entry),
+              mode: entry.mode,
+            })),
+          }
+        : {}),
       configurable: step.enabled,
       definitionAvailable: clrAvailable,
       path: null,
@@ -1082,6 +1100,8 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
   // An asynchronous job's follow-up scheduler for a pack handler (plugin-async.mjs) and the follow-up a job runs.
   deferJob = null,
   deferred = null,
+  // For each Target of a multiple message, the modes already chosen for its record (plugin-step-cases.mjs).
+  rowChoices,
 }) {
   // A saved row can be reused by a later Delete; its previous request frame
   // must not supply shared variables, correlation or parent context to this one.
@@ -1370,7 +1390,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
         bypassStepIds: bypassStepIds ?? [],
         bypassCustomPlugins,
         diagnostic: () => {},
-      }).some((item) => item.mode !== 'disabled');
+      }).some((item) => possibleModes(item).some((mode) => mode !== 'disabled'));
     if (table || queuesAsync) recordRequestRootChange(store, phaseFrame.requestId, { table, asyncQueued: queuesAsync });
     if (stage === 40 && !nested && !phaseFrame.delegatedParentContext && !bulkParent) {
       // An HTTP Upsert's framework operation (plugin-sdk-parent selectSdkEntryParent) is the root when present; an
@@ -1423,6 +1443,21 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
     multiple = operation === 'retrievemultiple',
     bulk = writesTargets(operation),
     association = ['associate', 'disassociate'].includes(operation);
+  // A step with cases is decided here, before any step of the stage runs; each record keeps its choice. What cannot be
+  // told stops the operation only where the step runs: an earlier step can still add the column that its filter names.
+  let groupRows;
+  const caseFailures = new Map();
+  const choose = (item) => {
+    if (!bulk) return chosenStep(item, { record, target, store });
+    groupRows ??= caseRows({ targets, previousRecords, records, rowChoices });
+    return chosenGroupStep(item, groupRows, store);
+  };
+  const chosen = (item) => {
+    if (!CASE_MESSAGES.has(operation)) return item;
+    const decided = decidedStep(item, choose);
+    if (decided.failure) caseFailures.set(item.id, decided.failure);
+    return decided.item;
+  };
   const bridgedStep = (item) => Number(bridgedMessage != null && String(item.message).toLowerCase() === bridgedMessage);
   const matched = matchingPluginSteps(items, {
     store,
@@ -1436,11 +1471,13 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
     bypassCustomPlugins,
     diagnostic,
     bridgedMessage,
-  }).sort(
-    // At equal rank the requested message's steps run before its paired multiple message's (native corpus: crud,
-    // faults, depth single-origin Create/Update/Delete always ran Create > CreateMultiple, whatever the step ids).
-    (a, b) => a.rank - b.rank || bridgedStep(a) - bridgedStep(b) || a.id.localeCompare(b.id),
-  );
+  })
+    .map(chosen)
+    .sort(
+      // At equal rank the requested message's steps run before its paired multiple message's (native corpus: crud,
+      // faults, depth single-origin Create/Update/Delete always ran Create > CreateMultiple, whatever the step ids).
+      (a, b) => a.rank - b.rank || bridgedStep(a) - bridgedStep(b) || a.id.localeCompare(b.id),
+    );
   // IPluginExecutionContext4 image sets (plugin-images.mjs stageImageSet): the registrations of the stage in execution order,
   // synchronous and (PostOperation) queued asynchronous ones. A single-record request shares one set with its *Multiple
   // lane; a bulk-origin message and each record it delegates have their own. An asynchronous job of a delegated record has
@@ -1478,7 +1515,8 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
       )
       .filter(
         (item) =>
-          item.mode !== 'disabled' &&
+          // Decided also when the filter leaves the step out now. Without a choice it stays a registration of the stage.
+          (chosen(item).mode !== 'disabled' || caseFailures.has(item.id)) &&
           pluginStepMatchesAttributes(item, {
             store,
             entity,
@@ -1675,6 +1713,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
         stage,
         depth: pluginExecutionDepth() + 1,
         sourceFile: item.sourceFile,
+        ...(item.stepCase ? { case: item.stepCase.case ?? 'default', caseCondition: item.stepCase.condition } : {}),
       },
       // A CLR or handler step sets its input once its execution context exists.
       ...(item.mode === 'clr' || (item.mode === 'handler' && store) ? {} : { input: () => stepInput(item) }),
@@ -1688,6 +1727,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
       else if (writesTargets(operation))
         changedAttributes = [...new Set((targets ?? []).flatMap((entry) => Object.keys(entry.attributes ?? {})))];
       if (!pluginStepMatchesAttributes(item, { store, entity, operation, changedAttributes })) continue;
+      if (caseFailures.has(item.id)) throw caseFailures.get(item.id);
       phaseFrame.stageImages = { ...phaseFrame.stageImages, [stage]: stageView(item) };
       const note = (code, message) => {
         // Skipped, simulated and rejected steps are events on the current (stage or step) span.
@@ -1697,7 +1737,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           severity: chooseLazily(
             () => code === 'PLUGIN_STEP_REJECTED',
             () => 'error',
-            () => (code === 'PLUGIN_STEP_SIMULATED' ? 'info' : 'warning'),
+            () => (['PLUGIN_STEP_SIMULATED', 'PLUGIN_STEP_CASE'].includes(code) ? 'info' : 'warning'),
           ),
           stepId: item.id,
           name: item.name,
@@ -1705,9 +1745,11 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           operation,
           stage,
           sourceFile: item.sourceFile,
+          ...(item.stepCase ? { stepCase: item.stepCase } : {}),
           message,
         });
       };
+      if (item.stepCase) note('PLUGIN_STEP_CASE', choiceText(item.stepCase));
       if (item.mode === 'disabled') {
         note('PLUGIN_STEP_DISABLED', 'This step is explicitly disabled in local simulator configuration.');
         continue;
@@ -1781,8 +1823,12 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
           const pending = inSpan(hook, () => (awaitIo && webhooks.send ? webhooks.send(facts) : webhooks.sync(facts)));
           if (typeof pending?.then === 'function') {
             // As before the wait for a CLR step: others read and change the committed rows meanwhile, not the pending ones.
-            store?.isolatePluginTransaction?.();
-            yield pending;
+            const answered = store?.isolatePluginTransaction?.({ correlationId: facts.correlationId, service: true });
+            try {
+              yield pending;
+            } finally {
+              answered?.();
+            }
           }
         } catch (cause) {
           hook?.fail(cause);
@@ -2004,6 +2050,7 @@ function copyBulkParentFrame(phaseFrame, bulkParent, asyncExecution) {
             operation,
             stage,
             sdkCalls: answer.sdkCalls,
+            ...(item.stepCase ? { stepCase: item.stepCase } : {}),
             assemblyFullName: answer.assemblyFullName,
             sdkFullName: answer.sdkFullName,
             sourceProvenance: answer.provenance,

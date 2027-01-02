@@ -124,6 +124,12 @@ defaults:
     solutionRoots: [../solutions/Core] # [] when you have no Solution export
 ```
 
+Declare the data model of the site with `mirage: { dataModel: standard }` or `enhanced`, because an export of
+`pac pages download` does not record it: [how to find it](configuration.md#which-data-model-does-your-site-use).
+When the site uses Bootstrap 5 or enhanced authorization and the export does not say so, add `mirage: { bootstrapVersion: 5 }`
+or `authorizationModel: enhanced` to the site:
+[declare the facts of each site](configuration.md#declare-the-facts-of-each-site-first).
+
 Replace the URL with your online development environment. `source` and `solutionRoots` resolve from `sourceRoot`, so
 `solutions/Core/` above is `../solutions/Core`. Save your changes, stop setup with **Ctrl+C** and check that the
 export is readable.

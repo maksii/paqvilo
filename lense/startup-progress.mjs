@@ -47,6 +47,9 @@ export function runtimeStartupEvent(line) {
   }
 }
 
+/** How a line of the text progress begins. */
+export const STARTUP_LINE = 'startup     ';
+
 /** Startup diagnostics use stderr, leaving structured command results on stdout. */
 export function startupProgress({
   structured = false,
@@ -78,7 +81,7 @@ export function startupProgress({
       const detailText = detail ? ` · ${detail}` : '';
       const waitingMark = status === 'waiting' ? '…' : '';
       write(
-        `startup     ${phase}${detailText} (${(event.totalElapsedMs / 1000).toFixed(1)}s total; ${(event.phaseElapsedMs / 1000).toFixed(1)}s phase)${waitingMark}`,
+        `${STARTUP_LINE}${phase}${detailText} (${(event.totalElapsedMs / 1000).toFixed(1)}s total; ${(event.phaseElapsedMs / 1000).toFixed(1)}s phase)${waitingMark}`,
       );
     }
   };

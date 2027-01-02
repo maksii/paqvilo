@@ -250,6 +250,7 @@ test('an Azure Blob Storage web file is served from route portalWebFiles and nev
   await cloud.close();
   const served = await fetch(`${sim.url}/logo.txt`);
   assert.equal(served.status, 200);
+  assert.equal(served.headers.get('last-modified'), null, 'the time of the exported file is not the date of the blob');
   assert.equal(await served.text(), 'cloud bytes');
 });
 

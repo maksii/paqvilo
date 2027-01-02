@@ -17,6 +17,9 @@ const foldedCharacter = (character) => {
 const folded = (name) =>
   /^[\x20-\x7e]*$/.test(name) ? name.toLowerCase() : Array.from(name, foldedCharacter).join('');
 
+/** Whether two names differ at most in letter case. */
+export const sameName = (a, b) => a === b || (a.length === b.length && folded(a) === folded(b));
+
 /** The key of `object` that `name` stands for, or undefined. Only an object has keys that match in another letter case. */
 export function propertyKey(object, name) {
   if (object == null) return undefined;

@@ -1,0 +1,4030 @@
+{
+  "schema": "paqvilo.parity-cases/1",
+  "surface": "portal-dataverse-query",
+  "suite": "upstream-parent-path-lists",
+  "oracle": {
+    "kind": "native",
+    "name": "Power Pages site and its Dataverse organization",
+    "version": "9.8.9.29",
+    "scope": "Portal Web API lists and single rows of a table and of its notes that Parent permissions reach over one to five lookups from a Global or a Contact permission, with and without a Global Read permission beside them, for a signed-in contact and a visitor who is not signed in. Standard authorization, enhanced data model. Recorded 2026-12-31 in two runs; names and ids are invented."
+  },
+  "captures": [
+    {
+      "id": "upstream-parent-path-lists-a",
+      "sha256": "dc4ed9550b6ab161048bdaf46d445e22d78b416fda4c0c82d1780d667563008d",
+      "capturedAt": "2026-12-31"
+    },
+    {
+      "id": "upstream-parent-path-lists-b",
+      "sha256": "9aaead32eb00eac50ac32d09b542942a7119f059bc718a26ae4c2d304066417b",
+      "capturedAt": "2026-12-31"
+    }
+  ],
+  "cases": [
+    {
+      "id": "base-signed-out-notes-top1",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$top=1",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the annotation table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$top=5",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the annotation table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-out-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the annotation table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the annotation table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-out-level8-top1",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$top=1",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-out-level8-name-top5",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-out-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-in-level8-top1",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$top=1",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base"
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-in-level8-name-top5",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base"
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-in-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base"
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "base-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-base"
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-out-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-out-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008481",
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480",
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-out-level8-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_uplevel8%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-out-notes-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22annotation%22%3E%3Cattribute%20name%3D%22subject%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22subject%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22subject%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign"
+          },
+          {
+            "subject": "ctso up note own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-in-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008481",
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480",
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-in-level8-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_uplevel8%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g7-signed-in-notes-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22annotation%22%3E%3Cattribute%20name%3D%22subject%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22subject%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22subject%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g7"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-notes-top1",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$top=1",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$top=5",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008481",
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480",
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-level8-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_uplevel8%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-out-notes-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22annotation%22%3E%3Cattribute%20name%3D%22subject%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22subject%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22subject%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign"
+          },
+          {
+            "subject": "ctso up note own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-in-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008481",
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480",
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-in-level8-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22ctso_uplevel8%22%3E%3Cattribute%20name%3D%22ctso_name%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22ctso_name%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22ctso_name%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g6-signed-in-notes-fetch-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?fetchXml=%3Cfetch%3E%3Centity%20name%3D%22annotation%22%3E%3Cattribute%20name%3D%22subject%22%20%2F%3E%3Cfilter%3E%3Ccondition%20attribute%3D%22subject%22%20operator%3D%22like%22%20value%3D%22ctso%20up%20%25%22%20%2F%3E%3C%2Ffilter%3E%3Corder%20attribute%3D%22subject%22%20%2F%3E%3C%2Fentity%3E%3C%2Ffetch%3E",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-notes-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-notes-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-level8-top1",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$top=1",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-level8-name-top5",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-in-level8-top1",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$top=1",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-in-level8-name-top5",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-in-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g5-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-notes-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-notes-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-level8-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-level8-name-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-level8-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-in-level8-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$top=1"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-in-level8-name-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-in-level8-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-notes-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-notes-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-level8-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-level8-name-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-level8-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-in-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008481",
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480",
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "g4-and-global-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-g4+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-notes-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-notes-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the annotation table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-level8-top1",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$top=1",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-level8-name-top5",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-in-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480",
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "c6-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c6"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-notes-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-notes-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the annotation table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-level8-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-level8-name-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-level8-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-in-level8-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$top=1"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-in-level8-name-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-in-level8-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name"
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-notes-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-notes-subject-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-notes-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the annotation table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-level8-top1",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$top=1",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-level8-name-top5",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$top=5",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-level8-own-rows",
+      "input": {
+        "lane": "sequence",
+        "before": [],
+        "request": {
+          "via": "portal",
+          "method": "GET",
+          "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+          "anonymous": true
+        },
+        "after": [],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 501,
+        "error": {
+          "code": "9004010D",
+          "message": "Common Data Service error occurred.",
+          "cdscode": "0x8006088a",
+          "innererror": {
+            "code": "0x8006088a",
+            "message": "$filter clauses with more than 1 nested lookup are not supported."
+          }
+        },
+        "after": []
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-out-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+",
+        "anonymous": true
+      },
+      "output": {
+        "status": 403,
+        "error": {
+          "code": "90040120",
+          "message": "You don't have permission to read the ctso_uplevel8 table."
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-in-notes-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/annotations?$select=subject&$filter=startswith(subject,'ctso up ')&$orderby=subject",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "subject": "ctso up note foreign",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008492"
+          },
+          {
+            "subject": "ctso up note own",
+            "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-in-note-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/annotations(c5c5c5c5-0000-4000-8000-000000008491)?$select=subject",
+        "columns": ["subject", "annotationid"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "subject": "ctso up note own",
+          "annotationid": "c5c5c5c5-0000-4000-8000-000000008491"
+        }
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-in-level8-own-rows",
+      "input": {
+        "lane": "rows",
+        "path": "/_api/ctso_uplevel8s?$select=ctso_name&$filter=startswith(ctso_name,'ctso up ')&$orderby=ctso_name",
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "rows": [
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008481",
+            "ctso_name": "ctso up L8 foreign"
+          },
+          {
+            "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480",
+            "ctso_name": "ctso up L8 own"
+          }
+        ]
+      },
+      "volatile": []
+    },
+    {
+      "id": "c5-and-global-signed-in-level8-by-id",
+      "input": {
+        "lane": "record",
+        "path": "/_api/ctso_uplevel8s(c5c5c5c5-0000-4000-8000-000000008480)?$select=ctso_name",
+        "columns": ["ctso_name", "ctso_uplevel8id"],
+        "observed": {
+          "tablePermissionQueryPipeline": "native-classic",
+          "portalFetchXmlAuthoring": "portal-classic",
+          "portalFetchIdentityOperators": "application-user",
+          "webApiFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchXmlLinkTypes": "portal-classic",
+          "liquidFetchErrorMessage": "target-invocation",
+          "liquidFetchExecution": "lazy-query-drop",
+          "webApiCdsErrorMessage": "Common Data Service error occurred.",
+          "webApiCdsErrorCode": "cdscode",
+          "evidence": "The same Power Pages site as in the upstream-* suites of 2026-12-22, which recorded these settings; standard authorization."
+        },
+        "family": "levels-c5+"
+      },
+      "output": {
+        "status": 200,
+        "error": null,
+        "row": {
+          "ctso_name": "ctso up L8 own",
+          "ctso_uplevel8id": "c5c5c5c5-0000-4000-8000-000000008480"
+        }
+      },
+      "volatile": []
+    }
+  ],
+  "history": []
+}

@@ -593,6 +593,12 @@ function xrayBrowserImpl(data) {
     if (typeof name !== 'string' || !/^[a-z][a-z0-9_]*$/i.test(name)) return null;
     return { name: name.toLowerCase(), table: call(boundTable, 'getAttribute', 'data-paqvilo-table') ?? '' }; // NOSONAR: reads attributes of observed DOM, dataset would differ
   };
+  // The portal writes the empty GUID as the ID of every form layout: no form ID, not another component than the wrapper,
+  // the page or the address names.
+  const layoutFormId = (layout) => {
+    const id = String(layout?.Id ?? '');
+    return /^\{?0{8}-?(?:0{4}-?){3}0{12}\}?$/.test(id) ? '' : id;
+  };
   // binding()'s per-report index of exported forms and lists (see there).
   let exportedComponents = null;
   /* NOSONAR */ const binding = (node, resolveHost = true) => {
@@ -865,8 +871,10 @@ function xrayBrowserImpl(data) {
       // data-formid, data-viewid and data-listid are markers of local pages only: no portal writes them, so on a
       // live page an author's attribute of that name says nothing.
       const marked = (name) => (d.mirageMode ? value(name) : '');
-      const fid = marked('data-formid') || String(shape.Id ?? '') || frameForm || fallbackForm;
-      for (const declaredForm of [marked('data-formid'), shape.Id, frameForm, fallbackForm].filter(Boolean)) {
+      const fid = marked('data-formid') || layoutFormId(shape) || frameForm || fallbackForm;
+      for (const declaredForm of [marked('data-formid'), layoutFormId(shape), frameForm, fallbackForm].filter(
+        Boolean,
+      )) {
         if (norm(declaredForm) === norm(fid)) continue;
         if (
           !allForms.some(
@@ -910,7 +918,7 @@ function xrayBrowserImpl(data) {
       const nextLists = allLists.filter((item) => lid && compact(item.recordId ?? item.id) === compact(lid));
       let nextFamily;
       if (vid || lid) nextFamily = 'collection';
-      else if (fid || nativeForms.length) nextFamily = 'form';
+      else if (fid || shape.Id || nativeForms.length) nextFamily = 'form';
       else nextFamily = '';
       if (family && nextFamily && family !== nextFamily) break;
       if (
@@ -1032,7 +1040,7 @@ function xrayBrowserImpl(data) {
           let id = d.mirageMode ? call(current, 'getAttribute', 'data-formid') : null; // NOSONAR: reads attributes of observed DOM, dataset would differ
           if (!id)
             try {
-              id = JSON.parse(call(current, 'getAttribute', 'data-form-layout') ?? '{}')?.Id; // NOSONAR: reads attributes of observed DOM, dataset would differ
+              id = layoutFormId(JSON.parse(call(current, 'getAttribute', 'data-form-layout') ?? '{}')); // NOSONAR: reads attributes of observed DOM, dataset would differ
             } catch {
               /* Optional inspection or cleanup failure must not interrupt the owning operation. */
             }

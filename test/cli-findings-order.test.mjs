@@ -125,6 +125,23 @@ test('analyze --summary and --min-severity shorten the report but not its counts
   assert.match(text.stdout, /1 finding below error not shown/);
 });
 
+test('analyze names an accepted-findings file that is missing in every form of its report', async (t) => {
+  const portal = smallPortal(t, { catalogue: contosoCatalogue({ port: 0, acceptedFindings: 'missing.yml' }) });
+  const message = 'Accepted findings file missing.yml cannot be read (ENOENT).';
+  for (const site of [['--all'], ['--site', 'contoso']])
+    for (const form of [[], ['--summary'], ['--min-severity', 'error'], ['--summary', '--fail-on', 'none']]) {
+      const text = await portal.hosted('analyze', ...site, ...form);
+      assert.deepEqual([text.status, text.stderr], [1, ''], form.join(' '));
+      assert.match(text.stdout, /^contoso: ERROR\n {2}ERROR: (.+)$/m);
+      assert.ok(text.stdout.includes(`  ERROR: ${message}\n`), text.stdout);
+      const json = await portal.hosted('analyze', ...site, ...form, '--json');
+      const { errors, reports } = JSON.parse(json.stdout);
+      assert.equal(json.status, 1);
+      assert.deepEqual(errors, [{ code: 'InvalidAcceptedFindings', message }]);
+      assert.deepEqual(reports[0].errors, errors);
+    }
+});
+
 test('doctor, audit and list summaries have the finding counts and leave out the long lists', async (t) => {
   const { run } = portalWithFindings(t);
   const summary = async (command) => JSON.parse((await run('lense', command, '--summary', '--json')).stdout);

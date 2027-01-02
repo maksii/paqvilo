@@ -10,7 +10,13 @@ import { observeDocumentCommits } from './document-commits.mjs';
 import { classifyPageErrors, topStackScript } from './expected-diagnostics.mjs';
 import { observeReadAborts, oneProofPerRecord, reconcileIntentionalReadAbort } from './intentional-abort.mjs';
 import { classifyNativeNetworkFailures } from './native-network-baseline.mjs';
-import { cancelNavigationRequests } from './navigation-cancellations.mjs';
+import {
+  availableDocumentTicks,
+  cancelNavigationRequests,
+  endedByNavigation,
+  recordDocumentResponse,
+  SAME_EVENT_MS,
+} from './navigation-cancellations.mjs';
 import { awaitNetworkQuiet, frameState } from './navigation-settle.mjs';
 import { answerBy } from './page-watch.mjs';
 import {
@@ -19,7 +25,10 @@ import {
   observeQuickViewCompatibility,
   quickViewRefreshCaller,
   reconcileQuickViewAssetReplacement,
+  reconcileQuickViewLoadedAgain,
+  reconcileQuickViewMove,
   reconcileQuickViewReload,
+  reconcileQuickViewRemoval,
   reconcileQuickViewReplacement,
   responseTimingKey,
 } from './quick-view-replacements.mjs';
@@ -28,8 +37,6 @@ import { simulatorBackgroundRequest } from './simulator-background-requests.mjs'
 
 const READ_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 const ABORTED = 'net::ERR_ABORTED';
-// Chromium can emit ERR_ABORTED just before Playwright emits framedetached.
-const SAME_EVENT_MS = 250;
 const MAX_SOURCE_ABORTS = 1000;
 const PROOF_INTERVAL_MS = 750;
 // How long a question to the page may take. A page whose script never ends does not answer at all.
@@ -75,9 +82,10 @@ const unlessCrashed = (state, work) => Promise.race([work, state.crash.promise])
 
 /**
  * Releases the requests a removed frame, a replaced document or a closed page left behind. A request that already
- * failed counts only when the same event aborted it; unrelated and older failures are kept.
+ * failed counts only when the same event aborted it (Chromium can emit ERR_ABORTED just before it reports the event), or
+ * the start of the navigation that replaced its document did; unrelated and older failures are kept.
  */
-function cancelAbandoned(state, abandoned, reason) {
+function cancelAbandoned(state, abandoned, reason, navigation) {
   const { pending, requestRecords, observation } = state;
   const requests = [...requestRecords.keys()].filter((request) => {
     const record = requestRecords.get(request);
@@ -86,7 +94,9 @@ function cancelAbandoned(state, abandoned, reason) {
       pending.has(request) ||
       (record.finished === false &&
         request.failure()?.errorText === ABORTED &&
-        performance.now() - record.endedTicks <= SAME_EVENT_MS)
+        (navigation
+          ? endedByNavigation(record, navigation.startedTicks, navigation.responseTicks)
+          : performance.now() - record.endedTicks <= SAME_EVENT_MS))
     );
   });
   const cancelled = cancelNavigationRequests(requests, pending, requestRecords, { reason });
@@ -96,20 +106,25 @@ function cancelAbandoned(state, abandoned, reason) {
 }
 
 function recordDocument(state, frame, token) {
-  // A page opened before its observation sent the requests of its first document without that document's identity.
-  if (state.opened && !state.frameDocuments.has(frame))
+  // A document sends its first requests before its identity arrives.
+  if (!state.frameDocuments.has(frame))
     for (const [request, record] of state.requestRecords)
       if (record.documentToken === undefined && frameOf(request) === frame) record.documentToken = token;
   state.frameDocuments.set(frame, token);
 }
 
-const documentReplaced = (state, frame, token) =>
+function documentReplaced(state, frame, token, startedTicks, protocol) {
+  const { frameDocuments } = state;
   cancelAbandoned(
     state,
     (request, record) =>
       frameOf(request) === frame && record.documentToken === token && request.resourceType() !== 'document',
     'document-replaced',
+    { startedTicks, responseTicks: availableDocumentTicks(state.documentResponses, frame, startedTicks, protocol) },
   );
+  // The next requests of the frame are those of the new document.
+  if (frameDocuments.get(frame) === token) frameDocuments.delete(frame);
+}
 
 function recordQuickViewFailures(state, frame) {
   const failures = state.quickViewFailures.get(frame);
@@ -223,6 +238,7 @@ function recordResponse(state, response) {
   const record = state.pending.get(request);
   if (record) {
     record.status = response.status();
+    recordDocumentResponse(state.documentResponses, frameOf(request), record);
     if (isLocalQuickView(state, record)) recordQuickViewResponse(record, response);
   }
   // A 204/205 navigation keeps the current document. Chromium ends it with requestfailed (ERR_ABORTED) or
@@ -289,17 +305,25 @@ function recordFailure(state, request) {
 }
 
 function recordEnd(state, request, finished) {
-  const record = state.pending.get(request);
+  const record = state.requestRecords.get(request);
   if (!record) return;
-  // Elapsed time on the runner's monotonic clock; endedAt stays the reported wall timestamp.
+  // The receipt of the end, on the runner's monotonic clock. The removal of the frame can be reported first, which
+  // releases the request (cancelAbandoned): the proof of a given-up quick view still needs this receipt.
   Object.defineProperty(record, 'endedTicks', { value: performance.now() });
+  if (!state.pending.has(request)) return;
+  // endedAt stays the reported wall timestamp.
   record.durationMs = Math.round(record.endedTicks - record.startedTicks);
   record.endedAt = Date.now();
   record.finished = finished;
   state.pending.delete(request);
 }
 
+const isBlank = (url) => url === '' || /^about:blank(?:[?#]|$)/i.test(url);
+
 const pageHandlers = (state) => ({
+  framenavigated: (frame) => {
+    if (frame === state.page.mainFrame() && !isBlank(frame.url())) state.showedDocument = true;
+  },
   console: (message) => recordConsole(state, message),
   pageerror: (error) => recordPageError(state, error),
   request: (request) => recordRequest(state, request),
@@ -455,27 +479,45 @@ async function attach(state) {
       state.cdpFrameIds.set(frame, frameId);
       recordQuickViewFailures(state, frame);
     },
-    commit: (frame, token) => documentReplaced(state, frame, token),
+    commit: (frame, token, startedTicks, protocol) => documentReplaced(state, frame, token, startedTicks, protocol),
+    commitUnidentified: (frame, startedTicks, protocol) =>
+      documentReplaced(state, frame, state.frameDocuments.get(frame), startedTicks, protocol),
     current: state.opened,
   });
   await state.holds?.attach(state);
 }
 
-/** Removes everything attach() added; false when the page did not answer within `ms` and keeps its page scripts. */
+/**
+ * Removes everything attach() added; false when the page did not answer within `ms` and keeps its page scripts. What cannot
+ * be removed does not stop the rest: the first such error is thrown at the end.
+ */
 async function detach(state, ms) {
   for (const [emitter, event, handler] of state.listeners.splice(0)) emitter.off(event, handler);
+  const errors = [];
+  const attempt = async (work) => {
+    try {
+      await work();
+    } catch (error) {
+      errors.push(error);
+    }
+  };
   const removeScripts = async () => {
-    await state.stopDocuments?.();
-    for (const disposable of state.disposables.splice(0)) await disposable?.dispose?.().catch(() => {});
+    errors.push(...((await state.stopDocuments?.()) ?? []));
+    for (const disposable of state.disposables.splice(0)) await attempt(() => disposable?.dispose?.());
   };
   const endSessions = async () => {
-    await state.policyObserver?.dispose();
-    await state.cdp?.detach().catch(() => {});
+    // A second detach() finds only what an attachment added after the first.
+    const { policyObserver, cdp } = state;
+    state.policyObserver = state.cdp = null;
+    await attempt(() => policyObserver?.dispose());
+    await attempt(() => cdp?.detach());
   };
   const deadline = Date.now() + ms;
-  await answerBy(removeScripts(), deadline);
+  const scripts = await answerBy(removeScripts(), deadline);
   // Also for a page that keeps its scripts: the browser ends the session as soon as the page answers.
-  return !(await answerBy(endSessions(), deadline)).late;
+  const sessions = await answerBy(endSessions(), deadline);
+  if (errors.length) throw errors[0];
+  return !scripts.late && !sessions.late;
 }
 
 // ---- settling
@@ -514,8 +556,8 @@ async function quiet(state, deadline) {
   // closes. Observe that work before initiating another navigation.
   for (;;) {
     while (activeRequests(state).length && Date.now() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 100));
-      if (!state.isLive && Date.now() - lastProofCheck > PROOF_INTERVAL_MS) {
+      await new Promise((resolve) => setTimeout(resolve, Math.min(100, deadline - Date.now())));
+      if (!state.isLive && Date.now() < deadline && Date.now() - lastProofCheck > PROOF_INTERVAL_MS) {
         lastProofCheck = Date.now();
         await reconcilePending(state, deadline);
       }
@@ -544,14 +586,15 @@ const flattenFrameTree = (node) => [node.frame, ...(node.childFrames ?? []).flat
 
 /**
  * Reconciles the pending reads with the simulator's audit export and the page's frame tree. A failed export leaves
- * them as they are; the next check asks again. The page is given until `deadline` for its answer, and never longer than
- * one answer may take: a wait with its own limit ends at that limit, also on a page that does not answer.
+ * them as they are; the next check asks again. The runtime and the page are given until `deadline` for their answers, and
+ * the page never longer than one answer may take: a wait with its own limit ends at that limit, whoever does not answer,
+ * and nothing is asked after it.
  */
 async function reconcilePending(state, deadline = Infinity) {
   const { cdp, observation, pending, proofInputs, cdpRecords, frameEvents } = state;
   const before = hostMonotonicMs();
-  const audit = await state.readAudit();
-  if (!audit || !cdp) return;
+  const audit = await state.readAudit(deadline);
+  if (!audit || !cdp || Date.now() >= deadline) return;
   // The server read its host clock while serving: inside this bracket it is the runner's clock (not another VM's).
   const sharedHostClock = audit.hostMs >= before && audit.hostMs <= hostMonotonicMs();
   const answer = cdp.send('Page.getFrameTree').catch((error) => {
@@ -563,7 +606,8 @@ async function reconcilePending(state, deadline = Infinity) {
   if (!tree) return;
   const currentFrames = flattenFrameTree(tree.frameTree);
   observation.finalFrameTree = currentFrames.map(({ id, parentId, loaderId }) => ({ id, parentId, loaderId }));
-  const identity = await state.currentIdentity();
+  const identity = await state.currentIdentity(deadline);
+  if (Date.now() >= deadline) return;
   const found = [];
   for (const [request, record] of pending) {
     const proof = reconcileSupersededRead(proofInputs.get(request), {
@@ -596,19 +640,12 @@ function releaseProvenReads({ observation, pending }, found) {
 
 // ---- classification
 
-const withoutFragment = (url) => url.split('#', 1)[0];
-/** The browser ends the request of a document that it saves as a file: its page keeps the document it shows. */
-const isDownload = (state, record, failure) =>
-  failure.errorText === ABORTED &&
-  record?.type === 'document' &&
-  [...state.downloads].some(
-    (url) => withoutFragment(url) === withoutFragment(new URL(record.path, state.pathOrigin).href),
-  );
-
 function unexplainedFailures(state, target) {
   const cancelled = target.navigationCancelledRequests ?? [];
-  const downloads = target.failedRequests.filter((failure) =>
-    isDownload(state, target.resources[Number(failure.requestKey) - 1], failure),
+  // The browser ends the request of a document that it saves as a file: its page keeps the document it shows.
+  const saved = new Set([...state.downloads].map((request) => String(state.requestRecords.get(request)?.order)));
+  const downloads = target.failedRequests.filter(
+    (failure) => failure.errorText === ABORTED && saved.has(failure.requestKey),
   );
   if (downloads.length) target.downloads = downloads.map(({ requestKey, url }) => ({ requestKey, url }));
   return target.failedRequests.filter((failure) => {
@@ -619,29 +656,40 @@ function unexplainedFailures(state, target) {
   });
 }
 
-function quickViewProof(state, target, failure, pageReloads) {
+function quickViewProof(state, target, failure) {
   const request = target.resources[Number(failure.requestKey) - 1];
-  const evidence = { request, rows: [...state.cdpRecords.values()], events: state.frameEvents, origin: state.origin };
-  if (!isLocalQuickView(state, request))
-    return reconcileQuickViewAssetReplacement(failure, { ...evidence, pageReloads });
+  const evidence = {
+    request,
+    requests: target.resources,
+    rows: [...state.cdpRecords.values()],
+    events: state.frameEvents,
+    origin: state.origin,
+  };
+  if (!isLocalQuickView(state, request)) return reconcileQuickViewAssetReplacement(failure, evidence);
   return (
     reconcileQuickViewReplacement(failure, evidence) ??
-    (pageReloads ? reconcileQuickViewReload(failure, evidence) : null)
+    reconcileQuickViewMove(failure, evidence) ??
+    reconcileQuickViewLoadedAgain(failure, evidence) ??
+    reconcileQuickViewReload(failure, evidence) ??
+    reconcileQuickViewRemoval(failure, evidence)
   );
 }
 
 /** The failed requests no browser evidence explains; the proofs of the others are recorded in `target`. */
-async function classifyRequests(state, target, { pageReloads }) {
+async function classifyRequests(state, target, deadline) {
   let unexpected = unexplainedFailures(state, target);
   target.sourceAborts = state.sourceAborts;
   target.sourceCancelledReads = [];
   if (state.isLive) return unexpected;
   const rows = [...state.cdpRecords.values()];
-  await state.quickViewCompatibility?.verify(rows);
-  const quickViews = unexpected.map((failure) => quickViewProof(state, target, failure, pageReloads));
+  await state.quickViewCompatibility?.verify(rows, deadline);
+  const quickViews = unexpected.map((failure) => quickViewProof(state, target, failure));
   const quickViewProofs = oneProofPerRecord(quickViews.filter(Boolean));
   if (quickViewProofs.length) {
-    target.quickViewReplacements = quickViewProofs;
+    const removals = quickViewProofs.filter(({ removal }) => removal);
+    const replacements = quickViewProofs.filter(({ removal }) => !removal);
+    if (replacements.length) target.quickViewReplacements = replacements;
+    if (removals.length) target.quickViewRemovals = removals;
     const provenKeys = new Set(quickViewProofs.map((proof) => proof.requestKey));
     unexpected = unexpected.filter((failure) => !provenKeys.has(failure.requestKey));
   }
@@ -684,18 +732,23 @@ async function expectedPolicyMessages(state, target, messages) {
 function browserRequestOf(state, message) {
   if (message.argumentCount !== 0 || !message.url) return undefined;
   const status = Number(/status of (\d{3})/.exec(message.text ?? '')?.[1]);
-  const row = [...state.cdpRecords.values()].find((candidate) => {
+  const matched = [...state.cdpRecords.values()].some((candidate) => {
     try {
       return (
         candidate.type === 'Other' &&
         candidate.status === status &&
-        new URL(candidate.path, state.origin).href === message.url
+        failureUrl(new URL(candidate.path, state.origin).href, state) === message.url
       );
     } catch {
       return false;
     }
   });
-  return row && { console: message, path: row.path, status };
+  if (!matched) return undefined;
+  // The CDP record keeps the original query for matching. Only the redacted address belongs in the report.
+  const path = message.url.startsWith(state.pathOrigin + '/')
+    ? message.url.slice(state.pathOrigin.length)
+    : message.url;
+  return { console: message, path, status };
 }
 
 function classifyConsoleMessage(state, target, message, expectedConsole) {
@@ -730,14 +783,15 @@ async function classifyConsole(state, target, expectedConsole) {
 /**
  * Applies the pass rules to the lists observed so far and records the explanations in `target` (the observation itself,
  * or a copy of it for a report that can be asked for again). Matched expectations count in the entries passed in.
+ * The page is asked nothing that it has to answer after `deadline`.
  * @returns the names of the lists that fail the page, with the unexplained requests and responses.
  */
 async function classify(
   state,
   target,
-  { expectedConsole, expectedPageErrors, flow, allowedHttpStatuses = [], networkBaseline, pageReloads = false },
+  { expectedConsole, expectedPageErrors, flow, allowedHttpStatuses = [], networkBaseline, deadline },
 ) {
-  let requests = await classifyRequests(state, target, { pageReloads });
+  let requests = await classifyRequests(state, target, deadline);
   let responses = target.failedResponses;
   if (!state.isLive && networkBaseline) {
     const unexpected = await compareNativeNetwork(target, [...requests, ...responses], networkBaseline);
@@ -772,9 +826,9 @@ async function classify(
  * - `observation`: the object the lists are kept in. `text`: the redaction of messages; `expectedText`: the same for
  *   the messages of expected page errors, where the caller's entries hold the original text.
  * - `opened`: a page the project owns. It may show a document already, and it may close itself.
- * - `identity()`: the visitor at the time of a request; `currentIdentity()`: the visitor now; `readAudit()`: the
- *   simulator's audit export, or null.
- * - `downloads`: the URLs of the files the browser context saved (page-watch.mjs collects them).
+ * - `identity()`: the visitor at the time of a request; `currentIdentity(deadline)`: the visitor now;
+ *   `readAudit(deadline)`: the simulator's audit export, or null. Neither asks or waits after `deadline`.
+ * - `downloads`: the requests of the documents the browser context saved as files (page-watch.mjs collects them).
  * - `holds`: the runner's navigation holds (navigation-holds.mjs); an observer without them never pauses a request.
  */
 export function createPageObserver(
@@ -814,6 +868,7 @@ export function createPageObserver(
     quickViewCompatibility: null,
     policyObserver: null,
     stopDocuments: null,
+    showedDocument: !isBlank(page.url()),
     crash: { happened: false, ...Promise.withResolvers() },
     pending: new Map(),
     requestRecords: new Map(),
@@ -825,6 +880,7 @@ export function createPageObserver(
     responseObservations: [],
     noContentRequests: new WeakSet(),
     frameDocuments: new WeakMap(),
+    documentResponses: new WeakMap(),
     cdpFrameIds: new WeakMap(),
     quickViewFailures: new WeakMap(),
     listeners: [],
@@ -842,6 +898,8 @@ export function createPageObserver(
     replay: (event, value) => handlers[event](value),
     active: () => activeRequests(state),
     crashed: () => state.crash.happened,
+    /** Whether the page ever showed something else than the empty document it opens with. */
+    showedDocument: () => state.showedDocument || !isBlank(page.url()),
     /** Grows with every request that starts or ends, so two equal readings enclose no request event. */
     activity: () => 2 * observation.resources.length - state.pending.size,
     pendingRequests: () => pendingRequests([...state.pending.values()]),

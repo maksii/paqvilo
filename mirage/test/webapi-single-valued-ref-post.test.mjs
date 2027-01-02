@@ -1,4 +1,4 @@
-// @test-kind observation: dec17-portal item-probe-lookup-ab-1797637184112 (paqvilo-developer webapi-contract-parity), listed and noappend phases of runs a and b: POST <set>(<id>)/<lookup>/$ref answered 204 like PUT, and pqpcf_Probe@odata.bind answered 403 90040101 "Attribute pqpcf_Probe in table pqpcf_item is not enabled for Web Api." while pqpcf_probe was listed (observed webApiFieldListCase exact); invented schema and data, not a replay case
+// @test-kind observation: dec17-portal item-probe-lookup-ab-1797637184112 (paqvilo-developer webapi-contract-parity), listed and noappend phases of runs a and b: POST <set>(<id>)/<lookup>/$ref answered 204 like PUT, and pqpcf_Probe@odata.bind answered 403 90040101 "Attribute pqpcf_Probe in table pqpcf_item is not enabled for Web Api." while pqpcf_probe was listed; invented schema and data, not a replay case
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
@@ -78,7 +78,6 @@ test('the Web API field listing matches a bind navigation exactly, with and with
   const exact = await startPortalSite(t, {
     settings: SETTINGS,
     initial: state(),
-    observed: { webApiFieldListCase: 'exact', evidence: 'invented site' },
     name: 'list-case',
   });
   const refused = await exact(`/_api/x_tasks(${G(1)})`, { method: 'PATCH', body: bind });

@@ -13,6 +13,7 @@ import {
   projectKeys,
   parseSetting,
   runtimeOptions,
+  portalSettings,
   runtimeIdentity,
   settingOptions,
   startupPresetChoice,
@@ -40,9 +41,14 @@ import { withSettingsTable } from '../../scripts/settings-docs.mjs';
 
 const cli = fileURLToPath(new URL('../cli.mjs', import.meta.url));
 const NEW_KEYS = [
+  'acceptedFindings',
+  'plainValues',
+  'hostedData',
+  'corrections',
   'localResources',
   'startupTimeout',
   'preStart',
+  'dotnetBuilds',
   'nodeHeapMb',
   'companionServices',
   'connectorScripts',
@@ -96,6 +102,8 @@ const PRE_MIGRATION_CATALOGUE = [
   'simulation',
   'modelDriven',
 ];
+// Facts of one site, as dataModel: a project file states them at its portal.
+const SITE_FACTS = ['authorizationModel', 'bootstrapVersion'];
 const PRE_MIGRATION_PROJECT_SETTINGS = [
   'dataPacks',
   'solutionOrder',
@@ -129,12 +137,19 @@ test('the key lists derive from the table and keep every pre-migration key', () 
     [
       'profiles',
       ...PRE_MIGRATION_CATALOGUE,
+      ...SITE_FACTS,
+      'environmentVariables',
       ...NEW_KEYS.filter((key) => MIRAGE_SETTINGS[key].scopes.includes('catalogue')),
     ].sort(),
   );
   assert.deepEqual(
     [...projectKeys()].sort(),
-    [...PRE_MIGRATION_PROJECT_SETTINGS, ...NEW_KEYS, 'observed', 'port'].sort(),
+    [
+      ...PRE_MIGRATION_PROJECT_SETTINGS,
+      ...NEW_KEYS.filter((key) => MIRAGE_SETTINGS[key].scopes.includes('project')),
+      'observed',
+      'port',
+    ].sort(),
   );
   for (const [key, row] of Object.entries(MIRAGE_SETTINGS))
     assert.ok(
@@ -211,6 +226,8 @@ test('every existing key parses identically through its row', () => {
     presetMode: ['x', /L must be bootstrap or always/],
     presetConfiguration: ['x', /L must be data-only or apply/],
     dataModel: ['x', /L must be standard or enhanced/],
+    authorizationModel: ['x', /L must be standard or enhanced/],
+    bootstrapVersion: ['5', /L must be 3 or 5/],
     dataPacks: [[{ id: 'Bad Id', module: 'p.mjs' }], /L\[0\]\.id must match/],
     solutionRoots: ['one', /L must be an array of folders/],
     project: ['', /L must be a non-empty string/],
@@ -266,6 +283,7 @@ test('runtimeOptions applies each row precedence and builds nested options', () 
     observed: { loginPath: '/catalogue', evidence: 'c' },
     dataPacks: [{ id: null, module: 'c.mjs' }],
     solutionOrder: 'derived',
+    environmentVariables: { X_VALUE: 'site', x_Site: 'site' },
   };
   const project = {
     dataverse: { enabled: true },
@@ -295,7 +313,11 @@ test('runtimeOptions applies each row precedence and builds nested options', () 
   );
   assert.equal(options.solutionOrder, 'explicit');
   assert.deepEqual(options.render, { timeLimitMs: 5 });
-  assert.deepEqual(options.environmentVariables, { x_Value: '1' });
+  assert.deepEqual(
+    options.environmentVariables,
+    { x_Site: 'site', x_Value: '1' },
+    'variables add up, in any letter case, and the project beats the catalogue',
+  );
   assert.equal(Object.hasOwn(options, 'dataModel'), false, 'null is not set');
   assert.equal(runtimeOptions({ project, portal }).platform.evidence, 'portal');
   assert.deepEqual(
@@ -358,6 +380,22 @@ test('runtimeIdentity is stable, limited to identity rows and redacts secrets', 
   assert.equal(runtimeIdentity({}).secrets, null);
 });
 
+test('the settings that the identity leaves out are compared for each portal of a shared organization', () => {
+  const settings = (catalogue) => {
+    const options = runtimeOptions({ catalogue });
+    return JSON.stringify([runtimeIdentity(options), portalSettings(options)]);
+  };
+  const plain = settings({});
+  for (const changed of [
+    { observed: { loginPath: '/x' } },
+    { dataModel: 'enhanced' },
+    { authorizationModel: 'enhanced' },
+    { bootstrapVersion: 5 },
+    resolveMirageConfig({ compat: { entityGrid: false } }, { configDir: process.cwd(), sourceRoot: process.cwd() }),
+  ])
+    assert.notEqual(settings(changed), plain, JSON.stringify(changed));
+});
+
 test('jqueryReadyBeforeLoad is an opt-in boolean that prevents reusing an incompatible portal runtime', () => {
   const resolve = (compat) =>
     runtimeOptions({
@@ -380,6 +418,13 @@ test('jqueryReadyBeforeLoad is an opt-in boolean that prevents reusing an incomp
   );
 });
 
+// @test-kind contract: every identity names the plug-in host and the declared facts, also when nothing was chosen
+test('a runtime identity always records the plug-in host and the platform facts', () => {
+  const { clrRuntime, platformFacts } = runtimeIdentity();
+  assert.equal(clrRuntime, process.platform === 'win32' ? 'netfx' : 'dotnet');
+  assert.deepEqual(platformFacts, {});
+});
+
 test(
   'a Windows plug-in host switch prevents reuse of the previous Mirage process',
   { skip: process.platform !== 'win32' },
@@ -391,6 +436,7 @@ test(
     });
     delete process.env.PAQVILO_CLR_RUNTIME;
     const original = runtimeIdentity();
+    assert.equal(original.clrRuntime, 'netfx');
     process.env.PAQVILO_CLR_RUNTIME = 'netfx';
     assert.deepEqual(runtimeIdentity(), original);
     process.env.PAQVILO_CLR_RUNTIME = 'dotnet';
@@ -398,26 +444,6 @@ test(
     assert.notDeepEqual(runtimeIdentity(), original);
   },
 );
-
-test('changing the standalone expansion limit starts a new service without exposing the evidence', async () => {
-  const identity = async (dataverseExpandLimit) => {
-    const project = await resolveProjectConfig(
-      {
-        version: 2,
-        runtime: { kind: 'dataverse-api' },
-        solutions: ['invented'],
-        observed: { dataverseExpandLimit, evidence: 'Private observation' },
-      },
-      'standalone.yml',
-      { checkSources: false },
-    );
-    return runtimeIdentity(runtimeOptions({ project }));
-  };
-  const joined = await identity('joined');
-  assert.notDeepEqual(joined, await identity('root'));
-  assert.equal(JSON.stringify(joined).includes('Private observation'), false);
-  await assert.rejects(identity('invalid'), /dataverseExpandLimit/);
-});
 
 test('project files: v1 reports unknown keys, v2 rejects them, pending parsers report a diagnostic', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'config-keys-'));

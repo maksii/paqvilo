@@ -86,6 +86,13 @@ function sourceFieldOrigin(record, field, { portal, fieldBodies, absent }) {
   return { value, file, sidecar: false };
 }
 
+// The correction (corrections-records.mjs) that a source holds: that of its field, or for a whole record the first one.
+function correctionOf(record, field) {
+  const corrections = record._corrections ?? {};
+  if (field === '$record') return Object.values(corrections)[0];
+  return corrections[field === '$content' ? 'filecontent' : field];
+}
+
 function addPortalSource(context, record, field, text, extra = {}) {
   if (typeof text !== 'string' || !record?.id) return null;
   const { portal, profileId, lcid, sources, records, identityDiagnostics, textHash } = context;
@@ -131,6 +138,8 @@ function addPortalSource(context, record, field, text, extra = {}) {
     name: record.name ?? '',
     ...extra,
   };
+  const correction = correctionOf(record, field);
+  if (correction) ref.correction = { ...correction };
   trustProfileSource(ref, selectedProfile, portal, sourceFile);
   reportDuplicateSource(ref, field, sources.get(ref.id), identityDiagnostics);
   sources.set(ref.id, ref);
@@ -380,7 +389,7 @@ function portalSourceRevision(sourceRevision, portal, profileId, sources) {
 // What a source's editor reference depends on besides the bytes of its file. A record a deployment profile patched also
 // depends on the profile's files, so its reference is computed in every build (null).
 function editorRefKey(source) {
-  if (!source.file || !source.sourceDir || trustedProfileFiles.has(source)) return null;
+  if (!source.file || !source.sourceDir || source.correction || trustedProfileFiles.has(source)) return null;
   const guard = configurationGuards.get(source);
   if (Object.keys(guard?.profiles ?? {}).length) return null;
   return `ref:${source.id}:${source.contentRevision}:${guard?.sourceRevision ?? ''}:${guard?.unbacked ?? ''}`;
@@ -953,8 +962,28 @@ export function sourceEditorTargets(sources) {
   return targets;
 }
 
+// The export does not hold a corrected value, so its source opens the entry that gives it.
+function correctionTarget({ id, file }) {
+  try {
+    return correctionPlace(id, file);
+  } catch {
+    return null; // The file was changed or removed since the import.
+  }
+}
+
+function correctionPlace(id, file) {
+  const text = readLocalFileSync(file, { root: path.dirname(file), maxBytes: 8 * 1024 * 1024, encoding: 'utf8' });
+  const lines = new YAML.LineCounter();
+  const document = YAML.parseDocument(text, { lineCounter: lines });
+  const entries = document.get('corrections')?.items ?? [];
+  const node = entries.find((entry) => entry.get?.('id') === id)?.get('id', true);
+  const { line, col } = node?.range ? lines.linePos(node.range[0]) : { line: 1, col: 1 };
+  return { file: realLocalPath(file), line, column: col, mapped: false, container: true, externalProfile: true };
+}
+
 /** Recompute a physical location only for an actual unchanged standalone source file. */
 export function sourceEditorTarget(source, region = source.region, cache = null) {
+  if (source.correction) return correctionTarget(source.correction);
   if (!source.file || !source.sourceDir || computedValues.has(source)) return null;
   try {
     const root = cachedRealpath(source.sourceDir, cache),

@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadPack, packMatches, packModules, packDiagnostics } from './preset-registry.mjs';
 import { packProvides } from './pack-exports.mjs';
-import { stateRuleKeys } from './pack-rules.mjs';
+import { stateRuleFindings } from './pack-rules.mjs';
 import { listPresets } from './presets.mjs';
 
 const ROUTE = /^\/(?:_sim|__sim)\/api\/packs$/;
@@ -26,7 +26,7 @@ const slash = (file) => file.split(path.sep).join('/');
 
 /**
  * packs: the runtime's validated packs; registration: { project, dataPacks, packs } as given to discoverPacks; projectRoot;
- * state(): store.state; library(): the preset library; simulation(): the simulation report (DATA targets);
+ * state(): store.state; schema(): the Solution schema; library(): the preset library; simulation(): the simulation report (DATA targets);
  * portal(): the imported portal (Power Pages) or null. Resolves true when it answered.
  */
 export function createPackRoutes({
@@ -34,6 +34,7 @@ export function createPackRoutes({
   registration = {},
   projectRoot = process.cwd(),
   state,
+  schema = () => null,
   library = () => ({}),
   simulation = () => null,
   portal = () => null,
@@ -115,7 +116,10 @@ export function createPackRoutes({
           ownedTables: target?.tables ?? [],
         };
       }),
-      diagnostics: [...packDiagnostics(pack), ...stateRuleKeys(state()).filter((finding) => finding.pack === pack.id)],
+      diagnostics: [
+        ...packDiagnostics(pack),
+        ...stateRuleFindings(state(), schema()).filter((finding) => finding.pack === pack.id),
+      ],
     };
   };
 

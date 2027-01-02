@@ -18,7 +18,8 @@ unavailable, and unavailable features say so instead of pretending to succeed.
 ## Apps, links and navigation
 
 The importer reads `AppModules/**.xml`, `AppModuleSiteMaps/**.xml` and app components in `Customizations.xml`,
-including Solution archives. Later selected Solution layers win. Forms and saved queries come from the same metadata
+including Solution archives. Later selected Solution layers win, and a form
+that a layer holds as changes only is [merged](forms-lists-parity.md#layered-forms). Forms and saved queries come from the same metadata
 pipeline as portal forms; exported metadata takes precedence over generated field descriptions. Every app from the
 configured `solutionRoots` appears in the app picker.
 
@@ -131,6 +132,52 @@ its `modules` entry `dashboard:<Name>` is `behaviour` and it has no requirement 
 `inventory` and its `dashboard:<name>` row is `unsupported`, both with `MD_DASHBOARD_COMPONENT_UNSUPPORTED`. Only a
 dashboard no app hosts keeps `DASHBOARD_NOT_RENDERED`. The capability
 record `model-driven:dashboard` describes the host.
+
+## Inventory of the apps
+
+```sh
+npx --no-install paqvilo mirage app-inventory --site sample
+npx --no-install paqvilo mirage app-inventory --project api.project.yml --app x_example --json
+npx --no-install paqvilo mirage app-inventory --site sample --strict
+```
+
+The command lists the model-driven apps of the configured Solutions: site map, dashboards, tables with their forms, views
+and commands, and every part that the local app does not support, with the reason that the app itself shows. It reads local
+files only and needs no running runtime. `--strict` exits 1 when a listed app has such a part, or a selected Solution
+folder holds no Solution. A folder or file that cannot be read exits 1 also without `--strict`.
+
+```text
+Example workspace (x_example)
+Site map
+  Work / Work / Items     x_item
+  Work / Work / external  url     not supported
+Tables
+  x_item  1 form  1 view  0 commands
+Not supported locally (2)
+  site-map      Work / Work / external                                         External URL pages are not hosted locally (MD_NAV_URL).
+  form-control  x_item / Information / General / Item details / unimplemented  This control is not available in the local host.
+```
+
+Every view that the command lists counts, whatever else the app names:
+
+- `view-column`: a view reads a column that the sources do not describe. An app that names a lookup view but no grid view of
+  a table still shows all grid views of it. The view of a form's subgrid, and the others that its view picker offers, count
+  also when the site map does not open their table. Strict [preflight](capabilities-and-preflight.md#preflight) reports
+  the same columns.
+- `view`: a view whose FetchXML cannot be read or is for another table.
+- `form-control`: also a subgrid whose table, or whose own view, the local app does not have.
+
+With `--json`: `apps[]` with `id`, `uniqueName`, `name`, `siteMap[].groups[].items[]`, `dashboards[].components[]`,
+`tables[].{forms,views,commands}`, `unsupported[]` (`{ kind, where, name, table?, reason }`, with `kind` one of `site-map`,
+`dashboard`, `table`, `form-control`, `command`, `view`, `view-column`) and `counts`; `unsupportedFeatures` names what no local app
+has with these settings, such as `scripts` without `trustedExtensions`. A form or view with `generated: true` is not in
+the sources: the local app makes one. `diagnostics[]` has what the scan of the Solutions found. A table with `imported:
+false` and `standard: true`, such as `account`, is a table of the platform that the Solutions do not export. The local
+organization serves it with its standard columns, so it is no unsupported part. The Power Pages management app that a portal runtime adds is not listed, nor are
+tables that only a data pack maps.
+
+From code: `modelDrivenInventory({ solutionRoots, solutionOrder?, lcid?, modelDriven?, canvas?, projectRoot? })` of
+`paqvilo/mirage` resolves to the same report.
 
 ## Routes
 

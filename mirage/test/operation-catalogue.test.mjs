@@ -89,11 +89,9 @@ test('a later Solution layer deactivates a server logic of an earlier one, and a
   assert.deepEqual(await names(off, on), ['x_logic1', 'x_logic2']);
 });
 
-// @test-kind contract+observation+security: catalogue modes and mocks are Paqvilo design and a caller without the role is refused; the flow API answers (eventData input, the declared schema enforced by default, IncorrectFlowId for a workflow without a consumer) follow hosted session F8 envelope and roles groups (paqvilo-developer hosted-f8 summary-F8.md)
+// @test-kind contract+observation+security: catalogue modes and mocks are Paqvilo design and a caller without the role is refused; the flow API answers (eventData input, a flow that runs with an input of another type than its declared schema states, IncorrectFlowId for a workflow without a consumer) follow hosted session F8 envelope and roles groups (paqvilo-developer hosted-f8 summary-F8.md)
 test('discovered placeholders, automatic declarative flows and editable responses stay local and role guarded', async (t) => {
-  const { app } = await operationFixture(t, {
-    observed: { powerPagesFlowTriggerSchema: 'enforced' },
-  });
+  const { app } = await operationFixture(t);
   const csrf = app.csrf;
   const admin = (route, method = 'GET', body) =>
     fetch(app.url + '/__sim/api' + route, {
@@ -119,11 +117,11 @@ test('discovered placeholders, automatic declarative flows and editable response
       body: JSON.stringify({ eventData: JSON.stringify(body) }),
     });
   assert.deepEqual(await (await trigger({ Message: 'Local' })).json(), { Message: 'Local' });
-  // This site enforces the declared trigger schema (observed.powerPagesFlowTriggerSchema; the default does not, covered in
-  // exported-operations.test.mjs).
-  const refused = await trigger({ Message: 12 });
-  assert.equal(refused.status, 400);
-  assert.equal((await refused.json()).ErrorCode, 'IncorrectPayload');
+  // The declared schema says text: the flow runs and gets the number unchanged (recorded 2027-01-01 on a hosted standard
+  // Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each).
+  const otherType = await trigger({ Message: 12 });
+  assert.equal(otherType.status, 200);
+  assert.deepEqual(await otherType.json(), { Message: 12 });
   const route = '/operations/' + encodeURIComponent(logic.key);
   assert.equal(
     (

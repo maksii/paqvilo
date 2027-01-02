@@ -402,7 +402,7 @@ test('a fingerprint comparison reads no further than the length of the recorded 
 
 // The lines of a journal that holds `state` as one checkpoint transaction, each hashed and counted on its own.
 function journalLines(state) {
-  const lines = ['{"$paqvilo":"mirage-state-journal-v3"}\n', '{"op":"begin"}\n'];
+  const lines = ['{"$paqvilo":"mirage-state-journal-v4"}\n', '{"op":"begin"}\n'];
   const entry = (value) => {
     const chunks = [...jsonChunks(value)];
     if (chunks.length === 1) return lines.push(chunks[0] + '\n');
@@ -431,7 +431,7 @@ function journalLines(state) {
 }
 
 const journalState = () => ({
-  version: 1,
+  version: 4,
   settings: { permissionMode: 'enforce', 'ключ 😀': 'Zoë \ud83d lone', quote: '"\\\n\u2028' },
   // A section of several chunks is written as fragment records, and a text over their budget as raw lines.
   mappings: Object.fromEntries(
@@ -501,7 +501,7 @@ test('an appended transaction continues the digest of the journal and an oversiz
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-journal-blocks-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'state.json'),
-    state = { version: 1, tables: { x_widget: [{ x_widgetid: 'w0', x_name: 'Zoë 😀' }] }, rowVersion: 1 },
+    state = { tables: { x_widget: [{ x_widgetid: 'w0', x_name: 'Zoë 😀' }] }, rowVersion: 1 },
     storage = new StateStorage(file, { journalThresholdBytes: 0 });
   await storage.checkpointCommitted(await storage.prepareCheckpoint(file, state));
   const rows = Array.from({ length: 6000 }, (_, n) => ({
@@ -606,7 +606,7 @@ async function journalOf(t) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-journal-blocks-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const file = path.join(directory, 'state.json'),
-    state = { version: 1, tables: { x_widget: [{ x_widgetid: 'w0', x_name: 'Zoë 😀' }] }, rowVersion: 1 },
+    state = { tables: { x_widget: [{ x_widgetid: 'w0', x_name: 'Zoë 😀' }] }, rowVersion: 1 },
     storage = new StateStorage(file, { journalThresholdBytes: 0 });
   await storage.checkpointCommitted(await storage.prepareCheckpoint(file, state));
   return { file, state, storage };

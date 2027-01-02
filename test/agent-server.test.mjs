@@ -780,6 +780,28 @@ test('close does not wait for a screenshot whose page-size read never answers', 
   }
 });
 
+// @test-kind contract: the agent API announces a short idle timeout, so its connection slots come back, and close() ends an idle one
+test('an idle keep-alive connection is announced as short-lived and does not delay close', async (t) => {
+  const fx = await fixture(t);
+  const agent = new http.Agent({ keepAlive: true });
+  ownedFixture(t).add(() => agent.destroy());
+  const request = http.get(fx.endpoint + '/v1/session', {
+    agent,
+    headers: { authorization: `Bearer ${fx.discovery.token}` },
+  });
+  const socket = once(request, 'socket');
+  const [response] = await once(request, 'response');
+  response.resume();
+  await once(response, 'end');
+  assert.equal(response.headers['keep-alive'], 'timeout=1, max=100');
+  const [connection] = await socket;
+  const ended = once(connection, 'close');
+  // No timer runs: the idle connection is closed by close() itself.
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await fx.close();
+  await ended;
+});
+
 test('close does not wait for an evaluate-based request that never settles; the server closes its connection', async (t) => {
   const fx = await fixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });

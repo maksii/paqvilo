@@ -204,10 +204,6 @@ const columnRefusal = (column, table) =>
   );
 const readRefusal = (table) =>
   refusal('90040120', `You don't have permission to read the ${table} table.`, 'EntityPermissionReadIsMissing');
-
-// The answers of a Dataverse Web API without the portal's gateway, for the tests about them.
-const LOCAL_READS = { webApiReadResponse: 'local' };
-const LOCAL_WRITE_HEADERS = { webApiWriteHeaders: 'local' };
 async function start(t, { settings = SETTINGS, state = fixture(), observed = null } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'pp-odata-parity-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
@@ -621,10 +617,7 @@ test('a site projecting its configured fields onto /$count refuses the scalar qu
   const counted = await json('/_api/accounts?$select=name&$count=true');
   assert.equal(counted.status, 200);
   assert.equal(counted.body['@odata.count'], 3);
-  // Only a table without a list, on a site with the wildcard exemption, has nothing to append. The former setting value
-  // is accepted and changes nothing.
-  const former = await start(t, { observed: { webApiCountSegment: 'count', evidence: 'Invented count' } });
-  assert.equal((await former.call('/_api/accounts/$count')).status, 400);
+  // Only a table without a list, on a site with the wildcard exemption, has nothing to append.
   const plain = await (await start(t, EVERY_COLUMN)).call('/_api/accounts/$count');
   assert.deepEqual([plain.status, await plain.text()], [200, '3']);
 });
@@ -781,7 +774,6 @@ test('$expand of single- and collection-valued navigation properties with nested
 test('observed portal expansion errors distinguish keyed reads and nested collections', async (t) => {
   const { call } = await start(t, {
     observed: {
-      webApiReadResponse: 'jsonnet-indented',
       webApiCdsErrorCode: 'cdscode',
       evidence: 'Linked expansion fixture',
     },
@@ -853,7 +845,6 @@ test('observed expansion validation preserves the related table permission refus
   state.simulator.identity = { id: G(11), roles: ['Reader'] };
   const { json } = await start(t, {
     state,
-    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Related table permission fixture' },
   });
   const response = await json(
     '/_api/accounts?$select=name&$expand=contact_customer_accounts($select=fullname;$top=1;$expand=parentcustomerid($select=name))',
@@ -864,7 +855,7 @@ test('observed expansion validation preserves the related table permission refus
 
 // @test-kind observation: 2026-12-15 linked portal account and contact reads, expand-parent, expand-primary, expand-recursive and expand-list-parent; the same on another site 2026-12-22, two runs (replay suite upstream-parent-without-read, line-L1-expand).
 test('keyed reads add the related ETag only to the first lookup level, whatever the JSON format', async (t) => {
-  const indented = { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked lookup fixture' };
+  const indented = { evidence: 'Linked lookup fixture' };
   const { json } = await start(t, { observed: indented });
   const account = `/_api/accounts(${G(1)})`;
   const contact = `/_api/contacts(${G(11)})`;
@@ -898,7 +889,6 @@ test('observed collection expansions rank the added parent lookup using the chil
   state.mappings.contact.odataPropertyOrder = ['fullname', '_parentcustomerid_value', 'contactid'];
   const { json } = await start(t, {
     state,
-    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked collection fixture' },
   });
   const expand = '?$select=name&$expand=contact_customer_accounts($select=fullname)';
   const list = await json('/_api/accounts' + expand + '&$filter=accountid eq ' + G(1));
@@ -939,12 +929,6 @@ test('observed collection expansions use SQL GUID order before applying $top', a
   const observed = await start(t, {
     settings: KEYED_CONTACTS,
     state: structuredClone(state),
-    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Linked child order fixture' },
-  });
-  const standard = await start(t, {
-    settings: KEYED_CONTACTS,
-    state: structuredClone(state),
-    observed: LOCAL_READS,
   });
   async function children(server, options = '', list = false) {
     const account = list ? '/_api/accounts' : `/_api/accounts(${G(1)})`;
@@ -958,7 +942,6 @@ test('observed collection expansions use SQL GUID order before applying $top', a
   for (const list of [false, true]) {
     assert.deepEqual(await children(observed, '', list), expected);
     assert.deepEqual(await children(observed, ';$top=1', list), [ids[2]]);
-    assert.deepEqual(await children(standard, '', list), ids);
   }
   assert.deepEqual(await children(observed, ';$top=2'), expected.slice(0, 2));
   assert.deepEqual(await children(observed, ';$orderby=fullname'), [ids[3], ids[1], ids[2], ids[0]]);
@@ -969,7 +952,6 @@ test('observed collection expansions use SQL GUID order before applying $top', a
 // @test-kind observation: Power Pages 2026-12-15 keyed child controls, two owned linked rows with top 0–3, sibling, sort and filter variants.
 test('keyed nested collection links require a visible child beyond the requested page', async (t) => {
   const observed = {
-    webApiReadResponse: 'jsonnet-indented',
     webApiCdsErrorCode: 'cdscode',
     webApiInnerError: 'all-errors',
     evidence: 'Child paging controls',
@@ -1057,7 +1039,6 @@ test('a keyset site pages rows ordered by long Unicode text without losing rows'
 // @test-kind contract: a site using keyset collection paging must also accept its own signed expansion links.
 test('a keyset site follows every signed page of a nested child collection', async (t) => {
   const observed = {
-    webApiReadResponse: 'jsonnet-indented',
     webApiMemberReads: 'served',
     webApiPagingCursor: 'keyset',
     evidence: 'Keyset collection and signed child continuation fixture',
@@ -1088,7 +1069,7 @@ test('a keyset site follows every signed page of a nested child collection', asy
 
 // @test-kind observation: r15-spare-child-paging-a-1797787983313 child-paging:default-p1 and selected-p1 describe an empty expanded collection.
 test('the context for nested children includes the configured fields when $select is omitted', async (t) => {
-  const observed = { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested child collection context' };
+  const observed = { evidence: 'Nested child collection context' };
   const settings = { ...SETTINGS, 'Webapi/contact/fields': 'fullname,birthdate' };
   const state = fixture();
   state.tables.contact = [];
@@ -1108,7 +1089,6 @@ test('the context for nested children includes the configured fields when $selec
 // @test-kind contract: a child continuation without an authored $select must bind the configured child columns.
 test('a select-less child page follows its own link under an explicit child field list', async (t) => {
   const observed = {
-    webApiReadResponse: 'jsonnet-indented',
     webApiMemberReads: 'served',
     webApiPagingCursor: 'keyset',
     evidence: 'Child continuation with configured columns',
@@ -1130,7 +1110,6 @@ test('a select-less child page follows its own link under an explicit child fiel
 // @test-kind security: scoped child continuations may not leak unreadable records or be reused against another parent.
 test('nested child cursors enforce page, query and read boundaries', async (t) => {
   const observed = {
-    webApiReadResponse: 'jsonnet-indented',
     webApiMemberReads: 'served',
     evidence: 'Signed child continuation fixture',
   };
@@ -1201,13 +1180,11 @@ test('nested child cursors enforce page, query and read boundaries', async (t) =
     [G(11)],
   );
   assert.equal(Object.hasOwn(visible.body, key), false);
-  const single = await start(t, { settings: KEYED_CONTACTS, observed: LOCAL_READS });
-  assert.equal(Object.hasOwn((await single.json(url)).body, key), false);
 });
 
 // @test-kind observation: Linked Power Pages 2026-12-15, parallel-list and list-children with inverse lookups, keyed controls and plain list expansions.
 test('observed list expansions back to the parent suppress synthetic link metadata', async (t) => {
-  const observed = { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested collection fixture' };
+  const observed = { evidence: 'Nested collection fixture' };
   const { json } = await start(t, { observed });
   const standard = await start(t);
   const path = '/_api/accounts';
@@ -1254,7 +1231,6 @@ test('observed list expansions back to the parent suppress synthetic link metada
 test('observed keyed lookups keep sibling fields but return an empty expanded inverse collection', async (t) => {
   const { json } = await start(t, {
     settings: KEYED_CONTACTS,
-    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested lookup fixture' },
   });
   const standard = await start(t, { settings: KEYED_CONTACTS });
   const lookup = '/_api/contacts(' + G(11) + ')?$select=fullname&$expand=parentcustomerid($select=name;$expand=';
@@ -1291,7 +1267,6 @@ test('observed nested collection metadata depends on the root and the full expan
   };
   const { json } = await start(t, {
     state,
-    observed: { webApiReadResponse: 'jsonnet-indented', evidence: 'Nested collection controls' },
   });
   const keyed = '/_api/accounts(' + G(1) + ')?$select=name&$expand=';
   const list = '/_api/accounts?$filter=accountid eq ' + G(1) + '&$select=name&$expand=';
@@ -1318,20 +1293,6 @@ test('observed nested collection metadata depends on the root and the full expan
   const lookups = await json(list + chain + 'primarycontactid($select=fullname)))');
   assert.equal(lookups.status, 200);
   assert.equal(lookups.body['@Microsoft.Dynamics.CRM.totalrecordcount'], -1);
-});
-
-test('$apply groupby and aggregate on a site that answers the values', async (t) => {
-  const { json } = await start(t, {
-    observed: { webApiApply: 'local' },
-  });
-  const { status, body } = await json(
-    '/_api/accounts?$apply=groupby((statecode),aggregate(employees with sum as total))',
-  );
-  assert.equal(status, 200);
-  assert.deepEqual(body.value.map((row) => [row.statecode, row.total]).sort(), [
-    [0, 15],
-    [1, 30],
-  ]);
 });
 
 // @test-kind observation+unproven: the column and navigation route answers are hosted session F1 captures (paqvilo-developer hosted-f1 summary-F1 API-02c, runs/a and runs/b odata-shapes property, property-value, navigation-contact, navigation-collection); the navigation $count answer is the follow-up capture (summary-F1 Follow-up 2026-11-27, runs/a and runs/b nav-followup navcount-*); the table /$count refusal is the capture of 2026-12-15 and upstream-fields-star; the alternate key and ETag reads stay local models
@@ -1364,8 +1325,8 @@ test('single property, $value, navigation and $count routes', async () => {
   );
 });
 
-test('writes: create, representation, update, upsert, preconditions, property PUT/DELETE and delete', async (t) => {
-  const { json, call, app } = await start(t, { observed: LOCAL_WRITE_HEADERS });
+test('writes: create, update, property PUT/DELETE and delete', async (t) => {
+  const { json, call, app } = await start(t);
   const created = await call('/_api/accounts', {
     method: 'POST',
     body: { name: 'Litware', revenue: 10.555, industrycode: 2 },
@@ -1380,57 +1341,14 @@ test('writes: create, representation, update, upsert, preconditions, property PU
   assert.equal(row.statuscode, 1, 'statuscode defaults from statecode');
   assert.match(row.createdon, /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
   assert.equal(row.accountnumber, 'ACC-1000', 'autonumber columns follow AutoNumberFormat from seed 1000');
-  const represented = await json('/_api/accounts?$select=name', {
-    method: 'POST',
-    body: { name: 'Adatum' },
-    headers: { Prefer: 'return=representation' },
-  });
-  assert.equal(represented.status, 201);
-  assert.equal(represented.body.name, 'Adatum');
-  assert.equal(represented.headers.get('preference-applied'), null);
   const etag = (await json(`/_api/accounts(${G(1)})?$select=name`)).body['@odata.etag'];
-  const stale = await json(`/_api/accounts(${G(1)})`, {
-    method: 'PATCH',
-    body: { name: 'Contoso 2' },
-    headers: { 'If-Match': 'W/"1"' },
-  });
-  assert.equal(stale.status, 412);
-  assert.equal(stale.body.error.innererror.code, '0x80060882');
-  assert.equal(
-    (
-      await call(`/_api/accounts(${G(1)})`, {
-        method: 'PATCH',
-        body: { name: 'Contoso 2' },
-        headers: { 'If-Match': etag },
-      })
-    ).status,
-    204,
-  );
+  const updated = await call(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { name: 'Contoso 2' } });
+  assert.equal(updated.status, 204);
   assert.notEqual(
     (await json(`/_api/accounts(${G(1)})?$select=name`)).body['@odata.etag'],
     etag,
     'updates change the row version',
   );
-  const upsertId = G(77);
-  const upserted = await json(`/_api/accounts(${upsertId})?$select=name`, {
-    method: 'PATCH',
-    body: { name: 'Upserted' },
-    headers: { Prefer: 'return=representation' },
-  });
-  assert.equal(upserted.status, 201);
-  assert.equal(upserted.body.accountid, upsertId);
-  const noCreate = await json(`/_api/accounts(${G(78)})`, {
-    method: 'PATCH',
-    body: { name: 'Never' },
-    headers: { 'If-Match': '*' },
-  });
-  assert.equal(noCreate.status, 404);
-  const noUpdate = await json(`/_api/accounts(${upsertId})`, {
-    method: 'PATCH',
-    body: { name: 'Never' },
-    headers: { 'If-None-Match': '*' },
-  });
-  assert.equal(noUpdate.status, 412);
   const byKey = await call("/_api/accounts(accountnumber='ACC-0002')", {
     method: 'PATCH',
     body: { name: 'Fabrikam 2' },
@@ -1460,7 +1378,7 @@ test('writes: create, representation, update, upsert, preconditions, property PU
 });
 
 test('write validation follows Dataverse types inside the CDSError envelope', async (t) => {
-  const { json } = await start(t, { observed: { ...LOCAL_WRITE_HEADERS, webApiErrorDetails: 'diagnostic' } });
+  const { json } = await start(t);
   const cases = [
     [{ name: 5 }, '0x80048d19', "Cannot convert the literal '5' to the expected type 'Edm.String'."],
     [
@@ -1481,21 +1399,18 @@ test('write validation follows Dataverse types inside the CDSError envelope', as
     assert.equal(response.body.error.code, '9004010D');
     assert.equal(response.body.error.message, 'Common Data Service error occurred.');
     assert.equal(response.body.error.innererror.code, innerCode);
-    if (message) assert.equal(response.body.error.innererror.message, message);
+    if (message)
+      assert.ok(response.body.error.innererror.message.includes(message), response.body.error.innererror.message);
   }
-  const dateOnly = await json(`/_api/accounts(${G(1)})?$select=openedon`, {
+  const dateOnly = await json(`/_api/accounts(${G(1)})`, {
     method: 'PATCH',
     body: { openedon: '2026-02-03T22:00:00Z' },
-    headers: { Prefer: 'return=representation' },
   });
   assert.equal(dateOnly.status, 400, 'true DateOnly uses the Edm.Date reader, not timestamp truncation');
   assert.equal(dateOnly.body.error.innererror.code, '0x80048d19');
-  const calendar = await json(`/_api/accounts(${G(1)})?$select=openedon`, {
-    method: 'PATCH',
-    body: { openedon: '2026-02-03' },
-    headers: { Prefer: 'return=representation' },
-  });
-  assert.equal(calendar.body.openedon, '2026-02-03');
+  const calendar = await json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { openedon: '2026-02-03' } });
+  assert.equal(calendar.status, 204);
+  assert.equal((await json(`/_api/accounts(${G(1)})?$select=openedon`)).body.openedon, '2026-02-03');
   const bad = await json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { name: '' } });
   assert.equal(bad.status, 204, 'empty text is stored as null');
 });
@@ -1508,7 +1423,7 @@ test('innererror is omitted unless Webapi/error/innererror is true', async (t) =
   assert.deepEqual(Object.keys(response.body.error).sort(), ['cdscode', 'code', 'message']);
 });
 
-const ALL_ERRORS = { webApiInnerError: 'all-errors', webApiErrorDetails: 'diagnostic' };
+const ALL_ERRORS = { webApiInnerError: 'all-errors' };
 const DATAVERSE_ERRORS = { webApiInnerError: 'dataverse-errors', evidence: 'synthetic: Dataverse failures only' };
 
 test('Webapi/error/innererror true adds innererror to every error envelope, without an observed setting', async (t) => {
@@ -1537,16 +1452,16 @@ test('Webapi/error/innererror true adds innererror to every error envelope, with
     message: column,
     innererror: { code: '90040101', message: column, type: 'AttributePermissionIsMissing' },
   });
-  // Dataverse failures keep their code and message without a portal exception type; here with the text of Mirage.
-  const detailed = await start(t, { observed: { webApiErrorDetails: 'diagnostic' } });
-  const cds = await detailed.json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { name: 5 } });
+  // Dataverse failures keep their code and message without a portal exception type.
+  const cds = await json(`/_api/accounts(${G(1)})`, { method: 'PATCH', body: { name: 5 } });
   assert.deepEqual(cds.body.error, {
     code: '9004010D',
     message: 'Common Data Service error occurred.',
     cdscode: '0x80048d19',
     innererror: {
       code: '0x80048d19',
-      message: "Cannot convert the literal '5' to the expected type 'Edm.String'.",
+      message:
+        "Error identified in Payload provided by the user for Entity :'', For more information on this error please follow this help link https://go.microsoft.com/fwlink/?linkid=2195293  ---->  InnerException : Microsoft.OData.ODataException: Cannot convert the literal '5' to the expected type 'Edm.String'. ---> Microsoft.OData.ODataException: Cannot convert a value of type 'Edm.Int32' to the expected target type 'Edm.String'.",
     },
   });
 });
@@ -1855,7 +1770,7 @@ test('alternate keys are unique and duplicate primary keys are rejected', async 
 });
 
 // @test-kind unproven+observation+security: local model of the portal Web API refusals (file kind), which refuse writes without the anti-forgery token; the token refusals are hosted session F4's 401 90040107 (paqvilo-developer hosted-f4 swap runs a and b); the cloud-flow answer for an id no consumer has is hosted session F8's 404 IncorrectFlowId (roles group, paqvilo-developer hosted-f8 summary-F8.md)
-test('anti-forgery tokens, disabled tables, configuration tables, entity set names and cloud flows', async (t) => {
+test('anti-forgery tokens, disabled tables, configuration tables, entity set names and cloud flows', async () => {
   const { json, call } = shared;
   const missing = await json('/_api/accounts', { method: 'POST', body: { name: 'No token' }, token: false });
   assert.equal(missing.status, 401);
@@ -1884,15 +1799,6 @@ test('anti-forgery tokens, disabled tables, configuration tables, entity set nam
       'ConfigurationResourceNotSupported',
     ),
   );
-  // Segments are entity set names: an unknown set, a logical name or a function names no
-  // entity set and answers 400 9004010A on a site without the JSON.NET gateway.
-  const plain = await start(t, { observed: LOCAL_READS });
-  for (const route of ['/_api/ppsimparitymissings?$top=1', '/_api/account', '/_api/WhoAmI']) {
-    const unknown = await plain.json(route);
-    assert.equal(unknown.status, 400, route);
-    assert.deepEqual(unknown.body.error, UNEXPECTED, route);
-    assert.equal(unknown.headers.get('x-sim-error-code'), 'UnknownEntitySet', route);
-  }
   const virtualTable = await json('/_api/mspp_webpages');
   assert.equal(virtualTable.status, 404);
   assert.deepEqual(
@@ -1959,7 +1865,8 @@ test('table permission denials map to 90040120 (read) and the documented write c
   const update = await json(`/_api/tags(${G(21)})`, { method: 'PATCH', body: { name: 'Platinum' } });
   assert.deepEqual(
     update.body.error,
-    refusal('90040102', 'You don’t have permission to update tag table.', 'TablePermissionWriteIsMissingDuringUpdate'),
+    // The type is recorded: replay suite portal-webapi/upstream-bind-rights, shape-b-roleless-parent-scope.
+    refusal('90040102', 'You don’t have permission to update tag table.', 'EntityPermissionWriteIsMissingDuringUpdate'),
   );
   const remove = await json(`/_api/tags(${G(21)})`, { method: 'DELETE' });
   assert.deepEqual(

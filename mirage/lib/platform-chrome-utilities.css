@@ -9,7 +9,7 @@
 .displayNone {
   display: none !important;
 }
-#offlineNotificationBar #message {
+#message {
   position: relative;
   font-family:
     Segoe UI,
@@ -19,6 +19,35 @@
   font-size: 12px;
   line-height: 133%;
   color: #323130;
+}
+html[dir='rtl'] #message {
+  right: 36px;
+  margin-left: 64px;
+}
+html[dir='ltr'] #message {
+  left: 36px;
+  margin-right: 64px;
+}
+#web,
+#close {
+  position: absolute;
+  line-height: 100%;
+}
+html[dir='rtl'] #web {
+  right: 12px;
+}
+html[dir='ltr'] #web {
+  left: 12px;
+}
+#close {
+  display: flex;
+  cursor: pointer;
+}
+html[dir='rtl'] #close {
+  left: 8px;
+}
+html[dir='ltr'] #close {
+  right: 8px;
 }
 .sr-only {
   position: absolute;

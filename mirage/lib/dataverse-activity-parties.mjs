@@ -4,7 +4,7 @@
 // .parties-after, .patch-parties.read).
 
 import { DataError } from './data-error.mjs';
-import { partyListMasks, standardPartyLists } from './dataverse-standard.mjs';
+import { partyListMasks, standardPartyLists, standardTableDef } from './dataverse-standard.mjs';
 
 const PARTY_TABLE = 'activityparty';
 const OWNER = 9;
@@ -22,13 +22,19 @@ const ADDRESSED_TABLES = new Set(['email', 'appointment', 'recurringappointmentm
 // The column a party table's address is read from (live .parties: the calling user's From party carries its
 // internalemailaddress; live cov10-writes/1797692952815 writes.r10-email-party-resolved-record.parties: an account's and
 // a contact's To and Cc parties carry their emailaddress1).
-const PARTY_ADDRESS = { systemuser: 'internalemailaddress', account: 'emailaddress1', contact: 'emailaddress1' };
+// A queue's email address column is not recorded for a party.
+const PARTY_ADDRESS = {
+  systemuser: 'internalemailaddress',
+  account: 'emailaddress1',
+  contact: 'emailaddress1',
+  queue: 'emailaddress',
+};
 // The tables whose rows carry sender and torecipients columns (an email's).
 const ADDRESS_COLUMNS = { email: { sender: FROM, torecipients: TO } };
 
 const lower = (value) => String(value ?? '').toLowerCase();
 const idOf = (value) => lower(value?.id ?? value);
-// Activity tables may share an ID. Keep ID-only matching for older rows without a lookup type.
+// Activity tables may share an ID. A row of a data pack can name no lookup type: then the ID alone counts.
 export function belongsToActivity(party, id, logical) {
   const ref = party.activityid;
   const key = ref?.id ?? ref;
@@ -46,8 +52,7 @@ function addressOf(store, party) {
   const logical = party.partyid?.logical_name;
   const column = PARTY_ADDRESS[logical];
   if (!column) return null;
-  const mapping = store.state.mappings?.[logical];
-  const row = mapping ? store.findByKey(mapping, idOf(party.partyid), { readOnly: true }) : null;
+  const row = store.findByKey(store.resolveMapping(logical), idOf(party.partyid), { readOnly: true });
   return row?.[column] ?? null;
 }
 
@@ -90,6 +95,88 @@ export const callerParties = (store, id, logical) =>
 
 /** Whether a navigation of an activity is its collection of parties (<activity>_activity_parties). */
 export const isPartyCollection = (rel) => rel?.many === true && !rel.intersect && rel.entity === PARTY_TABLE;
+
+/**
+ * Whether a navigation leads from an activity to its own parties. They are part of the activity: activityparty has the
+ * ownership None, so no role holds a privilege on it, and activities take their security from activitypointer (Microsoft Learn
+ * "Activity Party (ActivityParty) table/entity reference", OwnershipType, and "Activity tables"). A navigation from another row
+ * to the parties that name it (contact_activity_parties) is none.
+ */
+export const isOwnParties = (rel) => isPartyCollection(rel) && rel.to === 'activityid';
+
+/**
+ * Whether the parties of an activity ask for rights of their own beside those on the activity: Append and Append To when a
+ * user changes them, and a table permission on activityparty when a portal visitor creates them. Recorded for an email only
+ * (2027-01-01, two runs); the other activities ask for Write, and the portal does not store their parties.
+ */
+export const asksPartyRights = (logical) => logical === 'email';
+
+/** The name of an activity's own collection of parties. */
+export const partyCollection = (logical) => `${logical}_activity_parties`;
+
+// The name of a party's row as the bind of its table, which a Web API body holds; `key` is the row's id or key text.
+const partyBind = (store, logical, key) => ({
+  [`partyid_${logical}@odata.bind`]: `/${store.resolveMapping(logical).entitySet}(${key})`,
+});
+
+// A party whose row is a stored or SDK reference ({ id, logical_name }), as a Web API body names it.
+function boundParty(store, row) {
+  const { partyid, ...party } = Object(row);
+  if (partyid == null) return row;
+  if (!partyid.logical_name || !partyid.id) return { ...party, partyid };
+  return { ...party, ...partyBind(store, partyid.logical_name, partyid.id) };
+}
+
+/**
+ * The columns of an activity with its party lists (from, to, cc and bcc of an email, as an SDK request names them) as the
+ * collection of parties a Web API body holds. A list replaces the parties of its own type; a stored activity (`id`) keeps
+ * its others.
+ */
+export function listedParties(store, logical, columns, id = null) {
+  const lists = standardPartyLists(logical).filter((name) => Array.isArray(columns[name]));
+  const collection = partyCollection(logical);
+  const given = Array.isArray(columns[collection]) ? columns[collection] : null;
+  if (!lists.length && !given) return columns;
+  const replaced = partyListMasks(lists);
+  const kept = (id && !given ? callerParties(store, id, logical) : [])
+    .filter((party) => !replaced.has(Number(party.participationtypemask)))
+    .map(({ partyid, participationtypemask, addressused }) =>
+      boundParty(store, { partyid, participationtypemask, ...(addressused == null ? {} : { addressused }) }),
+    );
+  const named = lists.flatMap((name) => {
+    const [participationtypemask] = partyListMasks([name]);
+    // A party read from another activity becomes a row of this one.
+    return columns[name].map(({ activitypartyid, activityid, ...party }) => ({
+      ...boundParty(store, party),
+      participationtypemask,
+    }));
+  });
+  const others = Object.fromEntries(Object.entries(columns).filter(([name]) => !lists.includes(name)));
+  return { ...others, [collection]: [...(given ?? []).map((party) => boundParty(store, party)), ...named, ...kept] };
+}
+
+/**
+ * The body of a row as the Web API takes it, from the one a flow's Dataverse connector holds. The connector's "Activity
+ * Parties" field is the collection of activitypointer (activitypointer_activity_parties), which an activity table holds under
+ * its own name, and one property binds the row of a party, partyid@odata.bind, whatever its table.
+ */
+export function connectorPartyBody(store, logical, body) {
+  const own = partyCollection(logical);
+  const names = [...new Set([partyCollection('activitypointer'), own])].filter((name) => Array.isArray(body[name]));
+  if (!names.length || !standardTableDef(logical)?.isActivity) return body;
+  const parties = names.flatMap((name) => body[name]).map((party) => connectorParty(store, party));
+  return { ...Object.fromEntries(Object.entries(body).filter(([name]) => !names.includes(name))), [own]: parties };
+}
+function connectorParty(store, party) {
+  const bind = 'partyid@odata.bind';
+  if (!party || typeof party !== 'object' || !Object.hasOwn(party, bind)) return party;
+  const { [bind]: link, ...rest } = party;
+  // An item whose row the flow leaves empty names none.
+  if (link == null || link === '') return rest;
+  const [, set, key] = /^\/?([a-z_]\w*)\((.+)\)$/i.exec(link) ?? [];
+  const table = set && Object.values(store.state.mappings ?? {}).some((mapping) => mapping.entitySet === set);
+  return table ? { ...rest, ...partyBind(store, store.resolveMapping(set).logicalName, key) } : party;
+}
 
 // A party of a type the option set holds (any type when Mirage has no option set for it) and, for an activity whose
 // party-list columns have known types (`listed`), one of those or a platform party (Owner, Regarding).
@@ -141,3 +228,7 @@ export function createdParties(parties, { partyLists, accepted, listed }) {
  */
 export const replacedParties = (parties, { partyLists, accepted, listed }) =>
   partyLists ? parties.filter((party) => acceptedType(party, accepted, listed)) : null;
+
+/** The parties that an email created through the portal keeps of those a visitor sends: the platform drops an unknown type. */
+export const sentParties = (logical, parties) =>
+  parties.filter((party) => acceptedType(party, [], partyListMasks(standardPartyLists(logical))));

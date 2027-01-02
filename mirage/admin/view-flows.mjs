@@ -58,6 +58,17 @@ const result = (status) => {
   return `${kit.badge(value, RESULT_TONES[value] ?? 'neutral')}${detail}`;
 };
 
+// The action that failed a run: its path (with its turn inside a loop), and why.
+const failedActionName = ({ action, iteration }) => `<code>${e(iteration ?? action)}</code>`;
+function failedActionFacts(failed) {
+  if (!failed) return [];
+  const code = [failed.code, failed.statusCode].filter((value) => value != null).join(' · ');
+  return [
+    ['Failed action', `${failedActionName(failed)} ${result(failed.status)}`],
+    ['Action error', [code ? `<code>${e(code)}</code>` : '', e(failed.message ?? '')].filter(Boolean).join(' ') || '—'],
+  ];
+}
+
 const runFooter = '<p><button type="button" class="ui-button ui-small" data-flow-run-close>Close run</button></p>';
 function runDetail(ctx, d, flowName) {
   if (!d.runId) return '';
@@ -84,6 +95,7 @@ function runDetail(ctx, d, flowName) {
           ['Error message', e(run.errorMessage ?? '—')],
         ]
       : []),
+    ...failedActionFacts(run.failedAction),
   ]);
   const table = run.journalPruned
     ? kit.notice('The journal of this run was pruned: only the newest finished runs keep their journals.', 'info')
@@ -185,7 +197,13 @@ function runsPanel(ctx, d) {
           render: (item) =>
             `<strong>${e(flowName(item))}</strong><div class="ui-help"><code>${e(item.id)}</code></div>`,
         },
-        { label: 'Result', sortKey: 'status', render: (item) => result(item.status) },
+        {
+          label: 'Result',
+          sortKey: 'status',
+          render: (item) =>
+            result(item.status) +
+            (item.failedAction ? `<div class="ui-help">at ${failedActionName(item.failedAction)}</div>` : ''),
+        },
         {
           label: 'Started',
           sortKey: 'starttime',

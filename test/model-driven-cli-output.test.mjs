@@ -62,7 +62,7 @@ test('model-driven dev prints the configuration start-up phase once', async (t) 
     context: null,
     attached: false,
     debugPort: null,
-    profile: { kind: 'named', name: 'invented' },
+    profile: { kind: 'toolkit', name: 'invented' },
     close: async () => {},
   });
   const output = captureConsoleOutput();

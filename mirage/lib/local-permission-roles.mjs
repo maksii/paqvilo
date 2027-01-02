@@ -1,6 +1,6 @@
 // The web roles of a local table permission that has `roleIds`. The IDs count for the web roles of a contact, and the names
-// in `roles` for web roles chosen by name. An edit keeps the two lists in step (permission-role-edit.mjs). A rule of an
-// earlier release can hold lists that differ: compiling then grants it only to the web roles that both name.
+// in `roles` for web roles chosen by name. An edit keeps the two lists in step (permission-role-edit.mjs). They differ
+// once the export gives a web role another name: compiling then grants the rule only to the web roles that both name.
 import { DataError } from './data-error.mjs';
 
 const ROLES_CONTRADICT = 'PERMISSION_ROLES_CONTRADICT';

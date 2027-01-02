@@ -1106,7 +1106,7 @@ describe('a waiting recurring job', () => {
   });
 });
 
-// @test-kind contract: the stored request of a bulk delete is Paqvilo's own column, also in a state of an earlier version
+// @test-kind contract: the stored request of a bulk delete is Paqvilo's own column
 test('a bulk delete job shows its stored request to no client, and a pause changes only the stamps of a write', async (t) => {
   const admin = accessApplication(1, 'admin', ['System Administrator']);
   const earlier = await startOrderAccess([admin], {}, { manual: true });
@@ -1223,24 +1223,6 @@ describe('a job that its COUNT holds', () => {
       assert.deepEqual(seen(t, id), [2, status, 1]);
     }
   });
-
-  test('that an earlier version left at Pausing waits after a restart, and can be resumed', async () => {
-    const { t, id } = await held();
-    const cleared = await recurring(t, 'FREQ=DAILY;COUNT=3');
-    await t.flush();
-    for (const paused of [id, cleared]) job(t, paused).statuscode = 21;
-    job(t, cleared).recurrencepattern = null;
-    const restarted = await setup({ state: t.store.state });
-    await restarted.flush();
-    assert.deepEqual(state(restarted, id), [1, 10]);
-    assert.equal(operation(restarted, id).statuscode, 10);
-    await patch(restarted, id, RESUME);
-    await restarted.flush();
-    assert.deepEqual(state(restarted, id), [2, 20]);
-    assert.equal(JSON.parse(job(restarted, id).submission).runs, 3);
-    assert.deepEqual(state(restarted, cleared), [2, 20], 'without a pattern it does not run again');
-    assert.equal(JSON.parse(job(restarted, cleared).submission).runs, 2);
-  });
 });
 
 // @test-kind contract: an imported state can hold job rows whose stored text is not what Paqvilo writes; they fail alone
@@ -1298,10 +1280,10 @@ test('the next run moves period by period, skips missed periods and keeps the da
   assert.deepEqual(await savedRuns('FREQ=DAILY', '2026-12-20T10:00:00.000Z', now), ['2026-12-23']);
 });
 
-test('a job that an earlier release saved with another pattern goes on with it', async () => {
+test('a saved job row with another pattern than a daily one goes on with it', async () => {
   const start = '2027-01-31T10:00:00.000Z';
   assert.deepEqual(await savedRuns('FREQ=MONTHLY', start, start, 3), ['2027-02-28', '2027-03-28', '2027-04-28']);
-  assert.deepEqual(await savedRuns('freq=weekly;interval=2', start, start, 2), ['2027-02-14', '2027-02-28']);
+  assert.deepEqual(await savedRuns('FREQ=weekly;INTERVAL=2', start, start, 2), ['2027-02-14', '2027-02-28']);
   assert.deepEqual(await savedRuns('FREQ=HOURLY;INTERVAL=36', start, start, 2), ['2027-02-01', '2027-02-03']);
 });
 

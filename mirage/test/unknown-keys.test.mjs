@@ -155,3 +155,25 @@ test('the warning of an unknown project key names the keys its version reads', a
   assert.match(warning.message, /^Unknown project configuration key 'port' is ignored; expected .*portals.*\.$/);
   assert.doesNotMatch(warning.message.split('; expected ')[1], /\bport\b|stateFile|browser/);
 });
+
+test('observed under an environment names the deployment profile key to write', async (t) => {
+  const environments = (entry) => ({ dev: { url: 'https://contoso.example.test', ...entry } });
+  const cases = [
+    [
+      { mirage: { observed: {} } },
+      /environments\.dev\.mirage\.observed: .*sites\.contoso\.mirage\.observed\.profiles\.<deployment profile> and name that profile in sites\.contoso\.environments\.dev\.deploymentProfile$/,
+    ],
+    [
+      { deploymentProfile: 'staging', observed: {} },
+      /environments\.dev\.observed: .*sites\.contoso\.mirage\.observed\.profiles\.staging$/,
+    ],
+  ];
+  for (const [entry, message] of cases) {
+    const root = await catalogue(t, {});
+    await fs.writeFile(
+      path.join(root, 'paqvilo.config.yml'),
+      JSON.stringify({ sites: { contoso: { source: 'portal', environments: environments(entry) } } }),
+    );
+    assert.throws(() => loadCatalogue({ config: path.join(root, 'paqvilo.config.yml') }, {}), { message });
+  }
+});

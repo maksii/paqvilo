@@ -27,21 +27,33 @@ export function portalRecordWrites(store, options = {}) {
     { authorized: true, writeOptions: { coerce: false, dataverseWebApi: false, ...options } },
   ];
   return {
-    create: (entity, values, identity) => {
-      if (!records) return store.createRecordAsync(entity, values, identity, options);
-      const [c, opts] = internal(identity);
+    // emptyText: the columns without a value that the PreValidation Target shows as an empty text (form-service.mjs).
+    create: (entity, values, identity, { emptyText = [] } = {}) => {
+      if (!records) return store.createRecordAsync(entity, values, identity, { ...options, emptyText });
+      const [c, { writeOptions, ...opts }] = internal(identity);
       // Enhanced authorization creates the row as the mapped user, whose roles must admit its owner.
       return records.createInternal(
         c,
         entity,
         { ...values },
-        { ...opts, authorizeOwner: Boolean(c.user) && store.enforcesPermissions() },
+        {
+          ...opts,
+          writeOptions: { ...writeOptions, emptyText },
+          authorizeOwner: Boolean(c.user) && store.enforcesPermissions(),
+        },
       );
     },
-    update: (entity, id, values, identity) => {
-      if (!records) return store.updateRecordAsync(entity, id, values, identity, options);
-      const [c, opts] = internal(identity);
-      return records.updateInternal(c, entity, id, { ...values }, opts);
+    // emptyText: the emptied columns that the Target shows as an empty text at every stage; the row stores null.
+    update: (entity, id, values, identity, { emptyText = [] } = {}) => {
+      if (!records) return store.updateRecordAsync(entity, id, values, identity, { ...options, emptyText });
+      const [c, { writeOptions, ...opts }] = internal(identity);
+      return records.updateInternal(
+        c,
+        entity,
+        id,
+        { ...values },
+        { ...opts, writeOptions: { ...writeOptions, emptyText } },
+      );
     },
     remove: (entity, id, identity) => {
       if (!records) return store.removeRecordAsync(entity, id, identity, options);

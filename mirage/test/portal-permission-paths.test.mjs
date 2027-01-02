@@ -232,7 +232,6 @@ test('a Web API create without the contact writes a row that the visitor cannot 
         permission('contact', 'self', ['read', 'append'], {}),
       ],
     },
-    observed: { webApiMutationPermissionText: 'table' },
   });
   const rows = () => site.app.store.state.tables.x_order;
   const post = (body) => site.write('POST', 'x_orders', { x_name: 'New', ...body });
@@ -297,7 +296,6 @@ for (const scope of ['contact', 'account'])
       files: {
         'webrole.yml': `- adx_webroleid: ${id(8)}\n  adx_name: Anonymous Users\n  adx_anonymoususersrole: true`,
       },
-      observed: { webApiMutationPermissionText: 'table' },
     });
     const ask = async (method, route, body) => {
       const response = await fetch(`${site.app.url}/_api/${route}`, {
@@ -361,7 +359,6 @@ for (const [rights, bound] of [
           permission('contact', 'self', ['read', 'append', 'appendTo'], {}),
         ],
       },
-      observed: { webApiMutationPermissionText: 'table' },
     });
     const rows = () => site.app.store.state.tables.x_order;
     if (!rights.includes('read')) assert.equal((await site.read('x_orders?$select=x_name'))[1], '90040120');
@@ -388,7 +385,6 @@ for (const [rights, bound] of [
 test('a refused create without the contact names the unrecorded rights, the contact column and the setting', async (t) => {
   const site = await start(t, {
     initial: orderLines(['create', 'read', 'delete']),
-    observed: { webApiMutationPermissionText: 'table' },
   });
   const denials = async () => {
     const { diagnostics } = await (await fetch(`${site.app.url}/_sim/api/diagnostics`)).json();
@@ -449,7 +445,7 @@ const orderLines = (rights, { lineRights = ['read'], order = {}, more = {} } = {
   ],
 });
 // The recorded site words its refusals this way and accepts an order without a contact.
-const RECORDED_SITE = { webApiMutationPermissionText: 'table', contactScopeUnboundCreate: 'admit' };
+const RECORDED_SITE = { contactScopeUnboundCreate: 'admit' };
 const CLASSIC = { tablePermissionQueryPipeline: 'native-classic', odataPermissionQueryPipeline: 'native-classic' };
 const unreadable = (name) => [403, '90040120', `You don't have permission to read the ${name} table.`];
 const notUpdatable = [403, '90040102', 'You don’t have permission to update x_order table.'];
@@ -856,14 +852,17 @@ test('a chain of another shape needs Read on every parent permission', async (t)
       permission('x_part', 'parent', part, { parentPermissionId: 'on-x_order', relationship: lineToOrder }),
     );
   };
-  for (const [kind, change, places, { relationship = toLine, own = ['N1'] } = {}] of [
+  const TOO_LONG = [501, '9004010D', 'Common Data Service error occurred.'];
+  for (const [kind, change, places, { relationship = toLine, own = ['N1'], listed = own } = {}] of [
     ['from a Global permission', below(higher.Global), ['order', 'line'], { own: ['N1', 'N2'] }],
     ['from an Account permission', below(higher.Account), ['order', 'line']],
     ['from a Self permission', below(higher.Self, toPerson), ['order', 'line']],
     ['with a many-to-many first step', () => {}, ['order', 'line'], { relationship: throughEdges }],
     ['with a many-to-many second step', throughOrders, ['order', 'line']],
     ['with a second step within one table', withinLines, ['order', 'line']],
-    ['of four permissions', fourth, ['order', 'part', 'line']],
+    // Three lookups up to a Contact permission: Dataverse refuses the OData list and no other read (recorded 2026-12-31,
+    // two runs, replay suite upstream-parent-path-lists).
+    ['of four permissions', fourth, ['order', 'part', 'line'], { listed: TOO_LONG }],
   ])
     for (const missing of [[], ...places.map((place) => [place]), places]) {
       const label = `a chain ${kind}, no Read on: ${missing}`;
@@ -874,7 +873,11 @@ test('a chain of another shape needs Read on every parent permission', async (t)
       change(initial, rights);
       const site = await start(t, { initial, queries: noteQueries });
       const seen = missing.length ? [] : own;
-      assert.deepEqual(await site.read('x_notes?$select=x_name'), seen, label);
+      // The Contact lookup counts towards the limit too when only its permission lacks Read (one signed-in recording of
+      // 2026-12-31, dataverse-parity.md "Long Parent paths in a Web API list"). The refused list shows no row.
+      const refusedList = listed === TOO_LONG && String(missing) === 'order';
+      const list = refusedList || !missing.length ? listed : [];
+      assert.deepEqual(await site.read('x_notes?$select=x_name'), list, label);
       assert.deepEqual(await site.fetchApi('notes'), seen, label);
       assert.deepEqual(await site.liquid('notes'), seen, label);
       if (missing.length) assert.deepEqual(await site.liquid('joined'), [], label);

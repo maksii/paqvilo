@@ -1,5 +1,5 @@
 // Local model of the static file policy at https://learn.microsoft.com/power-pages/configure/configure-cdn.
-// Only the file bytes live here. The router still checks publication and access on every request and
+// Only the file bytes and the date of these bytes live here. The router still checks publication and access on every request and
 // builds the headers, provenance and debugging variant anew. Never store a rendered page or a response.
 import { createHash } from 'node:crypto';
 import { siteSetting } from './redirects.mjs';
@@ -49,15 +49,15 @@ function frontDoorKey({ pathname, search }) {
     .digest('hex');
 }
 
-function response(body, frontDoor, now, age) {
-  if (!frontDoor && age == null) return { body };
+function response({ body, modified }, frontDoor, now, age) {
+  if (!frontDoor && age == null) return { body, modified };
   const headers = { 'x-cache': age == null ? 'TCP_MISS' : 'TCP_HIT' };
   if (age != null) headers.age = String(Math.floor(age / 1000));
   if (frontDoor) {
     headers['cache-control'] = 'public, max-age=604800';
     headers.expires = new Date(now + WEEK - (age ?? 0)).toUTCString();
   }
-  return { body, headers };
+  return { body, modified, headers };
 }
 
 function cacheFor(portal, frontDoor) {
@@ -69,29 +69,29 @@ function cacheFor(portal, frontDoor) {
     bytes -= files.get(key).body.byteLength;
     files.delete(key);
   }
-  return async (asset, name, request, read) => {
+  return async (asset, name, request, read, modified) => {
     const ext = /\.([a-z0-9]+)$/.exec(frontDoor ? request.pathname : name.toLowerCase())?.[1];
-    if (!eligible.has(ext)) return origin(read);
+    if (!eligible.has(ext)) return origin(read, modified);
     const { now } = request;
     const key = frontDoor ? frontDoorKey(request) : asset;
     const entry = files.get(key);
     if (entry) {
       const age = now - entry.created;
-      if (entry.asset === asset && age >= 0 && age < lifetime) return response(entry.body, frontDoor, now, age);
+      if (entry.asset === asset && age >= 0 && age < lifetime) return response(entry, frontDoor, now, age);
       remove(key);
     }
     const body = await read();
     // Another miss may already have filled this entry while the provider read was pending.
     if (body.byteLength <= MAX_BYTES && !files.has(key)) {
       while (files.size >= MAX_FILES || bytes + body.byteLength > MAX_BYTES) remove(files.keys().next().value);
-      files.set(key, { asset, body, created: now });
+      files.set(key, { asset, body, modified, created: now });
       bytes += body.byteLength;
     }
-    return response(body, frontDoor, now);
+    return response({ body, modified }, frontDoor, now);
   };
 }
 
-const origin = async (read) => ({ body: await read() });
+const origin = async (read, modified) => ({ body: await read(), modified });
 
 /** The network the site was observed with: 'enabled' or 'azure-front-door-static', else null. */
 export const observedCdn = (portal) => {
@@ -112,6 +112,7 @@ export function createWebFileCdn() {
     if (bypass(request, frontDoor)) return { read: origin };
     if (!sites.has(portal)) sites.set(portal, cacheFor(portal, frontDoor));
     const lookup = sites.get(portal);
-    return { read: (load) => lookup(asset, name, request, load) };
+    // modified: the date of the file that load reads. A hit answers the one of the bytes it holds.
+    return { read: (load, modified) => lookup(asset, name, request, load, modified) };
   };
 }

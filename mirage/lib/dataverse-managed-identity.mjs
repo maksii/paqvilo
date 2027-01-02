@@ -6,7 +6,6 @@ import { rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { arcKeyFolder, privateKeyFolder } from './arc-key-folder.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
-import { GUID_PATTERN } from './dataverse-values.mjs';
 import { resourceKey } from './dataverse-settings.mjs';
 import { mappingsChangedInPlace } from './metadata-version.mjs';
 
@@ -237,16 +236,6 @@ const lowerGuid = (value) => String(value ?? '').toLowerCase();
 
 const seededId = (tenantId, applicationId) => uuidV5(tenantId, `managedidentity:${lowerGuid(applicationId)}`);
 
-// Older stores have no ownership list. Infer it once, before the next PATCH can change applicationid or tenantid.
-function legacySeedIds(rows, pending) {
-  return rows
-    .filter((row) => {
-      const id = lowerGuid(row.managedidentityid);
-      return pending.has(id) || (GUID_PATTERN.test(row.tenantid) && id === seededId(row.tenantid, row.applicationid));
-    })
-    .map((row) => lowerGuid(row.managedidentityid));
-}
-
 /** The table's mapping with its columns. A Solution's own mapping of the table gets the columns it lacks. */
 export function seedManagedIdentityMapping(store) {
   const known = store.state.mappings.managedidentity,
@@ -263,13 +252,7 @@ export function seedManagedIdentityMapping(store) {
   });
   mapping.fields ??= {};
   for (const [name, type] of Object.entries(MANAGED_IDENTITY_FIELDS)) mapping.fields[name] ??= structuredClone(type);
-  // Upgrade the previous local default in persisted simulator tables without rewriting solution metadata.
-  const options = mapping.fields.subjectscope.options;
-  if (mapping.dataverseOnly && !mapping.dataverseMetadata && Array.isArray(options)) {
-    const scope = options.find((option) => option.value === 1);
-    if (scope?.label === 'EnvironmentScope') scope.label = 'EnviornmentScope';
-  }
-  // A mapping that was there got columns or the label where it is, and nothing is logged.
+  // A mapping that was there got columns where it is, and nothing is logged.
   if (known && JSON.stringify(mapping.fields) !== columns) mappingsChangedInPlace(store);
 }
 
@@ -280,7 +263,7 @@ export function seedManagedIdentityRows(store, { tenantId, identities = [] }) {
   const rows = (store.state.tables.managedidentity ??= []);
   const pending = new Map(identities.map((identity) => [seededId(tenantId, identity.clientId), identity]));
   const dataverse = (store.state.dataverse ??= {});
-  const previous = new Set(dataverse.seededManagedIdentityIds ?? legacySeedIds(rows, pending));
+  const previous = new Set(dataverse.seededManagedIdentityIds);
   const owned = new Set(pending.keys());
   for (let i = rows.length - 1; i >= 0; i--) {
     const row = rows[i];

@@ -100,13 +100,13 @@ const things = () => ({
 // @test-kind security: a FetchXML alias inside a semi-join link must not admit a column the site did not enable
 test('an alias inside a semi-join link admits no column of the root table', async (t) => {
   const { fetchXml: portalFetch } = await portal(t, things());
-  // Only a site that keeps the documented link types answers all and not any; an all link without a filter fails by default.
+  // Only a site that keeps the documented link types answers all and not any; an all link needs a filter.
   const { fetchXml: documentedFetch } = await portal(t, {
     ...things(),
-    observed: { webApiFetchXmlLinkTypes: 'dataverse', fetchAllWithoutFilter: 'modeled' },
+    observed: { webApiFetchXmlLinkTypes: 'dataverse' },
   });
   const link = (type) =>
-    `<link-entity name="other" from="thingid" to="thingid" link-type="${type}"><attribute name="name" alias="secret"/></link-entity>`;
+    `<link-entity name="other" from="thingid" to="thingid" link-type="${type}"><attribute name="name" alias="secret"/>${type === 'all' ? '<filter><condition attribute="name" operator="eq" value="linked"/></filter>' : ''}</link-entity>`;
   for (const [type, fetchXml] of [
     ['any', portalFetch],
     ['any', documentedFetch],
@@ -356,7 +356,6 @@ test('a value computed while its file changes is not remembered for the new cont
 // @test-kind observation: hosted demo portal, 2026-12-03, signed-in read-only GETs of /_api/accounts: no $select, ?$select= and ?$select=&$top=1 answered alike (200, the same 46 columns); ?$select=%20 answered 403 90040101 "Attribute All Columns in table account is not enabled for Web Api."
 test('an empty $select counts as none and a blank one as All Columns', async (t) => {
   const { app, get } = await portal(t, {
-    observed: { webApiWriteHeaders: 'local' },
     webApi: {
       open: 'openid,title,secret,parentid,_parentid_value',
       listed: 'listedid,title,parentid,_parentid_value',
@@ -392,12 +391,10 @@ test('an empty $select counts as none and a blank one as All Columns', async (t)
         ...signInHeaders(app, VISITOR, { roles: ['Reader'] }),
         __RequestVerificationToken: app.portalToken,
         'content-type': 'application/json',
-        prefer: 'return=representation',
       },
       body: '{"title":"New"}',
     });
-    const body = await response.json();
-    return { status: response.status, columns: Object.keys(body).sort() };
+    return [response.status, await response.text()];
   };
   const statuses = {};
   for (const name of ['open', 'listed']) {
@@ -410,9 +407,7 @@ test('an empty $select counts as none and a blank one as All Columns', async (t)
       assert.equal(blank.body.error.message, `Attribute All Columns in table ${name} is not enabled for Web Api.`);
     }
     assert.deepEqual(await get(`/_api/${name}s?$select=&$top=1`), await get(`/_api/${name}s?$top=1`));
-    const created = await create(name, '');
-    assert.equal(created.status, 201);
-    assert.deepEqual(await create(name, '?$select='), created);
+    for (const query of ['', '?$select=']) assert.deepEqual(await create(name, query), [204, ''], query);
   }
   // A select-less read of a list that leaves a column out is served the listed columns only
   // (webapi-select-less-projection.test.mjs).
@@ -471,4 +466,65 @@ test('a lookup logical name in $select is dropped; a selection of only lookups r
     const unknown = await get(`/_api/pqx_items?$select=${$select}`);
     assert.deepEqual([unknown.status, unknown.body.error?.code], [400, '9004010A'], $select);
   }
+});
+
+const lookupSpelling = (relationships) => ({
+  webApi: { x_item: 'x_name,x_cat,_x_cat_value' },
+  mappings: {
+    x_kind: { entitySet: 'x_kinds', idColumn: 'x_kindid', nameColumn: 'title', fields: { title: text } },
+    x_item: {
+      entitySet: 'x_items',
+      idColumn: 'x_itemid',
+      nameColumn: 'x_name',
+      fields: { x_name: text, x_cat: { dataverseType: 'lookup' } },
+      relationships,
+    },
+  },
+  tables: {
+    x_kind: [{ x_kindid: G(10), title: 'Kind' }],
+    x_item: [{ x_itemid: G(11), x_name: 'Item', x_cat: { id: G(10), logical_name: 'x_kind' } }],
+  },
+});
+const toKind = { entity: 'x_kind', from: 'x_cat', to: 'x_kindid', many: false };
+const selected = async (get, $select) => {
+  const { status, body } = await get(`/_api/x_items?$select=${$select}`);
+  return [status, body.error?.code, body.error?.message];
+};
+const UNEXPECTED = [400, '9004010A', 'An unexpected error occurred while processing the request'];
+const ALL_COLUMNS = [403, '90040101', 'Attribute All Columns in table x_item is not enabled for Web Api.'];
+
+// @test-kind observation: hosted site on the standard data model, 2026-12-31, signed-in collection GETs, each request once: a listed lookup's logical name answered 400 9004010A on three tables whose navigation property has capitals, as a name that does not exist did, and the exact navigation property answered 403 90040101 All Columns; on four tables whose navigation property equals the logical name that name answered 403; _<name>_value answered 200 on all seven
+test('the spelling of the navigation property decides what a lookup name alone in $select answers', async (t) => {
+  const capitals = await portal(t, lookupSpelling({ x_Cat: toKind }));
+  assert.deepEqual(await selected(capitals.get, 'x_cat'), UNEXPECTED);
+  assert.deepEqual(await selected(capitals.get, 'x_nosuch'), UNEXPECTED);
+  assert.deepEqual(await selected(capitals.get, 'x_Cat'), ALL_COLUMNS);
+  assert.equal((await selected(capitals.get, '_x_cat_value'))[0], 200);
+
+  const same = await portal(t, lookupSpelling({ x_cat: toKind }));
+  assert.deepEqual(await selected(same.get, 'x_cat'), ALL_COLUMNS);
+  assert.equal((await selected(same.get, 'x_name,x_cat'))[0], 200);
+  assert.equal((await selected(same.get, '_x_cat_value'))[0], 200);
+});
+
+// The other shapes of a lookup in $select are replay cases: portal-webapi/upstream-lookup-selects.
+// @test-kind unproven: not recorded are $count with such a name, and a mapping without the relationship, which keeps the answer of an equal spelling
+test('a lookup name without a known navigation property is read as the navigation property', async (t) => {
+  const capitals = await portal(t, lookupSpelling({ x_Cat: toKind }));
+  const count = async ($select) => (await capitals.get(`/_api/x_items/$count?$select=${$select}`)).status;
+  assert.equal(await count('x_cat'), await count('x_nosuch'));
+  const unknown = await portal(t, lookupSpelling({}));
+  assert.deepEqual(await selected(unknown.get, 'x_cat'), ALL_COLUMNS);
+  assert.equal((await selected(unknown.get, 'x_name,x_cat'))[0], 200);
+});
+
+// @test-kind unproven: no recording has a Webapi/<table>/fields list that itself holds the navigation property in its capital spelling (x_Cat); the one recorded for such a lookup names x_cat and _x_cat_value. Mirage answers $select=x_Cat and x_cat as recorded for that list
+test('a column list that holds the capital spelling of a navigation property does not change $select', async (t) => {
+  const site = lookupSpelling({ x_Cat: toKind });
+  const { get } = await portal(t, { ...site, webApi: { x_item: 'x_name,x_Cat' } });
+  assert.deepEqual(await selected(get, 'x_Cat'), ALL_COLUMNS);
+  assert.deepEqual(await selected(get, 'x_cat'), UNEXPECTED);
+  assert.deepEqual(await selected(get, 'x_name,x_cat'), UNEXPECTED);
+  assert.equal((await selected(get, 'x_name,x_Cat'))[0], 200);
+  assert.deepEqual((await selected(get, '_x_cat_value')).slice(0, 2), [403, '90040101']);
 });

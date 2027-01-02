@@ -10,7 +10,7 @@ import { pageRuleMatcher } from './page-access.mjs';
 import { localizedPortalPage, localizedSnippet } from './portal-languages.mjs';
 import { tagAttributes } from './liquid-engine.mjs';
 import { runtimeTemplateFallback } from './runtime-templates.mjs';
-import { rewritePageLayout } from './platform-manifest.mjs';
+import { rewritePageLayout, searchPageContent } from './platform-manifest.mjs';
 import { advancedFormGraph } from './advanced-form-graph.mjs';
 import { authRoute } from './auth-session.mjs';
 import { overrideLookup } from './portal-overrides.mjs';
@@ -1386,7 +1386,7 @@ function unmatchedRoute(route, key, unmatched, pages, exported) {
     path: key,
     page: null,
     status: unmatched.status,
-    // A redirect that names only a site marker answers 500 (siteMarkerRedirect).
+    // A redirect that names only a site marker answers 500.
     ...(unmatched.finding ? { reason: unmatched.finding.message } : {}),
   };
 }
@@ -1499,9 +1499,14 @@ function describeViewResource(item, portal) {
 function walkPageBody(page, pageTemplate, context) {
   const root = { owner: 'page-layout', conditional: false, notRendered: false, builtin: false, depth: 0 };
   if (pageTemplate && pageTemplateKind(pageTemplate) === 'rewrite') {
-    const layout = rewritePageLayout(page, pageTemplate);
+    // The search summary control is fixed markup: it includes no template.
+    const fixed =
+      /^~?\/?pages\/search\.aspx$/i.test(String(pageTemplate.rewriteUrl ?? '').trim()) &&
+      searchPageContent(context.portal);
+    if (fixed) return;
+    const layout = rewritePageLayout(page, pageTemplate, context.portal);
     walkSource(
-      layout?.source ?? "{% include 'Page Copy' %}",
+      layout ? `${layout.lead ?? ''}${layout.source}` : "{% include 'Page Copy' %}",
       { ...root, owner: `page-template:${id(pageTemplate.id)}` },
       context,
     );

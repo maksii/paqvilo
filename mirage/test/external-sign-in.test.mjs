@@ -965,6 +965,8 @@ test('sign-in and single invitation redemption refuse an absent contact target',
     },
   });
   const { app, csrf, idp } = await simulator(t, LOCAL_PROVIDER, state);
+  // The seeded row has a version from the start; a refused redemption must leave it too.
+  const [{ versionnumber }] = app.store.snapshot({ tables: ['adx_invitation'] }).tables.adx_invitation;
   const invitee = client(app);
   const invitation = await invitee.request(
     '/Account/Login/RedeemInvitation',
@@ -976,10 +978,9 @@ test('sign-in and single invitation redemption refuse an absent contact target',
   assert.match(await text(invitation), /Invalid invitation code\./);
   assert.match(await text(signIn), /Invalid sign-in attempt\./);
   assert.equal((await json(visitor, '/_sim/api/session')).signedIn, false);
-  assert.deepEqual(
-    app.store.snapshot({ tables: ['adx_invitation'] }).tables.adx_invitation,
-    state.tables.adx_invitation,
-  );
+  assert.deepEqual(app.store.snapshot({ tables: ['adx_invitation'] }).tables.adx_invitation, [
+    { ...state.tables.adx_invitation[0], versionnumber },
+  ]);
 });
 
 // @test-kind contract+observation: external redemption is the designed local flow; refused codes answer "Invalid invitation code." with 200 and a redemption records an adx_inviteredemption activity regarding the invitation (hosted session F4 AUTH-05d, two agreeing runs (redeem-{a,b}-{expired,inactive,single}-link, digest-F4.json in the hosted-f4 evidence folder); redeem-{a,b}-lower-lower).

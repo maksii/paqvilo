@@ -98,6 +98,44 @@ test('an edited shared project warns for every assembly that references it, also
   assert.deepEqual(await stale([at('src/A'), at('src/B')]), both);
 });
 
+// `plugins check` follows the same rule: mirage/test/plugin-assembly-build-command.test.mjs.
+test('only the output folders of the project itself and dot folders hold no source', async (t) => {
+  const fixture = async (content, names) => {
+    const files = Object.fromEntries(names.map((name) => [path.posix.join('src/A', name), '// source\n']));
+    const { stale, edit } = await project(t, { files: { 'src/A/A.csproj': sdk(content), ...files } });
+    return async (name) => {
+      edit(`src/A/${name}`);
+      const found = await stale();
+      edit(`src/A/${name}`, 1);
+      assert.ok(found.every(([dll, file]) => dll === 'Contoso.A.dll' && file === path.posix.join('src/A', name)));
+      return found.length === 1;
+    };
+  };
+  const nested = ['Services/Bin/Rules.cs', 'Services/obj/Rules.cs'];
+  const outside = ['Bin/Rules.cs', 'obj/Debug/Rules.cs', '.vs/Rules.cs', 'Services/.x/Rules.cs'];
+  const skipped = ['node_modules/x/Rules.cs', 'A.Tests/obj/Rules.cs'];
+  const plain = await fixture('', [...nested, ...outside, ...skipped]);
+  for (const name of nested) assert.equal(await plain(name), true, name);
+  for (const name of [...outside, ...skipped]) assert.equal(await plain(name), false, name);
+
+  const output = '<PropertyGroup><BaseOutputPath>out/</BaseOutputPath></PropertyGroup>';
+  const configured = await fixture(output, ['out/Rules.cs', 'bin/Rules.cs']);
+  assert.equal(await configured('out/Rules.cs'), false);
+  assert.equal(await configured('bin/Rules.cs'), true, 'bin is a folder like others then');
+
+  const named = '<ItemGroup><Compile Include=".gen/One.cs;.more/**/*.cs" /></ItemGroup>';
+  const explicit = await fixture(named, ['.gen/One.cs', '.gen/Two.cs', '.more/deep/Three.cs', '.vs/Four.cs']);
+  assert.equal(await explicit('.gen/One.cs'), true);
+  assert.equal(await explicit('.gen/Two.cs'), false, 'the item names another file');
+  assert.equal(await explicit('.more/deep/Three.cs'), true);
+  assert.equal(await explicit('.vs/Four.cs'), false);
+
+  const linked = '<ItemGroup><Compile Include="../Linked/**/*.cs" /></ItemGroup>';
+  const elsewhere = await fixture(linked, ['../Linked/Bin/Rules.cs', '../Linked/.x/Rules.cs']);
+  assert.equal(await elsewhere('../Linked/Bin/Rules.cs'), true);
+  assert.equal(await elsewhere('../Linked/.x/Rules.cs'), true, 'the pattern names every folder');
+});
+
 test('files a project links from elsewhere belong to it', async (t) => {
   const { stale, edit } = await project(t, {
     files: {
@@ -346,8 +384,8 @@ test('the object form of pluginAssemblySources resolves and validates its folder
 const toolchain = clrToolchain();
 const NO_COMPILER = toolchain?.kind !== 'dotnet' && 'portable PDBs need a .NET SDK compiler';
 /** Compiles every .cs file of `folder` into `out`, as a build of that checkout does. */
-function compile(folder, out, flags = ['/debug:portable']) {
-  const sources = fs.readdirSync(folder).filter((name) => name.endsWith('.cs'));
+function compile(folder, out, flags = ['/debug:portable'], more = []) {
+  const sources = [...fs.readdirSync(folder).filter((name) => name.endsWith('.cs')), ...more];
   const built = dotnetCompile(toolchain, dotnetBuildInputs(toolchain), {
     out,
     target: 'library',
@@ -428,6 +466,34 @@ test('content comparison covers shared projects, removed and added files', { ski
   fs.utimesSync(at('src/A/Added.cs'), later, later);
   assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Added.cs', 'newer']]);
 });
+
+test(
+  'content comparison finds an edited and a removed source in a nested Bin folder',
+  { skip: NO_COMPILER },
+  async (t) => {
+    const { at, build, stale } = await contentProject(t);
+    const rules = (value) => `namespace Contoso.A { public class Extra { public int Run() { return ${value}; } } }\n`;
+    const write = (name, text) => {
+      fs.mkdirSync(path.dirname(at(name)), { recursive: true });
+      fs.writeFileSync(at(name), text);
+    };
+    write('src/A/Services/Bin/Extra.cs', rules(6));
+    write('src/A/obj/Generated.cs', 'namespace Contoso.A { public class Made { public int Run() { return 7; } } }\n');
+    build();
+    compile(
+      at('src/A'),
+      at('builds/Contoso.A.dll'),
+      ['/debug:portable'],
+      ['Services/Bin/Extra.cs', 'obj/Generated.cs'],
+    );
+    fs.rmSync(at('src/A/obj'), { recursive: true });
+    assert.deepEqual(await stale(), []);
+    write('src/A/Services/Bin/Extra.cs', rules(60));
+    assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Services/Bin/Extra.cs', 'changed']]);
+    fs.rmSync(at('src/A/Services'), { recursive: true });
+    assert.deepEqual(await stale(), [['Contoso.A.dll', 'src/A/Services/Bin/Extra.cs', 'removed']]);
+  },
+);
 
 test('content comparison reads embedded PDBs, mapped paths and SHA-1 documents', { skip: NO_COMPILER }, async (t) => {
   for (const flags of [

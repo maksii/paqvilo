@@ -814,7 +814,7 @@ test('advanced progress, empty quick views, scoped subgrids and authored action 
   );
   assert.match(
     html,
-    /<ol class="progress list-group top"><li class="list-group-item text-muted list-group-item-success complete"><span class="number">1<\/span>First<span class="glyphicon glyphicon-ok"><\/span><\/li>/,
+    /<ol class="progress list-group top"><li class="list-group-item text-muted list-group-item-success"><span class="number">1<\/span>First<span class="glyphicon glyphicon-ok" role="img" aria-label="Completed"><\/span><\/li>/,
   );
   assert.match(html, /<li class="list-group-item active"><span class="number">2<\/span>Second/);
   assert.match(html, /id="NextButton"/);
@@ -842,7 +842,7 @@ test('advanced progress, empty quick views, scoped subgrids and authored action 
   assert.match(html, /class="clearfix cell crmquickform-cell"/);
   assert.match(
     html,
-    /<div class="control"><iframe src="about:blank" id="Details" tabindex="0" class="quickform" data-path="\/_portal\/quickform-template-path\/site"/,
+    /<div class="control"><iframe src="about:blank" id="Details" tabindex="-1" class="quickform" data-path="\/_portal\/quickform-template-path\/site"/,
   );
   const relatedHtml = await renderComponent(
     'webform',
@@ -861,7 +861,7 @@ test('advanced progress, empty quick views, scoped subgrids and authored action 
   );
   assert.match(
     relatedHtml,
-    /<iframe src="\/_portal\/quickform-template-path\/site\?entityid=related&amp;entityname=contact&amp;entityprimarykeyname=contactid&amp;formname=Contact%20quick%20view&amp;controlid=Details"/,
+    /<iframe src="\/_portal\/quickform-template-path\/site\?entityid=related&amp;entityname=contact&amp;entityprimarykeyname=contactid&amp;formname=Contact%20quick%20view&amp;controlid=Details&amp;isprofilepage=false&amp;lang=en-US"/,
   );
   assert.doesNotMatch(relatedHtml, /srcdoc=|holdReady/);
 });

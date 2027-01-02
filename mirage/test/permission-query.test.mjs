@@ -357,6 +357,26 @@ test('observed surviving orphan path ends in its parent lookup not-null and reta
   assert.ok(query.diagnostics.some((diagnostic) => diagnostic.code === 'PERMISSION_OBSERVED_ORPHAN_UNRESTRICTED'));
 });
 
+test('one lookup below a Global permission asks for a filled lookup, and a longer or many-to-many path joins', () => {
+  const root = { ...base, scope: 'global', field: undefined };
+  const direct = {
+    ...item,
+    parentPermissionId: root.id,
+    relationship: { entity: 'access', from: 'accessid', to: 'accessid' },
+  };
+  const one = compile([root, direct]);
+  assert.equal(one.permissionLinkCount, 0);
+  assert.match(one.xml, /<condition attribute="accessid" operator="not-null" \/>/);
+  // Through a many-to-many relationship, and one lookup further.
+  assert.equal(compile([root, { ...account, entity: 'item', id: 'pairs' }]).permissionLinkCount, 2);
+  const two = compile([
+    root,
+    { ...account, relationship: { entity: 'access', from: 'accessid', to: 'accessid' } },
+    item,
+  ]);
+  assert.equal(two.permissionLinkCount, 2);
+});
+
 test('an authored linked orphan terminates at its observed lookup instead of reviving the inactive principal path', () => {
   const orphan = { ...account, observedOrphanParent: { field: 'orphanparentid', parentPermissionId: base.id } };
   const source =

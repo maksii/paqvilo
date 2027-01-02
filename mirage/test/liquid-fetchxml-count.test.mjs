@@ -81,7 +81,6 @@ test('Liquid FetchXML count zero uses the default page size for readable records
 });
 
 const lazyNative = {
-  liquidFetchExecution: 'lazy-query-drop',
   tablePermissionQueryPipeline: 'native-classic',
   evidence: 'Synthetic test exercises the optional deferred Liquid execution and classic permission pipeline.',
 };
@@ -143,33 +142,29 @@ test('deferred count zero preview does not execute a read and repeated result lo
 });
 
 // @test-kind observation: two Power Pages developer fixture captures omit a positive authored top with count zero and with count omitted.
-test('observed Liquid top conversion drops the authored limit in eager and deferred queries', async (t) => {
-  for (const liquidFetchExecution of ['eager', 'lazy-query-drop']) {
-    const { url: origin } = await startInventory(t, {
-      observed: { ...lazyNative, liquidFetchExecution, liquidFetchTop: 'drop-valid' },
-    });
-    for (const [variant, hasZeroCount] of [
-      ['omittedTop', false],
-      ['zeroTop', true],
-    ]) {
-      const result = JSON.parse(await liquidBody(origin, variant));
-      assert.deepEqual(
-        [result.totalCount, result.totalRecordCount, result.moreRecords, result.hasTop, result.hasZeroCount],
-        [3, -1, false, false, hasZeroCount],
-      );
-    }
-    if (liquidFetchExecution === 'lazy-query-drop') {
-      const reply = await fetch(`${origin}/?variant=zeroTop&mode=preview`);
-      const xml = decodeURIComponent((await reply.json()).replaceAll('+', ' '));
-      assert.match(xml, /count="0"/);
-      assert.doesNotMatch(xml, /\btop=/);
-    }
+test('observed Liquid top conversion drops the authored limit in a query and its preview', async (t) => {
+  const { url: origin } = await startInventory(t, {
+    observed: lazyNative,
+  });
+  for (const [variant, hasZeroCount] of [
+    ['omittedTop', false],
+    ['zeroTop', true],
+  ]) {
+    const result = JSON.parse(await liquidBody(origin, variant));
+    assert.deepEqual(
+      [result.totalCount, result.totalRecordCount, result.moreRecords, result.hasTop, result.hasZeroCount],
+      [3, -1, false, false, hasZeroCount],
+    );
   }
+  const reply = await fetch(`${origin}/?variant=zeroTop&mode=preview`);
+  const xml = decodeURIComponent((await reply.json()).replaceAll('+', ' '));
+  assert.match(xml, /count="0"/);
+  assert.doesNotMatch(xml, /\btop=/);
 });
 
 // @test-kind observation: hosted session F1 webapi-top-2 (two runs) and a second site answered every row for a valid top beside a selected order column on /_api; Liquid ignores a top above 5000 and fails on one that is no number (recorded live 2026-12-23, two equal runs)
 test('Liquid keeps positive counts and fails on a top that is no number, and the Web API drops a valid top', async (t) => {
-  const { url: origin } = await startInventory(t, { observed: { ...lazyNative, liquidFetchTop: 'drop-valid' } });
+  const { url: origin } = await startInventory(t, { observed: lazyNative });
   const one = JSON.parse(await liquidBody(origin, 'one'));
   assert.deepEqual([one.totalCount, one.moreRecords], [1, true]);
   assert.match(await liquidBody(origin, 'invalidTop'), /Liquid error: Input string was not in a correct format\./);

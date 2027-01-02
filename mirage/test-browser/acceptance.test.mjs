@@ -26,6 +26,13 @@ const TESTS_IN_PARALLEL = Math.min(4, PROCESS_SLOTS);
 // The runner's action budget for every flow here. Steps that are meant to fail set their own shorter budget; the
 // rest keep this one, so a loaded host never ends a step by elapsed time.
 const ACTION_BUDGET_MS = ACCEPTANCE_HANG_GUARD_MS;
+// What the fixture runtime says of its requests while one of them stays open.
+const RUNTIME_REQUESTS = {
+  open: [
+    { method: 'GET', path: '/never-finishes.png', ageMs: 1000, handler: 'running', waitsFor: ['connector Images'] },
+  ],
+  finished: [{ method: 'GET', path: '/', status: 200, durationMs: 3 }],
+};
 const shared = sharedBrowser({ headless: true });
 const diagnosticFixtures = new WeakMap();
 function ownAcceptanceFixture(t, root) {
@@ -93,6 +100,7 @@ describe('acceptance runner', { concurrency: true }, () => {
           res.setHeader('content-type', 'application/json');
           return res.end(JSON.stringify(route.endsWith('/state') ? state : { events: [] }));
         }
+        if (route === '/__sim/api/page-coverage') return res.writeHead(404).end();
         if (route === '/slow-one' || route === '/slow-two') {
           req.resume();
           observed.add(route);
@@ -204,6 +212,36 @@ describe('acceptance runner', { concurrency: true }, () => {
       assert.equal(reads.full, 0, 'no record step read the full state');
     });
 
+    test('the report names the exported pages that no flow of the run opened', async (t) => {
+      const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-page-coverage-'));
+      ownAcceptanceFixture(t, root);
+      const sourceDir = path.join(root, 'portal');
+      await fs.mkdir(sourceDir);
+      const page = (id, name, place) =>
+        fs.writeFile(
+          path.join(sourceDir, `${name}.webpage.yml`),
+          `adx_webpageid: ${id}\nadx_name: ${name}\nadx_title: ${name}\n${place}\n`,
+        );
+      await fs.writeFile(path.join(sourceDir, 'website.yml'), 'adx_websiteid: site\nadx_name: Orders\n');
+      await page('home', 'Home', 'adx_partialurl: /');
+      await page('orders', 'Orders', 'adx_partialurl: orders\nadx_parentpageid: home');
+      await page('closed', 'Closed', 'adx_partialurl: closed\nadx_parentpageid: home');
+      const simulator = await createSimulator({ sourceDir, watch: false, port: 0 });
+      ownedFixture(t).add(() => simulator.close());
+      // Opened before the run, so it does not count for it.
+      await (await fetch(`${simulator.url}/closed/`)).text();
+      const result = await runAcceptance(t, {
+        timeout: ACTION_BUDGET_MS,
+        localUrl: simulator.url,
+        outputDir: path.join(root, 'evidence'),
+        flows: [{ name: 'Orders', steps: [{ action: 'navigate', path: '/orders/' }] }],
+      });
+      assert.equal(result.passed, true, JSON.stringify(result.flows[0]));
+      const { total, opened, notOpened } = result.pageCoverage.pages;
+      assert.deepEqual([total, opened], [3, 1]);
+      assert.deepEqual(notOpened.map((row) => row.name).sort(), ['Closed', 'Home']);
+    });
+
     test('acceptance records old main-document reads as cancelled after navigation commits', async (t) => {
       const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-replaced-flow-'));
       ownAcceptanceFixture(t, root);
@@ -285,6 +323,7 @@ describe('acceptance runner', { concurrency: true }, () => {
                 status: { sourceFingerprint: 'synthetic', implementationFingerprint: 'synthetic' },
               }),
             );
+          if (route === '/__sim/api/page-coverage') return res.writeHead(404).end();
           if (route === '/__sim/api/session') return res.end(JSON.stringify({ contactId: 'tester' }));
           if (route === '/__sim/api/session/sign-in') return res.end(JSON.stringify({ roles: ['Reviewer'] }));
           if (route === '/__sim/api/audit/export') {
@@ -739,11 +778,14 @@ describe('acceptance runner', { concurrency: true }, () => {
         res.setHeader('content-type', 'application/json');
         return res.end(JSON.stringify({ events: [] }));
       }
+      if (url.pathname === '/__sim/api/page-coverage') return res.writeHead(404).end();
       if (url.pathname === '/never-finishes.png') {
         res.setHeader('content-type', 'image/png');
         // The response stays open until the fixture closes its connections.
         return res.write(Buffer.from('R0lGODlhAQABAAD/ACwAAAAAAQABAAACADs=', 'base64'));
       }
+      if (req.url === '/__sim/api/requests')
+        return res.setHeader('content-type', 'application/json').end(JSON.stringify(RUNTIME_REQUESTS));
       res.setHeader('content-type', 'text/html');
       res.end('<h1 id="ready">DOM is ready</h1><img src="/never-finishes.png">');
     });
@@ -780,7 +822,11 @@ describe('acceptance runner', { concurrency: true }, () => {
       [{ settled: false, pending: ['GET /never-finishes.png'] }],
     );
     assert.equal(result.flows[0].passed, false);
-    assert.match(result.flows[0].error, /Portal requests did not settle/);
+    assert.match(
+      result.flows[0].error,
+      /Portal requests did not settle: GET .*Open in the runtime: GET \/never-finishes\.png \(open for 1000 ms, handler running, waits for connector Images\)\. Last finished: GET \/ 200 in 3 ms\./,
+    );
+    assert.deepEqual(result.flows[0].runtimeRequests, RUNTIME_REQUESTS);
     assert.ok(result.flows[0].pendingRequests.some((request) => request.url.endsWith('/never-finishes.png')));
     assert.ok(
       result.flows[0].resources.some((resource) => resource.url.endsWith('/never-finishes.png')),

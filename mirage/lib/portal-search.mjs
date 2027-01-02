@@ -17,6 +17,9 @@
 //   hosted site with Dataverse search lists such pages to every visitor, anonymous ones included (hosted session F3,
 //   summary-F3.md PAGE-04f); observed.searchUnpublishedPages "listed" reproduces that, and the exclusion reports
 //   PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED.
+// - The enhanced data model has no adx_webpage table and so no view of it, yet its search finds web pages (recorded
+//   2027-01-01 and 02 on a hosted enhanced Bootstrap 5 site, two runs): the site's own pages are searched there by title
+//   and page copy (siteWebPageHits). A page is indexed as its root page and its content page, so a hit counts `copies`.
 // - Result URLs come from the site marker `<logicalname>_SearchResultPage` (`Case` for incident, `Knowledge Article`
 //   for knowledgearticle) with the record id in the `id` query parameter; without a marker the url is null.
 // - With Search/IndexNotesAttachments and KnowledgeManagement/DisplayNotes both true, the notes of the knowledge articles a
@@ -37,11 +40,13 @@ import { organizationSetting } from './platform-settings.mjs';
 import { siteSetting } from './redirects.mjs';
 import { resxCulture } from './liquid-resx.mjs';
 import { compilePortalSearchQuery, compilePortalSearchTemplate } from './portal-search-query.mjs';
+import { pageText } from './page-text.mjs';
 import { knowledgeArticleAccess } from './content-access-levels.mjs';
 import { portalField } from './portal-field.mjs';
 import { canPreviewUnpublished, visitorAccess } from './page-access.mjs';
 import { localizedSnippet } from './portal-languages.mjs';
 
+const WEB_PAGE = 'adx_webpage';
 const DEFAULT_SEARCH_TABLES = Object.freeze([
   'knowledgearticle',
   'adx_blog',
@@ -98,6 +103,9 @@ function filterClauses(filter) {
     });
 }
 
+/** Whether the site has the enhanced data model, whose web pages are no table of their own. */
+export const enhancedSite = (portal) => portal?.format === 'enhanced';
+
 /** The tables the site indexes: a view named by Search/IndexQueryName, the default set or additional entities on. */
 function indexedSearchTables(portal, metadata) {
   const viewName = String(setting(portal, 'Search/IndexQueryName') ?? 'Portal Search')
@@ -116,6 +124,7 @@ function indexedSearchTables(portal, metadata) {
     if (!additional && !DEFAULT_SEARCH_TABLES.includes(view.entity)) continue;
     if (!tables.has(view.entity)) tables.set(view.entity, view);
   }
+  if (enhancedSite(portal)) tables.set(WEB_PAGE, null);
   return tables;
 }
 
@@ -403,8 +412,13 @@ async function appendKnowledgeNoteHits(hits, articles, clauses, context) {
 const legacyLuceneSearch = (portal) =>
   String(setting(portal, 'Search/EnableDataverseSearch')).trim().toLowerCase() === 'false';
 
+/** Whether the site turns global search off (Search/Enabled). */
+export const searchDisabled = (portal) => !flag(setting(portal, 'Search/Enabled'), true);
+/** Whether the search results have facets (Search/FacetedView, Learn: default true). */
+export const facetedView = (portal) => flag(setting(portal, 'Search/FacetedView'), true);
+
 function searchUnavailable(portal, store, config, empty, diagnostic) {
-  if (!flag(setting(portal, 'Search/Enabled'), true)) {
+  if (searchDisabled(portal)) {
     diagnostic({
       code: 'PORTAL_SEARCH_DISABLED',
       severity: 'info',
@@ -438,7 +452,8 @@ function noIndexedSearchTables(portal, empty, diagnostic) {
   return { ...empty, unavailable: 'no-indexed-tables' };
 }
 
-function recordTypeFacets(portal, hits) {
+/** The record types of `hits` and their counts, grouped as Search/RecordTypeFacetsEntities names them. */
+export function recordTypeFacets(portal, hits, scope) {
   const groups = new Map();
   for (const entry of String(setting(portal, 'Search/RecordTypeFacetsEntities') ?? '').split(';')) {
     const [label, list] = entry.split(':');
@@ -457,6 +472,7 @@ function recordTypeFacets(portal, hits) {
   }
   const available = new Set();
   for (const { logical_name: name } of hits) {
+    if (scope && !scope.includes(name)) continue;
     if (!groups.has(name)) groups.set(name, { label: name, visibleNames: new Set(), count: 0 });
     const facet = groups.get(name);
     facet.count++;
@@ -522,6 +538,42 @@ function admitWebPages(rows, idColumn, context, legacyLucene, diagnostic) {
   return admitted;
 }
 
+// The text of a page copy, kept with the page: an import makes new page objects.
+const pageTexts = new WeakMap();
+function indexedPageText(page) {
+  if (!pageTexts.has(page)) pageTexts.set(page, pageText(page.html));
+  return pageTexts.get(page);
+}
+
+/** The web page hits of an enhanced site, one for each page this visitor may find. */
+function siteWebPageHits(clauses, options, context, legacyLucene, diagnostic) {
+  const mapping = { idColumn: 'adx_webpageid' };
+  const rows = (context.portal.pages ?? []).map((page) => ({
+    page,
+    adx_webpageid: page.id,
+    adx_name: page.name,
+    adx_title: page.title,
+    adx_partialurl: portalField(page.metadata ?? {}, 'partialurl'),
+    adx_copy: indexedPageText(page),
+  }));
+  const hits = [];
+  for (const { page, ...row } of admitWebPages(rows, mapping.idColumn, context, legacyLucene, diagnostic)) {
+    const hit = searchRowHit(row, WEB_PAGE, mapping, ['adx_title', 'adx_copy'], clauses, options);
+    if (!hit) continue;
+    const contentPageId = canonical(page.metadata?.id ?? page.id);
+    hits.push({
+      ...hit,
+      // The fragment shows the title and the copy as one text.
+      fragment: hit.fragment && fragmentOf([`${row.adx_title} ${row.adx_copy}`], options.search),
+      url: page.url,
+      contentPageId,
+      copies: contentPageId === hit.id ? 1 : 2,
+      modifiedOn: portalField(page.metadata ?? {}, 'modifiedon') ?? null,
+    });
+  }
+  return hits;
+}
+
 /** Every page of the view query (the grid's own paging), so the total counts the whole table; null when access is denied. */
 async function readSearchViewRows(model, view, context) {
   const rows = [];
@@ -559,6 +611,8 @@ function searchQueryTemplate(queryTemplate, search, legacyLucene, diagnostic) {
  * Runs a portal search for `identity`: { approximate_total_hits, page, page_size, results }. Each result carries entity, fragment,
  * id, logical_name, number, score, title and url (the searchindex object); a knowledge article note also carries `parent`.
  * Unavailable search answers no results and a diagnostic. `queryTemplate` is the default search page's Search/Query.
+ * With `includeRecordTypes` the answer also has `record_types` and `hits`, every result in order.
+ * `recordTypeScope` names the tables that the record types count (default: every table).
  * `attachmentBody(logical, row)` reads a note body kept in a storage provider; without it only inline bodies are read.
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function portalSearch({
@@ -576,6 +630,7 @@ function searchQueryTemplate(queryTemplate, search, legacyLucene, diagnostic) {
   page = 1,
   pageSize = 10,
   includeRecordTypes = false,
+  recordTypeScope = null,
   includeGrounding = false,
   attachmentBody = null,
   diagnostic = () => {},
@@ -611,6 +666,10 @@ function searchQueryTemplate(queryTemplate, search, legacyLucene, diagnostic) {
     const needed =
       !wanted || wanted.has(logicalName) || includeRecordTypes || (notes && logicalName === 'knowledgearticle');
     if (!needed) continue;
+    if (!view) {
+      hits.push(...siteWebPageHits(clauses, options, context, legacyLucene, diagnostic));
+      continue;
+    }
     const mapping = store.resolveMapping(logicalName);
     // The record id is read with the view's columns (a view's fetch need not select it). Knowledge articles are searchable only
     // when Published and not Internal, whatever the view selects (Learn power-pages search overview, "can't be modified"): the
@@ -654,7 +713,7 @@ function searchQueryTemplate(queryTemplate, search, legacyLucene, diagnostic) {
     page,
     page_size: pageSize,
     results,
-    ...(includeRecordTypes ? { record_types: recordTypeFacets(portal, hits) } : {}),
+    ...(includeRecordTypes ? { record_types: recordTypeFacets(portal, hits, recordTypeScope), hits: visible } : {}),
   };
 }
 
@@ -774,7 +833,7 @@ export async function renderPortalSearchPage({
     logicalNames,
     page: params.get('page') ?? 1,
     pageSize: 10,
-    includeRecordTypes: flag(setting(portal, 'Search/FacetedView'), true),
+    includeRecordTypes: facetedView(portal),
   });
   const culture = resxCulture(languageCode);
   const items = found.results.map((result) => searchResultItem(result, culture)).join('');

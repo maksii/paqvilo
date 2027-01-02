@@ -348,6 +348,7 @@ export function createRuntimeAdminRouter({
         (async (c) => {
           await dataverseAdmin(c.req, c.res, c.relative, {
             summary: c.relative === '/dataverse' && queryFlag(c.url.searchParams, 'summary'),
+            params: c.url.searchParams,
           });
           return true;
         }),

@@ -19,6 +19,34 @@ import { builtInKey } from '../../lib/dataverse-elastic.mjs';
 import { dispatchSdkCall } from '../../lib/plugin-clr.mjs';
 import { signInHeaders } from '../../testing/session.mjs';
 import { makeTemporaryDirectory, removeFixtureDirectory } from '../../testing/owned-fixture.mjs';
+import {
+  addBindFamily,
+  BIND_RELATIONSHIPS,
+  bindFamilyFiles,
+  bindFamilySettings,
+  isBindFamily,
+} from './upstream-bind-site.mjs';
+import {
+  addLinkedListFamily,
+  isLinkedListFamily,
+  LINKED_LIST_RELATIONSHIPS,
+  LINKED_LIST_VIEWS,
+  linkedListFiles,
+} from './upstream-linked-list-site.mjs';
+import { addViewJoinFamily, isViewJoinFamily, viewJoinFiles, viewJoinSolution } from './upstream-view-join-site.mjs';
+import { addConditionFamily } from './upstream-condition-site.mjs';
+import { addJoinFamily, isJoinFamily, JOIN_SETTINGS } from './upstream-join-site.mjs';
+import { addRefusalFamily, REFUSAL_SETTINGS } from './upstream-refusal-site.mjs';
+import {
+  addParentFamily,
+  BELOW_RELATIONSHIPS,
+  BELOW_VIEWS,
+  isBelowFamily,
+  isLevelFamily,
+  parentFamilyFiles,
+  parentFamilySettings,
+} from './upstream-parent-site.mjs';
+import { replaySettings } from '../support/recorded-settings.mjs';
 
 /** The nth invented id of the fixture. */
 export const upstreamId = (n) => `c5c5c5c5-0000-4000-8000-${String(n).padStart(12, '0')}`;
@@ -27,6 +55,17 @@ const ADMINISTRATOR = upstreamId(9002),
   READER = upstreamId(9003),
   MEMBER = upstreamId(9005);
 export const UPSTREAM_ROLE = 'ctso up persona';
+/** The web role of a visitor who is not signed in; only the families `areas-*`, `joins-*`, `levels-*`,
+ * `selects` and `conditions` have it. */
+export const UPSTREAM_ANONYMOUS_ROLE = 'ctso up anonymous';
+/** The intersect table between the web roles and their contacts on a site of the enhanced data model. */
+const ROLE_CONTACTS = 'powerpagecomponent_mspp_webrole_contact';
+/** The web roles that notices are linked to, as [number, name]; the visitor holds neither. */
+const OWN_ROLE = 9930;
+const SITE_ROLES = [
+  [9931, 'readers'],
+  [9932, 'editors'],
+];
 const ROW = {
   named: 1,
   unnamed: 2,
@@ -909,6 +948,35 @@ const itemPermissions = () => [
   permission(2820, 'ctso_upjmixed', READ, { scope: 'account', field: 'ctso_account' }),
   permission(2821, 'ctso_upjnoread', ['create', 'update']),
 ];
+// The permissions of the join recording, which every visitor holds: [number, table] by the name used in FAMILY.
+const GLOBAL = { scope: 'global' },
+  OF_VISITOR = { scope: 'contact', field: 'ctso_visitor' },
+  OF_PERSON = { scope: 'contact', field: 'ctso_person' },
+  OF_ACCOUNT = { scope: 'account', field: 'ctso_account' },
+  OF_MEMBER = {
+    scope: 'contact',
+    identityRelationship: {
+      entity: 'contact',
+      from: 'powerpagecomponentid',
+      to: 'contactid',
+      many: true,
+      intersect: { entity: ROLE_CONTACTS, from: 'powerpagecomponentid', to: 'contactid' },
+    },
+  };
+const AREA_TABLES = {
+  area: [2911, 'ctso_upqarea'],
+  notice: [2912, 'ctso_upqnotice'],
+  topic: [2913, 'ctso_upqtopic'],
+  tag: [2914, 'ctso_upqtag'],
+  role: [2915, 'powerpagecomponent'],
+  peerrow: [2916, 'ctso_upqpeerrow'],
+};
+const areaPermissions = (scopes) => () => [
+  ...FAMILY.global(),
+  ...Object.entries(scopes).map(([name, scope]) =>
+    permission(...AREA_TABLES[name], READ, { ...scope, roles: [UPSTREAM_ROLE, UPSTREAM_ANONYMOUS_ROLE] }),
+  ),
+];
 // The permissions on the parent and child tables, which the recordings changed between their phases.
 const FAMILY = {
   global: () => [permission(130, 'ctso_upparent', EDIT), permission(131, 'ctso_upchild', READ)],
@@ -924,6 +992,8 @@ const FAMILY = {
       relationship: { entity: 'ctso_upparent', from: 'ctso_parent', to: 'ctso_upparentid' },
     }),
   ],
+  names: () => [],
+  'names-more': () => [],
   writable: () => [permission(130, 'ctso_upparent', EDIT), permission(131, 'ctso_upchild', EDIT)],
   piped: () => FAMILY.global(),
   // The parent scope for a visitor who owns no parent (UNOWNED clears the owners).
@@ -948,7 +1018,27 @@ const FAMILY = {
   'cases-unowned': () => FAMILY.global(),
   // The parts of one item (hiddenOrderRows).
   'hidden-order': () => FAMILY.global(),
+  // The areas, their notices and what a notice leads to, for a visitor who is signed in and for one who is not (addAreaTables).
+  'areas-open': areaPermissions({ area: GLOBAL, notice: GLOBAL }),
+  'areas-closed': areaPermissions({ area: GLOBAL }),
+  'areas-guard': areaPermissions({ area: GLOBAL, notice: GLOBAL, topic: OF_PERSON, tag: OF_VISITOR, role: OF_MEMBER }),
+  'areas-guardclosed': areaPermissions({ area: GLOBAL, topic: OF_PERSON, tag: OF_ACCOUNT }),
+  'areas-near': areaPermissions({ area: GLOBAL, notice: OF_VISITOR }),
+  // Notices and rows with a peer for every visitor, contacts for the one who is signed in (addSelectTables).
+  selects: () => [...areaPermissions({ notice: GLOBAL, peerrow: GLOBAL })(), permission(2917, 'contact', READ)],
+  // Jots for every visitor (upstream-condition-site.mjs adds them and their permission).
+  conditions: () => [],
+  // Notices, topics and children with every right (upstream-refusal-site.mjs adds them and their permissions).
+  refusals: () => [],
 };
+const familyPermissions = (family) =>
+  isParentFamily(family) ||
+  isJoinFamily(family) ||
+  isBindFamily(family) ||
+  isLinkedListFamily(family) ||
+  isViewJoinFamily(family)
+    ? []
+    : FAMILY[family]();
 const permissions = (family) => [
   permission(101, 'ctso_upitem', READ),
   permission(102, 'ctso_upregion', EDIT),
@@ -1000,9 +1090,15 @@ const permissions = (family) => [
   permission(311, 'ctso_upjrow', READ),
   permission(312, 'ctso_upjdet', READ),
   permission(313, 'ctso_upjown', READ, { scope: 'contact', field: 'ctso_visitor' }),
-  ...FAMILY[family](),
+  ...familyPermissions(family),
 ];
 
+/** Whether a family is one of the join recording that also read without a sign-in. */
+const hasAreas = (family) => family?.startsWith('areas-') === true;
+/** Whether a family's site also answers a visitor who is not signed in. */
+const hasAnonymous = (family) => hasAreas(family) || isJoinFamily(family) || ['selects', 'conditions'].includes(family);
+/** Whether a family is one of the recordings about permissions with a parent permission (upstream-parent-site.mjs). */
+const isParentFamily = (family) => isBelowFamily(family) || isLevelFamily(family);
 const web = (name, fields) => ({ [`Webapi/${name}/enabled`]: 'true', [`Webapi/${name}/fields`]: fields });
 const SETTINGS = {
   'Site/BootstrapV5Enabled': 'true',
@@ -1254,6 +1350,238 @@ function addViewTables(mappings, tables) {
     own[NONE_OF_CASE] = ref(ITEM_BASE.none + index + 1, 'ctso_upjnone', own.ctso_name);
   });
 }
+/**
+ * The tables of the two recordings about the table name of a reference (families `names` and `names-more`): a row with a
+ * lookup to one table, one to two tables and one to a customer, its two targets, and a customer of each kind. The type
+ * codes are the recorded ones, because a refusal prints them; the second recording made its tables anew. A refusal of the
+ * second one prints the schema name of a relationship too.
+ */
+function addNameTables(mappings, tables, family) {
+  const more = family === 'names-more';
+  const [target, other] = ['ctso_upltgt', 'ctso_uploth'];
+  const navigations = (column, ends) =>
+    Object.fromEntries(
+      Object.entries(ends).map(([entity, end]) => [
+        `${column}_${entity}`,
+        { entity, from: column, to: `${entity}id`, many: false, ...(more ? { schemaName: `ctso_uplrow_${end}` } : {}) },
+      ]),
+    );
+  Object.assign(mappings, {
+    [target]: {
+      ...table(target, `${target}s`),
+      dataverseMetadata: { schemaName: target, ObjectTypeCode: more ? 11278 : 11274 },
+    },
+    [other]: table(other, `${other}s`),
+    ctso_uplrow: table(
+      'ctso_uplrow',
+      'ctso_uplrows',
+      {
+        ctso_one: lookup(target),
+        ctso_two: { dataverseType: 'lookup', targets: [target, other] },
+        ctso_cust: { dataverseType: 'customer', targets: ['account', 'contact'] },
+      },
+      {
+        ...one('ctso_one', target),
+        ...navigations('ctso_two', { [target]: 'two_tgt', [other]: 'two_oth' }),
+        ...navigations('ctso_cust', { account: 'cust_account', contact: 'cust_contact' }),
+      },
+    ),
+  });
+  // A privilege is named after the schema name, which the recorded table writes like its logical name.
+  if (more) mappings.ctso_uplrow.dataverseMetadata = { schemaName: 'ctso_uplrow' };
+  mappings.contact.fields.lastname = text;
+  tables[target] = [9801, 9802].map((n, index) => row(target, n, { ctso_name: `ctso upl ${index ? 'T0' : 'T'}` }));
+  tables[other] = [row(other, 9803, { ctso_name: 'ctso upl O' })];
+  tables.account.push({ accountid: upstreamId(9805), name: 'Invented account', statecode: 0 });
+  tables.contact.push({ contactid: upstreamId(9806), fullname: 'Invented contact', lastname: 'contact', statecode: 0 });
+}
+/** A table whose lookups, as { column: target }, have navigation properties of the same name. */
+const withLookups = (name, lookups) =>
+  table(
+    name,
+    `${name}s`,
+    Object.fromEntries(Object.entries(lookups).map(([column, target]) => [column, lookup(target)])),
+    Object.assign({}, ...Object.entries(lookups).map(([column, target]) => one(column, target))),
+  );
+/**
+ * The tables of the recording about a lookup in $select (family `selects`): notices whose navigation properties are named
+ * like their columns, rows whose lookup ctso_upqpeer has the navigation property ctso_upqPeer, and the visitor's contact
+ * with its customer column. The third notice has no topic, the second row no peer.
+ */
+function addSelectTables(mappings, tables) {
+  const [notice, topic, parent, peer] = ['notice', 'topic', 'parent', 'peerrow'].map((name) => `ctso_upq${name}`);
+  const customer = (entity) => ({ entity, from: 'parentcustomerid', to: `${entity}id`, many: false });
+  Object.assign(mappings, {
+    [topic]: table(topic, `${topic}s`),
+    [parent]: table(parent, `${parent}s`),
+    [notice]: withLookups(notice, { ctso_upqtopicid: topic, ctso_upqparentid: parent }),
+    [peer]: table(
+      peer,
+      `${peer}s`,
+      { ctso_upqpeer: lookup(peer) },
+      { ctso_upqPeer: { entity: peer, from: 'ctso_upqpeer', to: `${peer}id`, many: false } },
+    ),
+  });
+  Object.assign(mappings.contact.fields, {
+    lastname: text,
+    parentcustomerid: { dataverseType: 'customer', targets: ['account', 'contact'] },
+  });
+  mappings.contact.relationships = {
+    parentcustomerid_account: customer('account'),
+    parentcustomerid_contact: customer('contact'),
+  };
+  const account = ref(9101, 'account', 'Invented account');
+  tables.account.push({ accountid: account.id, name: account.name, statecode: 0 });
+  tables.contact[0].parentcustomerid = account;
+  const topics = [1, 2, 3].map((n) => ref(9904 + n, topic, `K${n}`));
+  Object.assign(tables, {
+    [topic]: topics.map(({ name }, index) => row(topic, 9905 + index, { ctso_name: name })),
+    [parent]: [],
+    [notice]: [topics[0], topics[1], null, topics[2]].map((ctso_upqtopicid, index) =>
+      row(notice, 9908 + index, { ctso_name: `N${index + 1}`, ctso_upqtopicid }),
+    ),
+    [peer]: [
+      row(peer, 9922, { ctso_name: 'B2' }),
+      row(peer, 9923, { ctso_name: 'B1', ctso_upqpeer: ref(9922, peer, 'B2') }),
+    ],
+  });
+}
+// A case names the columns of the notices; the contact's list was not read, but the recorded answers need these two names.
+const SELECT_SETTINGS = {
+  ...web('ctso_upqpeerrow', 'ctso_upqpeerrowid,ctso_name,ctso_upqpeer,_ctso_upqpeer_value'),
+  ...web('ctso_upqnotice', 'ctso_name'),
+  ...web('contact', 'lastname,_parentcustomerid_value'),
+};
+/**
+ * The tables of the recording about joins without a sign-in (families `areas-*`): areas that point to a notice and a tag,
+ * notices that point to a tag, their child rows, and two many-to-many relationships of a notice, to topics and to the site's
+ * web roles. The first row of tag and topic is the visitor's, the second another contact's, the third nobody's; the third
+ * notice has no tag and no topic, the fifth area no notice.
+ */
+function addAreaTables(mappings, tables) {
+  const [area, notice, tag, topic, child] = ['area', 'notice', 'tag', 'topic', 'child'].map(
+    (name) => `ctso_upq${name}`,
+  );
+  const pairs = (name, set, ...columns) => ({
+    logicalName: name,
+    entitySet: set,
+    idColumn: `${name}id`,
+    intersect: true,
+    fields: Object.fromEntries(columns.map((column) => [column, { dataverseType: 'uniqueidentifier' }])),
+  });
+  const own = withLookups;
+  Object.assign(mappings, {
+    [area]: own(area, { ctso_upqnoticeid: notice, ctso_upqtagid: tag }),
+    [notice]: own(notice, { ctso_upqtagid: tag, ctso_visitor: 'contact' }),
+    [tag]: own(tag, { ctso_visitor: 'contact', ctso_account: 'account' }),
+    [topic]: own(topic, { ctso_person: 'contact' }),
+    [child]: own(child, { ctso_upqnoticeid: notice }),
+    ctso_upqtopic_notice: pairs('ctso_upqtopic_notice', 'ctso_upqtopic_noticeset', `${topic}id`, `${notice}id`),
+    ctso_upqnotice_role: pairs('ctso_upqnotice_role', 'ctso_upqnotice_roleset', `${notice}id`, 'powerpagecomponentid'),
+    [ROLE_CONTACTS]: pairs(ROLE_CONTACTS, `${ROLE_CONTACTS}set`, 'powerpagecomponentid', 'contactid'),
+  });
+  const manyToMany = (entity, to, intersect) => ({
+    [intersect]: {
+      entity,
+      from: `${notice}id`,
+      to,
+      many: true,
+      intersect: { entity: intersect, from: `${notice}id`, to },
+    },
+  });
+  Object.assign(
+    mappings[notice].relationships,
+    manyToMany(topic, `${topic}id`, 'ctso_upqtopic_notice'),
+    manyToMany('powerpagecomponent', 'powerpagecomponentid', 'ctso_upqnotice_role'),
+  );
+  // [number of the first row, letter]
+  const ROWS = {
+    [tag]: [9902, 'T'],
+    [topic]: [9905, 'K'],
+    [notice]: [9908, 'N'],
+    [area]: [9912, 'A'],
+    [child]: [9921, 'P'],
+  };
+  const to = (name, n) => n && ref(ROWS[name][0] + n - 1, name, `${ROWS[name][1]}${n}`);
+  const rows = (name, values) =>
+    values.map((columns, index) =>
+      row(name, ROWS[name][0] + index, { ctso_name: `${ROWS[name][1]}${index + 1}`, ...columns }),
+    );
+  const contacts = [ref(9001, 'contact', 'Invented visitor'), ref(9004, 'contact', 'Another visitor'), null];
+  const accounts = [ref(9101, 'account', 'Invented account'), ref(9102, 'account', 'Another account'), null];
+  const [visitor, other, nobody] = contacts;
+  tables.contact[0].parentcustomerid = accounts[0];
+  tables.contact.push({ contactid: other.id, fullname: other.name, statecode: 0 });
+  tables.account.push(...accounts.slice(0, 2).map(({ id, name }) => ({ accountid: id, name, statecode: 0 })));
+  Object.assign(tables, {
+    [tag]: rows(
+      tag,
+      contacts.map((contact, index) => ({ ctso_visitor: contact, ctso_account: accounts[index] })),
+    ),
+    [topic]: rows(
+      topic,
+      contacts.map((contact) => ({ ctso_person: contact })),
+    ),
+    [notice]: rows(
+      notice,
+      [
+        [1, visitor],
+        [2, other],
+        [null, visitor],
+        [3, nobody],
+      ].map(([n, contact]) => ({ ctso_upqtagid: to(tag, n), ctso_visitor: contact })),
+    ),
+    [area]: rows(
+      area,
+      [
+        [1, 1],
+        [2, 2],
+        [3, null],
+        [4, 3],
+        [null, null],
+      ].map(([n, t]) => ({
+        ctso_upqnoticeid: to(notice, n),
+        ctso_upqtagid: to(tag, t),
+      })),
+    ),
+    [child]: rows(
+      child,
+      [1, 2].map((n) => ({ ctso_upqnoticeid: to(notice, n) })),
+    ),
+    ctso_upqtopic_notice: [
+      [1, 1],
+      [2, 1],
+      [2, 2],
+      [4, 3],
+    ].map(([n, k], index) => ({
+      ctso_upqtopic_noticeid: upstreamId(9941 + index),
+      ctso_upqnoticeid: to(notice, n).id,
+      ctso_upqtopicid: to(topic, k).id,
+    })),
+    ctso_upqnotice_role: [
+      [1, 0],
+      [2, 0],
+      [2, 1],
+      [4, 1],
+    ].map(([n, r], index) => ({
+      ctso_upqnotice_roleid: upstreamId(9951 + index),
+      ctso_upqnoticeid: to(notice, n).id,
+      powerpagecomponentid: upstreamId(SITE_ROLES[r][0]),
+    })),
+    [ROLE_CONTACTS]: [],
+  });
+}
+const AREA_SETTINGS = {
+  ...web('ctso_upqarea', 'ctso_upqareaid,ctso_name,ctso_upqnoticeid,ctso_upqtagid'),
+  ...web('ctso_upqnotice', 'ctso_upqnoticeid,ctso_name,ctso_upqtagid,ctso_visitor'),
+  ...web('ctso_upqtag', 'ctso_upqtagid,ctso_name,ctso_visitor,ctso_account'),
+  ...web('ctso_upqtopic', 'ctso_upqtopicid,ctso_name,ctso_person'),
+  ...web('ctso_upqchild', 'ctso_upqchildid,ctso_name,ctso_upqnoticeid'),
+  ...web('ctso_upqtopic_notice', 'ctso_upqtopic_noticeid,ctso_upqtopicid,ctso_upqnoticeid'),
+  ...web('ctso_upqnotice_role', 'ctso_upqnotice_roleid,ctso_upqnoticeid,powerpagecomponentid'),
+  ...web('powerpagecomponent', 'powerpagecomponentid,name'),
+  ...web('mspp_webrole', 'mspp_webroleid,mspp_name'),
+};
 const listed = (key, view, permissions) => ({
   [`${key}.list.yml`]: yaml({
     adx_entitylistid: key,
@@ -1275,7 +1603,7 @@ const viewFiles = () => ({
   ...page('ctso-up-item-cases', "{% entityform name: 'ctso up Item Cases' %}", false),
 });
 /** Writes the Solution that holds the saved views. */
-async function writeViewSolution(directory) {
+async function writeViewSolution(directory, views, listedTables, relationships) {
   const attribute = (name, type) =>
     `<attribute PhysicalName="${name}"><Name>${name}</Name><LogicalName>${name}</LogicalName><Type>${type}</Type><displaynames><displayname description="${name}" languagecode="1033" /></displaynames></attribute>`;
   const write = async (file, source) => {
@@ -1286,12 +1614,13 @@ async function writeViewSolution(directory) {
     'Other/Solution.xml',
     '<ImportExportXml><SolutionManifest><UniqueName>InventedViews</UniqueName><Version>1.0.0.0</Version></SolutionManifest></ImportExportXml>',
   );
-  for (const table of ['item', 'ref', 'case', 'acct', 'none'].map(upj))
+  for (const table of listedTables)
     await write(
       `Entities/${table}/Entity.xml`,
       `<Entity><Name>${table}</Name><EntityInfo><entity><attributes>${attribute(`${table}id`, 'primarykey')}${attribute('ctso_name', 'nvarchar')}</attributes></entity></EntityInfo></Entity>`,
     );
-  for (const { key, id, table, columns, fetchXml } of JOINED_VIEWS)
+  if (relationships) await write('Other/Relationships/ctso_upbparent.xml', relationships);
+  for (const { key, id, table, columns, fetchXml } of views)
     await write(
       `Entities/${table}/SavedQueries/${id}.xml`,
       `<savedquery><savedqueryid>${id}</savedqueryid><querytype>0</querytype><LocalizedNames><LocalizedName description="ctso up ${key}" languagecode="1033" /></LocalizedNames><fetchxml>${fetchXml}</fetchxml><layoutxml><grid name="resultset" jump="ctso_name" select="1" icon="1" preview="1"><row name="result" id="${table}id">${columns.map((name) => `<cell name="${name}" width="200" />`).join('')}</row></grid></layoutxml></savedquery>`,
@@ -1430,7 +1759,16 @@ export const UPSTREAM_QUERY_PART =
 
 /** Writes the site source into `directory`; `settings` go over the recorded site settings (null removes one). */
 export async function writeUpstreamFixtureSite(directory, { settings = {}, pages = {}, family } = {}) {
-  const effective = Object.entries({ ...SETTINGS, ...settings }).filter(([, value]) => value !== null);
+  const effective = Object.entries({
+    ...SETTINGS,
+    ...(hasAreas(family) ? AREA_SETTINGS : {}),
+    ...(isJoinFamily(family) ? JOIN_SETTINGS : {}),
+    ...(family === 'selects' ? SELECT_SETTINGS : {}),
+    ...(family === 'refusals' ? REFUSAL_SETTINGS : {}),
+    ...parentFamilySettings(family),
+    ...bindFamilySettings(family),
+    ...settings,
+  }).filter(([, value]) => value !== null);
   const files = {
     'website.yml': yaml({ adx_websiteid: upstreamId(1000), adx_name: 'Invented upstream site' }),
     'Home.webpage.yml': yaml({ adx_webpageid: 'home', adx_name: 'Home', adx_partialurl: '/', adx_isroot: true }),
@@ -1475,6 +1813,21 @@ export async function writeUpstreamFixtureSite(directory, { settings = {}, pages
     'querypart.webtemplate.source.html': UPSTREAM_QUERY_PART,
   };
   if (family === 'views') Object.assign(files, viewFiles());
+  Object.assign(files, parentFamilyFiles(family, upstreamId(OWN_ROLE), listed));
+  Object.assign(files, bindFamilyFiles(family, upstreamId(OWN_ROLE)));
+  Object.assign(files, linkedListFiles(family, ['anonymous', upstreamId(OWN_ROLE)], listed));
+  const form = (key, name, table) => basicForm(key, name, table, READ_BY_ID);
+  Object.assign(files, viewJoinFiles(family, upstreamId(OWN_ROLE), { listed, form, page }));
+  const exportsRole =
+    isParentFamily(family) || isBindFamily(family) || isLinkedListFamily(family) || isViewJoinFamily(family);
+  if (hasAnonymous(family) || exportsRole)
+    files['webrole.yml'] = [
+      ['anonymous', UPSTREAM_ANONYMOUS_ROLE, '\n  adx_anonymoususersrole: true'],
+      ...(exportsRole ? [[upstreamId(OWN_ROLE), UPSTREAM_ROLE, '']] : []),
+      ...SITE_ROLES.map(([n, name]) => [upstreamId(n), name, '']),
+    ]
+      .map(([id, name, more]) => `- adx_webroleid: ${id}\n  adx_name: ${name}${more}\n`)
+      .join('');
   for (const [name, source] of FORM_PAGES) Object.assign(files, page(name, source, true));
   for (const [name, source] of Object.entries(pages)) Object.assign(files, page(name, source, false));
   for (const [file, source] of Object.entries(files)) await fs.writeFile(path.join(directory, file), source);
@@ -1517,7 +1870,7 @@ function namedTables() {
  */
 export const upstreamFixtureOptions = (sourceDir, observed, family = 'global', named = false) => ({
   sourceDir,
-  observed,
+  observed: replaySettings(observed),
   watch: false,
   port: 0,
   initial: {
@@ -1598,6 +1951,7 @@ export async function openUpstreamSite({
   settings = {},
   pages = {},
   family,
+  dataModel,
   named,
   references = false,
   principals = false,
@@ -1616,13 +1970,62 @@ export async function openUpstreamSite({
   try {
     await writeUpstreamFixtureSite(directory, { settings, pages, family });
     const options = upstreamFixtureOptions(directory, observed, family, named);
-    if (family === 'views') {
+    const views = { views: JOINED_VIEWS }[family] ?? (isBelowFamily(family) ? BELOW_VIEWS : null);
+    if (views) {
       solution = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-views-'));
-      await writeViewSolution(solution);
+      const listedTables =
+        family === 'views' ? ['item', 'ref', 'case', 'acct', 'none'].map(upj) : views.map((view) => view.table);
+      await writeViewSolution(solution, views, listedTables, isBelowFamily(family) ? BELOW_RELATIONSHIPS : null);
       options.solutionRoots = [solution];
+    }
+    if (isBindFamily(family)) {
+      solution = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-binds-'));
+      await writeViewSolution(solution, [], [], BIND_RELATIONSHIPS);
+      options.solutionRoots = [solution];
+      options.dataModel = dataModel;
+    }
+    if (isLinkedListFamily(family)) {
+      solution = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-linked-'));
+      const listedTables = LINKED_LIST_VIEWS.map((view) => view.table);
+      await writeViewSolution(solution, LINKED_LIST_VIEWS, listedTables, LINKED_LIST_RELATIONSHIPS);
+      options.solutionRoots = [solution];
+      options.dataModel = dataModel;
+    }
+    if (isViewJoinFamily(family)) {
+      solution = await makeTemporaryDirectory(path.join(os.tmpdir(), 'mirage-replay-upstream-view-joins-'));
+      for (const [file, source] of Object.entries(viewJoinSolution())) {
+        await fs.mkdir(path.dirname(path.join(solution, file)), { recursive: true });
+        await fs.writeFile(path.join(solution, file), source);
+      }
+      options.solutionRoots = [solution];
+      options.dataModel = dataModel;
+    }
+    if (family === 'views') {
       addViewTables(options.initial.mappings, options.initial.tables);
       Object.assign(options.initial.simulator.componentSchemas, viewSchemas());
     }
+    if (family?.startsWith('names')) addNameTables(options.initial.mappings, options.initial.tables, family);
+    if (hasAnonymous(family)) {
+      options.dataModel = 'enhanced';
+      if (hasAreas(family)) addAreaTables(options.initial.mappings, options.initial.tables);
+      if (family === 'selects') addSelectTables(options.initial.mappings, options.initial.tables);
+    }
+    const visitors = {
+      everyone: [UPSTREAM_ROLE, UPSTREAM_ANONYMOUS_ROLE],
+      own: UPSTREAM_ROLE,
+      contacts: [ref(9001, 'contact', 'Invented visitor'), ref(9004, 'contact', 'Another visitor')],
+      accounts: [ref(9101, 'account', 'Invented account'), ref(9102, 'account', 'Another account')],
+    };
+    if (isJoinFamily(family)) addJoinFamily(options, family, visitors);
+    if (family === 'conditions') addConditionFamily(options, visitors);
+    if (family === 'refusals') {
+      options.dataModel = 'enhanced';
+      addRefusalFamily(options, visitors);
+    }
+    if (isParentFamily(family)) addParentFamily(options, family, visitors);
+    if (isBindFamily(family)) addBindFamily(options, visitors.contacts);
+    if (isLinkedListFamily(family)) addLinkedListFamily(options, visitors);
+    if (isViewJoinFamily(family)) addViewJoinFamily(options, visitors);
     // Privileges are named after the schema names, which the recorded tables wrote like their logical names.
     if (principals)
       for (const name of ['ctso_upparent', 'ctso_upchild'])
@@ -1685,9 +2088,11 @@ export async function openUpstreamSite({
     directory,
     cookie,
     close,
-    page: async (name, query = {}) =>
+    page: async (name, query = {}, { anonymous = false } = {}) =>
       answer(
-        await fetch(`${app.url}/${name}/?${new URLSearchParams(query)}`, { headers: { cookie, accept: 'text/html' } }),
+        await fetch(`${app.url}/${name}/?${typeof query === 'string' ? query : new URLSearchParams(query)}`, {
+          headers: { ...(anonymous ? {} : { cookie }), accept: 'text/html' },
+        }),
       ),
     portal: async (method, target, body, { anonymous = false } = {}) =>
       answer(
@@ -1729,6 +2134,8 @@ export async function openUpstreamSite({
         }),
       ),
     administrator: () => userId(ADMINISTRATOR),
+    // The default team of the business unit, which holds no role.
+    team: () => app.store.tableRows('team').find((team) => team.isdefault === true).teamid,
     member: () => userId(MEMBER),
     // One IOrganizationService call of a plug-in running as `user`; a fault is its error code and message.
     sdk: async (method, args, { user } = {}) => {

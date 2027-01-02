@@ -996,7 +996,7 @@ test('a start that fails writes no file and leaves the state as it is', async (t
   // A file of a user, which a start that succeeds brings to the present form.
   const own = path.join(root, 'own');
   await fs.mkdir(own);
-  await fs.writeFile(path.join(own, 'state.json'), JSON.stringify(initial()));
+  await fs.writeFile(path.join(own, 'state.json'), JSON.stringify({ ...initial(), version: undefined }));
   const none = path.join(root, 'none');
   await fs.mkdir(none);
   const busy = Number(new URL(running.url).port);

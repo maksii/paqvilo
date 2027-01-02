@@ -1,4 +1,4 @@
-import { cloneStateData } from './state-clone.mjs';
+import { clonePrivateState } from './state-clone.mjs';
 import {
   assignRecordValues,
   materializeRecord,
@@ -6,20 +6,10 @@ import {
   recordIdOf,
   restoreRecordRow,
 } from './record-tables.mjs';
-import { identityOf } from './object-identity.mjs';
 import { privateRecordEqual, privateRecordEqualAsync } from './record-clone.mjs';
-import {
-  partContainer,
-  partEquals,
-  isReadersContainer,
-  restorePartInPlace,
-  restorePartOnto,
-  untracked,
-  untrackedEntries,
-} from './state-tracking.mjs';
+import { isReadersContainer, untracked, untrackedEntries, untrackedMember } from './state-tracking.mjs';
 
-const cloneSection = (value) => cloneStateData(value, { forkTables: true });
-const sectionEqual = (left, right) => privateRecordEqual(left, right, { symbolFreeRight: true });
+const cloneSection = clonePrivateState;
 // As it was, to the order of its members: one that a call removed and added again stands at the end, which reads as
 // another text and gives the mappings another version.
 const sectionAsItWas = (now, saved) => privateRecordEqual(now, saved, { symbolFreeRight: true, ordered: true });
@@ -50,11 +40,13 @@ function tableRows(target, table) {
 }
 
 function restoreTransactionSections(transaction, target, restoreSection) {
-  const part = transaction.mappingsPart;
+  const { lazy } = transaction;
+  if (lazy) {
+    restoreLazySections(transaction, target, restoreSection);
+    return;
+  }
   for (const key of Object.keys(target))
-    if (key !== 'tables' && !(part && key === 'mappings') && !Object.hasOwn(transaction.metadata, key))
-      delete target[key];
-  if (part) restoreMappings(transaction, part, target, restoreSection);
+    if (key !== 'tables' && !Object.hasOwn(transaction.metadata, key)) delete target[key];
   for (const [key, value] of Object.entries(transaction.metadata)) {
     if (restoreSection && Object.hasOwn(target, key)) {
       if (!sectionAsItWas(target[key], value)) target[key] = restoreSection(target[key], value);
@@ -66,35 +58,20 @@ function restoreTransactionSections(transaction, target, restoreSection) {
   }
 }
 
-// The mappings a transaction recorded lazily (RowTransaction#mappingsPart): only the mappings it reached are restored.
-function restoreMappings(transaction, part, target, restoreSection) {
-  const current = Object.getOwnPropertyDescriptor(target, 'mappings')?.value,
-    container = current && typeof current === 'object' && !Array.isArray(current);
-  let restored;
-  if (target !== transaction.state && !isReadersContainer(current))
-    restored = restorePartOnto(part, container ? current : null, cloneSection);
-  else if (container) {
-    restorePartInPlace(part, current, { fresh: cloneSection, restoreMember: restoreSection });
-    return;
-  } else restored = partContainer(part, cloneSection);
-  Object.defineProperty(target, 'mappings', { value: restored, enumerable: true, configurable: true, writable: true });
+// The sections a transaction recorded lazily (RowTransaction#lazy): only what it reached is restored.
+function restoreLazySections({ lazy, state }, target, restoreSection) {
+  if (target === state || isReadersContainer(target)) lazy.restoreInto(target, { restoreMember: restoreSection });
+  else lazy.restoreOnto(target);
 }
 
 // How many rows an operation of the journal adds.
 const ROWS_ADDED = { insert: 1, delete: -1 };
 
-/** Undo entries retain only replaced rows. Metadata is small and captured
+/** Undo entries retain only replaced rows. The other sections are recorded
  * separately; table arrays and unchanged row bodies are never cloned.
  *
- * `reuse` (a transaction-level journal): a section copy that the previous journaled commit proved
- * deep-equal to the committed section (changes() compares every section anyway) is reused instead
- * of cloned again, while the store has committed nothing since and the section object is the same.
- * Mappings are nearly all of the section bytes, so ordinary row writes stop copying them per write.
- * The copy is single-use: a failed or promoted transaction leaves nothing to reuse. Like the journal,
- * this relies on sections changing only inside store transactions.
- *
- * While the store tracks its state for the running transaction (state-tracking.mjs), `mappings`, nearly all of
- * the section bytes, is not copied at all: `mappingsPart` copies a mapping when it is first handed out.
+ * While the store tracks its state for the running transaction (state-tracking.mjs), no section is copied up front:
+ * `lazy` copies a section, or one member of a large one, when it is first handed out. Otherwise `metadata` holds copies.
  *
  * What a rollback takes back: the row operations of the store (DataStore#insertRow, insertRowAt, mutateRow, writeRow,
  * removeRow), every section but `tables`, and a table that was added. No table is copied, so a table that is removed
@@ -103,32 +80,18 @@ const ROWS_ADDED = { insert: 1, delete: -1 };
  * rollback point of it first (DataStore#promoteRowTransaction), before a handler, a mutation observer or a CLR step
  * runs and when an SDK call begins inside it. */
 export class RowTransaction {
-  constructor(store, { reuse = false, state = store.state } = {}) {
+  constructor(store, { state = store.state } = {}) {
     this.store = store;
     this.state = state;
     this.undo = [];
     this.entries = [];
-    const cached = reuse ? store.sectionSnapshot : null;
-    if (reuse) store.sectionSnapshot = null;
-    const valid = cached?.state === identityOf(state) && cached.revision === store.revision;
-    const reused = {},
-      fresh = {};
     const tracker = store.stateTracker;
-    this.mappingsPart = tracker?.covers(state) ? tracker.part('mappings') : null;
-    for (const [key, value] of Object.entries(state)) {
-      if (key === 'tables' || (key === 'mappings' && this.mappingsPart)) continue;
-      const hit = valid ? cached.sections.get(key) : undefined;
-      if (hit && hit.value === value) reused[key] = hit.copy;
-      else fresh[key] = value;
-    }
-    const copies = cloneStateData(fresh, { forkTables: true });
-    // Keep the state's section order (rollback re-adds removed sections in this order).
-    this.metadata = Object.fromEntries(
-      Object.keys(state)
-        .filter((key) => key !== 'tables' && !(key === 'mappings' && this.mappingsPart))
-        .map((key) => [key, Object.hasOwn(reused, key) ? reused[key] : copies[key]]),
-    );
-    this.unchanged = new Set();
+    this.lazy = tracker?.covers(state) ? tracker.backup({ tables: false }) : null;
+    // The names of the sections, in the state's order (rollback re-adds removed sections in this order).
+    this.names = Object.keys(state).filter((key) => key !== 'tables');
+    this.metadata = this.lazy
+      ? {}
+      : clonePrivateState(Object.fromEntries(this.names.map((key) => [key, untrackedMember(state, key)])));
     this.changedSections = new Set();
     this.compared = false;
     this.tables = new Set(Object.keys(state.tables));
@@ -233,34 +196,45 @@ export class RowTransaction {
     // New tables may have been allocated before their first row operation.
     for (const table of Object.keys(this.state.tables)) if (!this.tables.has(table)) yield { op: 'table', table };
     for (const entry of this.entries) yield entry;
-    for (const key of Object.keys(this.metadata))
-      if (!Object.hasOwn(this.state, key)) yield { op: 'remove-section', key };
-    if (this.mappingsPart && !Object.hasOwn(this.state, 'mappings')) yield { op: 'remove-section', key: 'mappings' };
+    for (const key of this.#removedSections()) yield { op: 'remove-section', key };
     yield* this.sectionChanges(quantum);
     this.compared = true;
   }
-  /** The sections that differ from their copies, in state order; a section proven equal is remembered as unchanged. */
+  #removedSections() {
+    return this.names.filter((key) => !Object.hasOwn(this.state, key));
+  }
+  // What has to be compared to know whether section `key` changed: [now, before] pairs, or null when it certainly did.
+  #openPairs(key, value) {
+    return this.lazy ? this.lazy.openPairs(key, value) : [[value, this.metadata[key]]];
+  }
+  /** The sections that differ from their copies, in state order. */
   async *sectionChanges(quantum) {
-    for (const [key, value] of Object.entries(this.state)) {
+    for (const [key, value] of untrackedEntries(this.state)) {
       if (key === 'tables') continue;
-      if (key === 'mappings' && this.mappingsPart) {
-        if (partEquals(this.mappingsPart, value, sectionEqual)) continue;
-        this.changedSections.add(key);
-        yield { op: 'section', key, value: untracked(value) };
-        continue;
-      }
+      const pairs = this.#openPairs(key, value);
+      let equal = pairs !== null;
       // Section copies come from cloneStateData, which never defines symbol keys.
-      const equal = await privateRecordEqualAsync(value, this.metadata[key], {
-        quantum,
-        stats: this.comparison,
-        symbolFreeRight: true,
-      });
-      if (equal) this.unchanged.add(key);
-      else {
-        this.changedSections.add(key);
-        yield { op: 'section', key, value };
-      }
+      for (const [now, before] of pairs ?? [])
+        equal &&= await privateRecordEqualAsync(now, before, {
+          quantum,
+          stats: this.comparison,
+          symbolFreeRight: true,
+        });
+      if (equal) continue;
+      this.changedSections.add(key);
+      yield { op: 'section', key, value: untracked(value) };
     }
+  }
+  // Finds the sections that changed when the commit was not journaled: a store without a file, or with a plain JSON one.
+  #compareSections() {
+    for (const [key, value] of untrackedEntries(this.state)) {
+      if (key === 'tables') continue;
+      const equal = this.#openPairs(key, value)?.every(([now, before]) =>
+        privateRecordEqual(now, before, { symbolFreeRight: true }),
+      );
+      if (!equal) this.changedSections.add(key);
+    }
+    this.compared = true;
   }
   /** changes() as a list, without a second comparison once they were read; null when a table changed outside the journal. */
   async committedChanges() {
@@ -273,17 +247,20 @@ export class RowTransaction {
       this.entries.reduce((sum, entry) => sum + (entry.table === table ? (ROWS_ADDED[entry.op] ?? 0) : 0), 0);
     if (added.some((table) => current[table].length !== rowsOf(table))) return null;
     if ([...this.touchedTables()].some((table) => !named.has(table) && !added.includes(table))) return null;
-    const known = this.mappingsPart ? [...Object.keys(this.metadata), 'mappings'] : Object.keys(this.metadata);
     return [
       ...added.map((table) => ({ op: 'table', table })),
       ...this.entries,
-      ...known.filter((key) => !Object.hasOwn(this.state, key)).map((key) => ({ op: 'remove-section', key })),
-      ...[...this.changedSections].map((key) => ({ op: 'section', key, value: untracked(this.state[key]) })),
+      ...this.#removedSections().map((key) => ({ op: 'remove-section', key })),
+      ...[...this.changedSections].map((key) => ({
+        op: 'section',
+        key,
+        value: untracked(untrackedMember(this.state, key)),
+      })),
     ];
   }
   /** The value section `key` had when the transaction began, to read only; undefined when it had none. */
   sectionBefore(key) {
-    return key === 'mappings' && this.mappingsPart ? partContainer(this.mappingsPart, null) : this.metadata[key];
+    return this.lazy ? this.lazy.before(key) : this.metadata[key];
   }
   /**
    * Whether the mappings differ from those the transaction began on: what the comparison of the commit found, or, when
@@ -291,32 +268,25 @@ export class RowTransaction {
    */
   mappingsChanged() {
     if (this.compared) return this.changedSections.has('mappings');
-    const mappings = this.state.mappings;
-    if (this.mappingsPart) return !partEquals(this.mappingsPart, mappings, sectionEqual);
-    return !sectionEqual(mappings, this.metadata.mappings);
+    const { mappings } = this.state;
+    if (this.lazy) return !this.lazy.sameMembers('mappings', mappings);
+    return !privateRecordEqual(mappings, this.metadata.mappings, { symbolFreeRight: true });
   }
-  /** A finished savepoint is never rolled back again: its lazily recorded mappings stop collecting copies. */
+  /** A finished savepoint is never rolled back again: its lazily recorded sections stop collecting copies. */
   close() {
-    this.mappingsPart?.tracked.parts.delete(this.mappingsPart);
+    this.lazy?.close();
   }
   /**
-   * Whether the journal of this commit proves that it changed nothing but rows of `isData(table)` tables (and the row
-   * version counter): no mapping, choice, setting or other section.
+   * What the journal of this commit proves that it changed, as LazyBackup#difference (state-tracking.mjs): the tables and
+   * the other sections, without the row version counter. null when it proves nothing.
    */
-  changedOnlyRows(isData) {
-    if (!this.compared || this.promoted) return false;
-    if (Object.keys(this.metadata).some((key) => !Object.hasOwn(this.state, key))) return false;
-    return (
-      [...this.changedSections].every((key) => key === 'rowVersion') &&
-      [...this.touchedTables()].every((table) => isData(table))
-    );
-  }
-  /** After a fully compared commit: the section copies proven equal to the committed sections. */
-  reusableSections() {
-    if (!this.compared || this.promoted) return null;
+  difference() {
+    if (this.promoted || this.#removedSections().length) return null;
+    if (!this.compared) this.#compareSections();
     return {
-      state: identityOf(this.state),
-      sections: new Map([...this.unchanged].map((key) => [key, { value: this.state[key], copy: this.metadata[key] }])),
+      tables: this.touchedTables(),
+      sections: new Set([...this.changedSections].filter((key) => key !== 'rowVersion')),
+      before: (key) => this.sectionBefore(key),
     };
   }
   /**

@@ -447,7 +447,11 @@ async function catalogueDrafts(t, personal, processEnv = {}) {
   const work = await temporary(t);
   const file = path.join(work, 'paqvilo.config.yml'),
     local = path.join(work, 'paqvilo.config.local.yml');
-  const dev = { url: 'http://127.0.0.1:8787', deploymentProfile: 'demo' };
+  const dev = {
+    url: 'http://127.0.0.1:8787',
+    deploymentProfile: 'demo',
+    expectedBranch: { '*': 'main', scripts: 'stable' },
+  };
   const site = { source: '.', defaultEnv: 'dev', environments: { dev } };
   await fs.writeFile(file, YAML.stringify({ sites: { portal: site } }));
   if (personal) await fs.writeFile(local, YAML.stringify(personal));
@@ -505,9 +509,10 @@ test('Live environments keeps a conflicting draft separate from newer file edits
   assert.equal((await read()).sourceRoot, 'unsaved');
 });
 
-test('Live environments renames keep the original deployment profile in its own settings file', async (t) => {
+test('Live environments renames keep the deployment profile and expected branch in their own settings file', async (t) => {
+  const localEnvironment = { url: 'http://127.0.0.1:8789', deploymentProfile: 'private', expectedBranch: 'dev' };
   const personal = {
-    sites: { portal: { environments: { local: { url: 'http://127.0.0.1:8789', deploymentProfile: 'private' } } } },
+    sites: { portal: { environments: { local: localEnvironment } } },
   };
   const { page, show, site, read, local } = await catalogueDrafts(t, personal);
   const environments = await show('environments');
@@ -516,6 +521,7 @@ test('Live environments renames keep the original deployment profile in its own 
   await saveForm(page, environments);
   const saved = (await read()).sites.portal;
   assert.equal(saved.environments.renamed.deploymentProfile, site.environments.dev.deploymentProfile);
+  assert.deepEqual(saved.environments.renamed.expectedBranch, site.environments.dev.expectedBranch);
   assert.deepEqual(Object.keys(saved.environments), ['renamed']);
   const inherited = environments.locator('.environment-editor').last();
   assert.equal(await inherited.locator('[name=env-id]').isEditable(), false);

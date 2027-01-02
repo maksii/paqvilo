@@ -843,6 +843,31 @@ export function activityRelationshipTemplates() {
   return activityTemplates;
 }
 
+/**
+ * The one-to-many relationship a form's subgrid names to a system table, where no source declares it: one the table
+ * reference documents (Contact_Annotation, Account_Tasks), or one that a table with activities gets for each activity
+ * table (x_order_Tasks). null for any other name.
+ */
+export function systemSubgridRelationship({ table, idColumn, relationship, target }) {
+  const name = String(relationship ?? '').toLowerCase();
+  const rel = standardRelationship(name);
+  if (rel?.type === 'one-to-many' && rel.referencedEntity === table && rel.referencingEntity === target)
+    return subgridSide(target, rel.referencedAttribute, rel.referencingAttribute, rel.schemaName);
+  const activity = activityRelationshipTemplates().find(
+    (template) => template.activity === target && name === `${table}_${template.suffix}`.toLowerCase(),
+  );
+  return activity ? subgridSide(target, idColumn, activity.attribute, relationship) : null;
+}
+
+const subgridSide = (entity, from, to, schemaName) => ({
+  entity,
+  from,
+  to,
+  many: true,
+  schemaName,
+  type: 'one-to-many',
+});
+
 // Standard navigations per store mappings object and table. They follow which of the related tables are mapped and nothing
 // else of the state, so each entry keeps the tables its derivation asked about with each answer, and is rebuilt once an
 // answer differs: a table added, dropped or left without a mapping, also when as many tables are mapped as before.
@@ -875,7 +900,8 @@ function standardNavsOf(store, name) {
 }
 
 // Learn, Role and RoleTemplate table references. The security seed supplies roletemplate outside the standard
-// file. Read both navigations at query time so a saved mapping from an earlier release also gets them.
+// file. Both navigations are added at query time, as every standard one: a stored one would show on the portal paths, which
+// read the relationships of the mapping only.
 const ROLE_TEMPLATE_ROLES = {
   schemaName: 'role_template_roles',
   referencedEntity: 'roletemplate',

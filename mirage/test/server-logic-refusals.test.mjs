@@ -20,9 +20,7 @@ const POST = "function post(){Server.Logger.Log('ran');return JSON.stringify({ra
 const WORD = "function get(){\n  var bag={a:1};\n  delete bag.a;\n  return JSON.stringify({ran:'get'});\n}";
 
 /** Server logics as { name, code, roles, inactive, solution }; `solution` adds an active copy in a Solution folder. */
-async function site(t, logics, { serverLogicResponse = 'hosted', page = '', serverLogicTimeoutMs } = {}) {
-  // null leaves the setting out, so the default applies.
-  const observed = serverLogicResponse && { serverLogicResponse };
+async function site(t, logics, { page = '', serverLogicTimeoutMs } = {}) {
   const dir = await makeTemporaryDirectory(path.join(os.tmpdir(), 'server-logic-refusals-'));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const files = {
@@ -63,7 +61,6 @@ async function site(t, logics, { serverLogicResponse = 'hosted', page = '', serv
       solutionRoots: [path.join(dir, 'solution')],
       port: 0,
       watch: false,
-      ...(observed ? { observed } : {}),
       ...(serverLogicTimeoutMs ? { serverLogicTimeoutMs } : {}),
       initial: {
         version: 1,
@@ -143,16 +140,14 @@ test('a deactivated server logic answers as an unknown name, also with an active
 });
 
 test('HEAD and OPTIONS answer 406 with no body and no content type', async (t) => {
-  for (const serverLogicResponse of ['hosted', 'local']) {
-    const { call, findings } = await site(t, [{ name: 'x_logic' }], { serverLogicResponse });
-    for (const method of ['HEAD', 'OPTIONS']) {
-      const answer = await call(method, 'x_logic');
-      assert.equal(answer.status, 406, `${method} ${serverLogicResponse}`);
-      assert.equal(answer.text, '');
-      assert.equal(answer.headers.get('content-type'), null);
-    }
-    assert.deepEqual(await findings('SERVER_LOGIC_LOG'), []);
+  const { call, findings } = await site(t, [{ name: 'x_logic' }]);
+  for (const method of ['HEAD', 'OPTIONS']) {
+    const answer = await call(method, 'x_logic');
+    assert.equal(answer.status, 406, method);
+    assert.equal(answer.text, '');
+    assert.equal(answer.headers.get('content-type'), null);
   }
+  assert.deepEqual(await findings('SERVER_LOGIC_LOG'), []);
 });
 
 test('a file with a syntax error or the delete operator answers 400, and the same file without the operator runs', async (t) => {
@@ -203,14 +198,12 @@ test('the serverlogic tag gives the recorded success and status code, and the pa
     { name: 'x_syntax', code: "function get(){return JSON.stringify({ran:'get'};}" },
     { name: 'x_word', code: WORD },
   ];
-  for (const serverLogicResponse of ['hosted', 'local']) {
-    const { app, findings } = await site(t, logics, { page, serverLogicResponse });
-    const response = await fetch(app.url);
-    assert.equal(response.status, 200);
-    assert.equal(await response.text(), [...calls.map(([, printed]) => printed), 'end\r\n'].join('\n'));
-    // Only the two calls that succeed ran.
-    assert.equal((await findings('SERVER_LOGIC_LOG')).length, 2);
-  }
+  const { app, findings } = await site(t, logics, { page });
+  const response = await fetch(app.url);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), [...calls.map(([, printed]) => printed), 'end\r\n'].join('\n'));
+  // Only the two calls that succeed ran.
+  assert.equal((await findings('SERVER_LOGIC_LOG')).length, 2);
 });
 
 // @test-kind observation: paqvilo-developer online-behaviour-parity list-zt-other section 2, two agreeing runs
@@ -224,18 +217,14 @@ test('data of a serverlogic tag is an object: it prints nothing and a text filte
   );
 });
 
-// @test-kind contract: hosted is the default of observed.serverLogicResponse, and what its answer leaves out is a finding with the name of the server logic
-test('without a setting the hosted envelope answers, and each reason it leaves out is a finding', async (t) => {
-  const { app, call, findings } = await site(
-    t,
-    [
-      { name: 'x_logic' },
-      { name: 'x_off', inactive: true },
-      { name: 'x_fail', code: "function get(){throw new Error('invented reason');}" },
-      { name: 'x_unset' },
-    ],
-    { serverLogicResponse: null },
-  );
+// @test-kind contract: what the hosted envelope leaves out is a finding with the name of the server logic
+test('the hosted envelope answers, and each reason it leaves out is a finding', async (t) => {
+  const { app, call, findings } = await site(t, [
+    { name: 'x_logic' },
+    { name: 'x_off', inactive: true },
+    { name: 'x_fail', code: "function get(){throw new Error('invented reason');}" },
+    { name: 'x_unset' },
+  ]);
   const configure = async (route, method, body) => {
     const response = await fetch(`${app.url}/__sim/api/${route}`, {
       method,
@@ -285,7 +274,6 @@ test('without a setting the hosted envelope answers, and each reason it leaves o
 // @test-kind contract: the hosted text names the limit of the site, and the finding the local limit that ended the run
 test('a server logic that reaches the local time limit names that limit in a finding', async (t) => {
   const { call, findings } = await site(t, [{ name: 'x_slow', code: 'function get(){for(;;){}}' }], {
-    serverLogicResponse: null,
     serverLogicTimeoutMs: 100,
   });
   const text = 'Script execution timed out after 120 seconds';
@@ -297,7 +285,7 @@ test('a server logic that reaches the local time limit names that limit in a fin
 
 // @test-kind contract: a local limit is no hosted answer: live mode neither runs nor forwards a call and says so
 test('in live mode a server logic answers 501 with the reason in the hosted envelope and does not run', async (t) => {
-  const { app, call, findings } = await site(t, [{ name: 'x_logic' }], { serverLogicResponse: null });
+  const { app, call, findings } = await site(t, [{ name: 'x_logic' }]);
   const patched = await fetch(`${app.url}/__sim/api/config`, {
     method: 'PATCH',
     headers: { 'content-type': 'application/json', 'x-sim-csrf': app.csrf },
@@ -314,38 +302,12 @@ test('in live mode a server logic answers 501 with the reason in the hosted enve
   assert.deepEqual(await findings('SERVER_LOGIC_LOG'), []);
 });
 
-// @test-kind security: a method that names no server logic function never runs one, in both response modes
+// @test-kind security: a method that names no server logic function never runs one
 test('a method outside GET, POST, PUT, PATCH and DELETE is refused and runs nothing', async (t) => {
   const code = `${GET}\nfunction purge(){Server.Logger.Log('ran');return 'purged';}`;
-  for (const serverLogicResponse of ['hosted', 'local']) {
-    const { call, findings } = await site(t, [{ name: 'x_logic', code }], { serverLogicResponse });
-    assert.equal((await call('PURGE', 'x_logic')).status, 405, serverLogicResponse);
-    assert.deepEqual(await findings('SERVER_LOGIC_LOG'), []);
-  }
-});
-
-// @test-kind contract: the local response mode keeps its own envelope and says why; who may call and what runs is the same
-test('the local response mode refuses the same calls in its own envelope', async (t) => {
-  const { call } = await site(
-    t,
-    [
-      { name: 'x_none', roles: [] },
-      { name: 'x_word', code: WORD },
-    ],
-    {
-      serverLogicResponse: 'local',
-    },
-  );
-  const denied = await call('GET', 'x_none');
-  assert.equal(denied.status, 403);
-  assert.deepEqual(denied.body.error, {
-    code: 'Forbidden',
-    message: 'User does not have permissions to invoke Server Logic',
-  });
-  const refused = await call('GET', 'x_word');
-  assert.equal(refused.status, 500);
-  assert.equal(refused.body.error.code, 'ServerLogicFailed');
-  assert.match(refused.body.error.message, /delete operator \(x_word\.js, line 3\)/);
+  const { call, findings } = await site(t, [{ name: 'x_logic', code }]);
+  assert.equal((await call('PURGE', 'x_logic')).status, 405);
+  assert.deepEqual(await findings('SERVER_LOGIC_LOG'), []);
 });
 
 // @test-kind contract: only the operator counts, not a text, a comment or a name that spells the word

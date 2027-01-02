@@ -81,13 +81,10 @@ sites:
   const byConfig = await run(fx.dir, 'analyze', config, '--site', 'selected', '--json');
   assert.equal(byConfig.status, 0, byConfig.stdout + byConfig.stderr);
   const expected = JSON.parse(byConfig.stdout).reports[0].analysis.coverage;
-  for (const [kind, link] of [
-    ['dataverse-api', 'extends'],
-    ['model-driven', 'catalogue'],
-  ]) {
+  for (const kind of ['dataverse-api', 'model-driven']) {
     fx.write(
       'launch/project.yml',
-      `version: 2\n${link}: ../settings/catalogue.yml\nsite: selected\nruntime: { kind: ${kind} }\n`,
+      `version: 2\nextends: ../settings/catalogue.yml\nsite: selected\nruntime: { kind: ${kind} }\n`,
     );
     const before = fs.readdirSync(fx.dir, { recursive: true }).sort();
     const result = await analyze();

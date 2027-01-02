@@ -11,10 +11,12 @@ import {
   bootstrapProject,
   loadProjectConfig,
   observedConfig,
+  observedForProfile,
   projectOrigin,
   projectStateFile,
   projectSummary,
 } from '../lib/project-config.mjs';
+import { resolvePluginSourcePath } from '../lib/solution-plugin-metadata.mjs';
 import { makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -461,6 +463,36 @@ test('project serve exposes the resolved project and falls back to the default r
   }
 });
 
+test('project plug-in mappings resolve beside the project file for each portal profile chain', async (t) => {
+  const root = await workspace(t);
+  const file = path.join(root, 'mirage.project.yml');
+  await fs.mkdir(path.join(root, 'plugins'));
+  await fs.writeFile(path.join(root, 'plugins', 'B.cs'), '');
+  await fs.writeFile(path.join(root, 'B.cs'), '');
+  await fs.writeFile(
+    file,
+    `version: 2
+deploymentProfiles: { default: qa, profiles: { dev: {}, qa: { extends: dev } } }
+observed:
+  profiles:
+    dev: { pluginSources: { Example.Plugin: { root: ./plugins, path: A.cs } } }
+    qa: { pluginSources: { Example.Plugin: { path: B.cs } } }
+portals:
+  - path: portals/catalog
+  - path: portals/forms
+    deploymentProfiles: { default: qa, profiles: { dev: {}, qa: {} } }
+`,
+  );
+  const project = await loadProjectConfig(file);
+  const mappedFile = async (portal) => {
+    const config = portal.deploymentProfiles;
+    const observed = observedForProfile(portal.observed ?? project.observed, config, config.default);
+    return resolvePluginSourcePath(observed.pluginSources['Example.Plugin'], portal.sourceDir);
+  };
+  assert.equal(await mappedFile(project.portals[0]), path.join(root, 'plugins', 'B.cs'));
+  assert.equal(await mappedFile(project.portals[1]), path.join(root, 'B.cs'));
+});
+
 test('portals record observed site behaviour; observations are validated', async (t) => {
   const root = await workspace(t);
   const file = path.join(root, 'mirage.project.json');
@@ -504,14 +536,14 @@ test('portals record observed site behaviour; observations are validated', async
     () => observedConfig({ anonymousDataAccess: 'open', evidence: 'e' }),
     /observed\.anonymousDataAccess must be allowed or blocked/,
   );
-  assert.deepEqual(observedConfig({ redirect301: 'temporary', evidence: 'fixture/redirect-wire.json' }), {
-    redirect301: 'temporary',
+  assert.deepEqual(observedConfig({ customErrors: 'disabled', evidence: 'fixture/error-page.json' }), {
+    customErrors: 'disabled',
   });
   assert.throws(
-    () => observedConfig({ redirect301: 'permanent', evidence: 'e' }),
-    /observed\.redirect301 must be configured or temporary/,
+    () => observedConfig({ customErrors: 'off', evidence: 'e' }),
+    /observed\.customErrors must be enabled or disabled/,
   );
-  assert.deepEqual(observedConfig({ redirect301: 'temporary' }), { redirect301: 'temporary' });
+  assert.deepEqual(observedConfig({ customErrors: 'disabled' }), { customErrors: 'disabled' });
   assert.deepEqual(observedConfig({ webApiInnerError: 'all-errors' }), { webApiInnerError: 'all-errors' });
   // The Web API wildcard exemption (Webapi/<table>/fields = "*") is an observation too.
   assert.deepEqual(observedConfig({ webApiWildcard: 'exempt', evidence: 'fixture/reports/wildcard.json' }), {
@@ -555,53 +587,19 @@ test('portals record observed site behaviour; observations are validated', async
       headers: { webApi: { 'Cache-Control': 'no-cache, no-store, must-revalidate' } },
       webApiCdsErrorMessage: 'Common Data Service error occurred.',
       webApiAntiForgery: 'decryption-401',
-      webApiReferenceErrors: 'unexpected',
       evidence: 'loopback-fixture',
     }),
     {
       headers: { webApi: { 'cache-control': 'no-cache, no-store, must-revalidate' } },
       webApiCdsErrorMessage: 'Common Data Service error occurred.',
       webApiAntiForgery: 'decryption-401',
-      webApiReferenceErrors: 'unexpected',
     },
   );
   assert.throws(() => observedConfig({ webApiAntiForgery: 'any', evidence: 'e' }), /observed.webApiAntiForgery/);
-  assert.equal(observedConfig({ webApiReferenceErrors: 'unexpected' }).webApiReferenceErrors, 'unexpected');
-  assert.equal(observedConfig({ webApiInvalidDate: 'crm-minimum' }).webApiInvalidDate, 'crm-minimum');
-  assert.equal(
-    observedConfig({ webApiInvalidDate: 'crm-minimum', evidence: 'loopback' }).webApiInvalidDate,
-    'crm-minimum',
-  );
-  assert.equal(observedConfig({ liquidDecimalStringMultiply: 'convert' }).liquidDecimalStringMultiply, 'convert');
-  assert.equal(
-    observedConfig({ liquidDecimalStringMultiply: 'convert', evidence: 'loopback/math.json' })
-      .liquidDecimalStringMultiply,
-    'convert',
-  );
-  assert.throws(
-    () => observedConfig({ liquidDecimalStringMultiply: 'coerce', evidence: 'loopback' }),
-    /liquidDecimalStringMultiply must be dotliquid or convert/,
-  );
-  assert.equal(observedConfig({ liquidTimesDispatch: 'observed' }).liquidTimesDispatch, 'observed');
-  assert.equal(
-    observedConfig({ liquidTimesDispatch: 'observed', evidence: 'loopback/dispatch.json' }).liquidTimesDispatch,
-    'observed',
-  );
-  assert.throws(
-    () => observedConfig({ liquidTimesDispatch: 'any', evidence: 'loopback' }),
-    /liquidTimesDispatch must be dotliquid or observed/,
-  );
   for (const [key, value] of Object.entries({
-    siteMarkerRedirect: 'null-reference',
-    webTemplateResponseNewline: 'crlf',
     webFileMimeCharset: 'source',
-    liquidFilterErrors: 'observed',
-    liquidFilterRegistration: 'observed',
-    liquidServiceTags: 'observed',
     liquidObjectCompatibility: 'observed',
-    liquidHtmlVoidSerialization: 'html',
     liquidHtmlSafeInput: 'observed',
-    liquidPathAndQueryFragment: 'query',
     liquidRuntimeCompatibility: 'observed',
     liquidEditableMetadata: 'observed',
     liquidMissingData: 'empty',
@@ -728,6 +726,9 @@ defaults:
     pluginAssemblyBuilds: builds
     pluginSandboxAssemblies: sandbox
     uploadedAssemblies: placeholder
+    observed:
+      pluginSources:
+        Example.Plugin: { root: ./plugins, path: A.cs }
     deploymentProfiles:
       default: sample
       profiles:
@@ -751,6 +752,7 @@ sites:
   assert.equal(project.pluginAssemblyBuilds, path.join(root, 'builds'));
   assert.equal(project.pluginSandboxAssemblies, path.join(root, 'sandbox'));
   assert.equal(project.uploadedAssemblies, 'placeholder');
+  assert.equal(project.observed.pluginSources['Example.Plugin'].root, path.join(root, 'solutions/plugins'));
   assert.equal(project.dataverse.enabled, true);
   assert.equal(
     project.deploymentProfiles.profiles.sample.environmentVariables,
@@ -759,12 +761,21 @@ sites:
   assert.deepEqual(project.dataPacks, [{ id: 'suite', module: path.join(root, 'pack.mjs') }]);
   await fs.writeFile(
     projectFile,
-    'version: 2\ncatalogue: ../paqvilo.config.yml\nsite: other\npluginSandboxAssemblies: local\ndataPacks: []',
+    `version: 2
+extends: ../paqvilo.config.yml
+site: other
+pluginSandboxAssemblies: local
+dataPacks: []
+observed:
+  profiles:
+    sample: { pluginSources: { Example.Plugin: { root: ./plugins, path: B.cs } } }
+`,
   );
   const other = await loadProjectConfig(projectFile);
   assert.equal(other.runtime.kind, 'model-driven');
   assert.equal(other.pluginAssemblyBuilds, path.join(root, 'other'));
   assert.equal(other.pluginSandboxAssemblies, path.join(root, 'portals/local'));
+  assert.equal(other.observed.profiles.sample.pluginSources['Example.Plugin'].root, path.join(root, 'portals/plugins'));
   assert.deepEqual(other.dataPacks, []);
   const alternate = path.join(root, 'other');
   await fs.mkdir(path.join(alternate, 'base'), { recursive: true });
@@ -785,6 +796,21 @@ sites:
   assert.deepEqual(JSON.parse(result.stdout), [path.join(alternate, 'base')]);
   await fs.writeFile(projectFile, 'version: 2\nextends: ../paqvilo.config.yml\nsite: unknown');
   await assert.rejects(loadProjectConfig(projectFile), /unknown site/i);
+});
+
+// @test-kind contract: the removed key is refused in every version, also in version 1, which ignores unknown keys, and in the personal file; the message names the key to use (docs/configuration.md)
+test('a project that uses the removed catalogue key is told to rename it to extends', async (t) => {
+  const root = await workspace(t);
+  const file = path.join(root, 'api.yml');
+  const removed = (place) =>
+    `Project file ${file}: The project key 'catalogue'${place} was removed: rename it to 'extends' and keep its value.`;
+  for (const version of [1, 2]) {
+    await fs.writeFile(file, `version: ${version}\ncatalogue: ./paqvilo.config.yml\n`);
+    await assert.rejects(loadProjectConfig(file), { message: removed('') });
+  }
+  await fs.writeFile(file, 'version: 2\nruntime: { kind: dataverse-api }\n');
+  await fs.writeFile(path.join(root, 'api.local.yml'), 'catalogue: ./paqvilo.config.yml\n');
+  await assert.rejects(loadProjectConfig(file), { message: removed(' in api.local.yml') });
 });
 
 test('mirage start applies the inherited deployment profile and the final forwarded preset and state', async (t) => {

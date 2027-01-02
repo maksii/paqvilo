@@ -39,11 +39,8 @@ function joinedLinks(items, limit) {
   return total;
 }
 
-/**
- * `limit` names what counts as a join (observed.dataverseExpandLimit); `maxJoins` is the join limit of the organization,
- * which holds for the joined query as for FetchXML. As there, the refusal names the first join over the limit.
- */
-export function assertExpandSize(items, starred, limit = 'root', maxJoins = MAX_LOOKUP_LINKS) {
+// The collections of one $expand, those of a `*` included.
+function assertCollectionCount(items, starred) {
   const collections = items.filter((item) => item.many && !item.ref);
   const named = new Set(items.map((item) => item.navigation));
   const names = [
@@ -54,15 +51,26 @@ export function assertExpandSize(items, starred, limit = 'root', maxJoins = MAX_
     throw invalid(
       `Limit of number of '${MAX_COLLECTIONS}' properties allowed for $expand on one-to-many/many-to-many relationship exceeded at property ${names[MAX_COLLECTIONS]}.`,
     );
-  if (limit === 'joined') {
-    if (joinedLinks(items, maxJoins) > maxJoins)
-      throw new DataError(
-        `Number of link entity: ${maxJoins + 1} exceed limit ${maxJoins}. isReport=False.`,
-        400,
-        'InvalidRequest',
-        { innerCode: '0x8004430d' },
-      );
-  } else if (items.length - collections.length > MAX_LOOKUP_LINKS)
+  return collections.length;
+}
+
+/**
+ * The size of the $expand of a collection read. `maxJoins` is the join limit of the organization, which holds for the
+ * joined query as for FetchXML. As there, the refusal names the first join over the limit.
+ */
+export function assertExpandSize(items, starred, maxJoins) {
+  assertCollectionCount(items, starred);
+  if (joinedLinks(items, maxJoins) > maxJoins)
+    throw new DataError(
+      `Number of link entity: ${maxJoins + 1} exceed limit ${maxJoins}. isReport=False.`,
+      400,
+      'InvalidRequest',
+      { innerCode: '0x8004430d' },
+    );
+}
+
+function assertRootExpandSize(items) {
+  if (items.length - assertCollectionCount(items) > MAX_LOOKUP_LINKS)
     throw new DataError('The number of root lookup expansions exceeded the limit of 15.', 400, 'InvalidRequest', {
       innerCode: '0x80040203',
     });
@@ -81,7 +89,7 @@ export function assertExpand(
   { limited = false, counted = true } = {},
 ) {
   if (counted && !single && items.length > MAX_COLLECTIONS)
-    assertExpandSize(
+    assertRootExpandSize(
       items.map(({ navigation, ref }) => ({
         navigation,
         ref,

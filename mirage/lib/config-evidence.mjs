@@ -16,10 +16,17 @@ const entryPlaces = (map, at) =>
         .map(([id]) => `${at}.${id}`)
     : [];
 
+const observedEntryPlaces = (observed, at) =>
+  OBSERVED_ENTRIES.flatMap((name) => entryPlaces(observed?.[name], `${at}.${name}`));
+
 function settingPlaces({ observed, platform, connections }, prefix = '') {
   return [
     ...(hasEvidence(observed) ? [`${prefix}observed`] : []),
-    ...OBSERVED_ENTRIES.flatMap((name) => entryPlaces(observed?.[name], `${prefix}observed.${name}`)),
+    ...observedEntryPlaces(observed, `${prefix}observed`),
+    ...entryPlaces(observed?.profiles, `${prefix}observed.profiles`),
+    ...Object.entries(isMap(observed?.profiles) ? observed.profiles : {}).flatMap(([id, values]) =>
+      observedEntryPlaces(values, `${prefix}observed.profiles.${id}`),
+    ),
     ...(hasEvidence(platform) ? [`${prefix}platform`] : []),
     ...entryPlaces(connections, `${prefix}connections`),
   ];

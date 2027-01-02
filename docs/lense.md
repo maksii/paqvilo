@@ -185,6 +185,10 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   Lense only and source diagnostics stay warnings; each site line names all three states. Duplicate exported YAML keys
   fail Sources. `--lint-profiles` also scans every exported `deployment-profiles` directory for JSON/YAML syntax errors
   (`profileDiagnostics`: file, parser code, line, column, bound flag); these are warnings.
+- `doctor` names the .NET SDK of a site that needs one: with `dotnetBuilds`, with `pluginAssemblyBuilds` and
+  `pluginAssemblySources`, or with `connectorScripts`. `mirage.dotnetSdk` in `--json` has `ok`, `version`, `command`, `root`,
+  `minimumMajor` and `neededBy`. Without an SDK it has a `reason`, and the report has a warning that says what to do.
+- `doctor --strict` also exits 1 for a source checkout on another branch, for an environment that names an undeclared deployment profile, for a deployment profile that is not compared (with `--mirage`) and for a stale [accepted finding](../mirage/docs/accepted-findings.md). Other warnings do not change the exit code.
 - `doctor`, `audit` and `list` take `--summary`, and `doctor` takes `--min-severity`
   ([findings](cli.md#findings)).
 - `dev --no-overrides` shows the environment as served, for reference captures. `--scope changed` overlays only files
@@ -228,9 +232,15 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   unresolved or duplicated setting reports nothing.
 - `analyze` reports `PP-API-005` (warning) when a `Webapi/<table>/fields` list names a navigation property that the
   site's page code binds only in another letter case, such as `x_region` for `"x_Region@odata.bind"`: the portal compares
-  the list case-sensitively with the name as sent and refuses the write with 403 `90040101`. A name that any list of the
-  site holds exactly, a name built at run time, a table that takes its columns from a view and a site with an unresolved
-  list report nothing.
+  the list case-sensitively with the name as sent and refuses the write with 403 `90040101`. A binding counts only for
+  the table that its request addresses. Where the code does not show the table, the binding counts for every list, unless
+  the site has an unresolved list or the code sends the listed form to that table. A name that any list of the site holds
+  exactly, a name built at run time and a table that takes its columns from a view report nothing. A name that is put
+  together from literals and constants, such as ``[`${column}@odata.bind`]``, counts like a written one.
+- `analyze` reports `PP-API-006` (warning) when page code names a column that the field list of its table does not name
+  ([Web API field lists](static-analysis.md#web-api-field-lists)), one finding for each table. One that a correction
+  resolves locally is marked and does not count for `--fail-on`. A finding in
+  [code that nothing uses](static-analysis.md#code-that-nothing-uses) is marked and does not count either.
 - `analyze` reports the Power Pages limits of a PCF manifest: a required `uses-feature` (`APP-PCF-013`, warning), a
   declared Device capture, location, barcode or file API or Utility (`APP-PCF-014`), a bound type outside the Power
   Pages field types (`APP-PCF-015`; a type group passes when one of its types is supported), more than one bound
@@ -254,7 +264,12 @@ individual outcomes, and evidence paths. Configured form script kinds that the p
   temporary copy (kept when `PAQVILO_KEEP_TEMP` is set). A second signal is absorbed; a third writes
   `Forced exit: cleanup did not finish.` and exits 130 (SIGINT) or 143 (SIGTERM).
 - `mirage start` refuses settings that differ from a live runtime owning the same state file, naming its pid and file;
-  stop it or pass `--state <other file>`. A runtime recorded on another host (Windows and WSL, or runners sharing a
+  stop it or pass `--state <other file>`. Every setting that the runtime reads counts as it acts: a deployment profile
+  with all it inherits, `observed` included, and the environment with its reference origin. Naming the environment that the
+  running one took by default is no difference, and naming another one is. Another name for a parent
+  profile with the same values changes nothing, unless the site has `corrections`, which can select a profile by that
+  name. A runtime that an earlier version of Paqvilo started is not reused after an update: stop it once, then start
+  again. Its saved state stays. When the record of a runtime does not say with which settings it runs, the refusal says so. A runtime recorded on another host (Windows and WSL, or runners sharing a
   checkout) is never listed, selected, pruned or signalled here, and a start on its state file is refused; when that
   host no longer runs it, delete its entry from the ownership file the message names. `mirage stop` exits 2 only for a
   selected runtime of this host it could not verify or that still runs after `--timeout`. `mirage status` and `mirage stop` select runtimes by the
@@ -755,7 +770,8 @@ Returns `sessions` (`id`, `pid`, `site`, `environment`, `startedAt`, `portalOrig
 
 Returns the session (without token), readiness, browser scope, access counts, debugger port, baseline, Git state,
 `served` (files the opened pages show in [another version](#a-checkout-ahead-of-the-portal-or-behind-it) than the
-baseline, with the refs that explain them), overlay, pages and truncation flags. While the tab is away from the portal
+baseline, with the refs that explain them), overlay, pages and truncation flags. `corrections` says how many
+[local corrections](../mirage/docs/corrections.md#boundaries) the site has; Lense applies none on a hosted site. While the tab is away from the portal
 origin (for example on the sign-in page) `pages` is empty, `access.externalTabCount` counts the tab and page routes for
 it answer `404 page_not_found`. A [model-driven](model-driven-actions.md#targets-and-agent-sessions) session instead
 reports `inspection.suspended: true` and answers `409 session_suspended`. A model-driven status has no access counts,

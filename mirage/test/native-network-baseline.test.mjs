@@ -1,9 +1,12 @@
+// @test-kind contract: a native font 404 counts as expected only with an observation that still matches the sources and captured files
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { createSimulator, initialState } from '../api.mjs';
+import { importPortal } from '../lib/importer.mjs';
 import { AssetCache } from '../lib/asset-cache.mjs';
 import { captureRichTextConfiguration } from '../lib/richtext-config.mjs';
 import { sourceFingerprint } from '../lib/evidence.mjs';
@@ -24,7 +27,7 @@ async function fixture(t) {
       file,
       url: '/configuration.js',
       name: 'configuration.js',
-      metadata: { adx_filename: 'sample_eafRTEConfiguration.js' },
+      metadata: { adx_filename: 'sample_RTEConfiguration.js' },
     },
     portal = { sourceDir, webFiles: [resource] },
     origin = 'https://portal.example.test';
@@ -43,7 +46,7 @@ async function fixture(t) {
         body: observed,
       }),
     },
-    { portal, resource, configUrl: '/WebResources/sample_eafRTEConfiguration.js' },
+    { portal, resource, configUrl: '/WebResources/sample_RTEConfiguration.js' },
   );
   const css = Buffer.from(`@font-face {font-family:'CRMMDL2';src:url("${font}") format('woff')}`);
   await cache.capture([skin], {
@@ -268,4 +271,79 @@ test('malformed observations, wrong origins, stale hashes and unpaired native ab
     valid: true,
   });
   assert.equal(forged.expectedNativeFailures.length, 0);
+});
+
+test('the address of a running runtime replaces the cache object, and what it serves decides', async (t) => {
+  const f = await fixture(t);
+  await fs.writeFile(path.join(f.portal.sourceDir, 'website.yml'), 'adx_websiteid: site\nadx_name: Orders\n');
+  const folder = path.join(f.portal.sourceDir, 'web-files');
+  await fs.mkdir(folder);
+  await fs.rename(f.file, path.join(folder, 'sample_RTEConfiguration.js'));
+  await fs.writeFile(
+    path.join(folder, 'sample_RTEConfiguration.js.webfile.yml'),
+    'adx_webfileid: file\nadx_name: sample_RTEConfiguration.js\nadx_partialurl: sample_RTEConfiguration.js\nadx_parentpageid: home\nfilename: sample_RTEConfiguration.js\n',
+  );
+  await fs.writeFile(
+    path.join(f.portal.sourceDir, 'Home.webpage.yml'),
+    'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\n',
+  );
+  const portal = await importPortal(f.portal.sourceDir);
+  const [resource] = portal.webFiles;
+  // The capture of the fixture again, for the address and the source path that this export gives the file.
+  const observed = Buffer.from(JSON.stringify({ defaultSupportedProps: { height: 195 } }));
+  const { baseline } = await captureRichTextConfiguration(
+    f.cache,
+    {
+      origin: f.report.origin,
+      request: async () => ({ status: 200, headers: { 'content-type': 'application/javascript' }, body: observed }),
+    },
+    { portal, resource, configUrl: '/WebResources/sample_RTEConfiguration.js' },
+  );
+  const fingerprint = await sourceFingerprint(f.portal.sourceDir);
+  const report = {
+    ...f.report,
+    sourceFingerprint: fingerprint,
+    sourceFingerprintAfter: fingerprint,
+    configuration: {
+      observedPath: baseline.observedPath,
+      sha256: baseline.sha256,
+      sourceSha256: baseline.sourceSha256,
+    },
+  };
+  const initial = initialState(portal);
+  initial.simulator.live = { origin: f.report.origin };
+  initial.simulator.shellProfile = { richTextConfigurations: [baseline] };
+  const simulator = await createSimulator({
+    sourceDir: f.portal.sourceDir,
+    stateFile: path.join(f.directory, 'state.json'),
+    initial,
+    watch: false,
+    port: 0,
+  });
+  let running = true;
+  const close = async () => running && ((running = false), await simulator.close());
+  t.after(close);
+  const validation = await validateNativeNetworkBaseline({ report, portal, localOrigin: simulator.url });
+  assert.deepEqual(validation.diagnostics, []);
+  assert.equal(validation.valid, true);
+  assert.equal(validation.observation.configurationSha256, baseline.sha256);
+  const failure = { kind: 'http', path: font, method: 'GET', status: 404 };
+  assert.equal((await classifyNativeNetworkFailures([failure], validation)).expectedNativeFailures.length, 1);
+
+  const other = { ...report, linkedCSS: [{ ...report.linkedCSS[0], sha256: hash('other') }] };
+  const changed = await validateNativeNetworkBaseline({ report: other, portal, localOrigin: simulator.url });
+  assert.deepEqual(
+    changed.diagnostics.map((entry) => entry.code),
+    ['NATIVE_BASELINE_CSS_CHANGED'],
+  );
+  await close();
+  for (const localOrigin of [simulator.url, 'https://portal.example.test', undefined]) {
+    const refused = await validateNativeNetworkBaseline({ report, portal, localOrigin });
+    assert.deepEqual([refused.valid, refused.diagnostics[0].code], [false, 'NATIVE_BASELINE_RUNTIME']);
+  }
+  assert.equal(
+    (await classifyNativeNetworkFailures([failure], validation)).unexpectedFailures.length,
+    1,
+    'a stopped runtime supports no comparison',
+  );
 });

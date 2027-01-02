@@ -156,6 +156,17 @@ main:has([data-persona-chooser]) {
   border-radius: 20px;
   padding: 1px 9px;
 }
+.chooser-group-rest {
+  margin: 0;
+  padding: 13px 16px;
+  border-top: 1px solid var(--persona-border);
+}
+.chooser-group-rest a {
+  color: var(--persona-accent);
+}
+.chooser-group[aria-busy='true'] {
+  opacity: 0.6;
+}
 .chooser-list {
   list-style: none;
   padding: 0;

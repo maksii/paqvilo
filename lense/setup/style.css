@@ -230,8 +230,11 @@ body[data-setup-view='quick'] #stage-rail {
 .quick-inline {
   margin-top: 4px;
 }
+/* min-width and the column let a select shrink below its longest option. */
 .quick-field {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 4px;
   max-width: 420px;
   margin: 0;

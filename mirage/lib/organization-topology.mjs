@@ -6,6 +6,7 @@ import { organizationSetting } from './platform-settings.mjs';
 import { isComputerClock, systemClock } from './runtime-clock.mjs';
 import { packDirectory } from './pack-data-files.mjs';
 import { hostnameOf, isWebhookUrl } from './dataverse-webhooks.mjs';
+import { possibleModes } from './operation-keys.mjs';
 
 const originOf = (text) => {
   try {
@@ -218,7 +219,9 @@ function addOrganizationStorePluginNodes({ node, count, store, clock, organizati
     { link: '#capabilities' },
   );
   const steps = pluginSteps.filter((item) => item.kind === 'plugin-step');
-  const executable = steps.filter((item) => !['placeholder', 'disabled'].includes(item.mode) && !item.unsupported);
+  const executable = steps.filter(
+    (item) => possibleModes(item).some((mode) => !['placeholder', 'disabled'].includes(mode)) && !item.unsupported,
+  );
   let pluginsState = 'placeholder';
   if (!steps.length) pluginsState = 'disabled';
   else if (executable.length) pluginsState = 'ready';
@@ -229,7 +232,7 @@ function addOrganizationStorePluginNodes({ node, count, store, clock, organizati
     pluginsState,
     {
       steps: steps.length,
-      byMode: tally(steps, (item) => item.mode),
+      byMode: tally(steps, (item) => (item.cases ? 'by record' : item.mode)),
       executions: count('plugins.executions'),
       failures: count('plugins.failures'),
     },

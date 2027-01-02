@@ -58,24 +58,14 @@ const PERMISSIONS = [
   notePermission(['read', 'update', 'create', 'append', 'delete']),
 ];
 
-// The routes with JSON answers, as Learn describes them; the recorded answers, the default, have their own test below.
-const JSON_ANSWERS = { azureFileResponse: 'local' };
 async function fileApiFixture(
   t,
-  {
-    settings = SETTINGS,
-    permissions = PERMISSIONS,
-    route = true,
-    clock,
-    stateDir = null,
-    observed = JSON_ANSWERS,
-  } = {},
+  { settings = SETTINGS, permissions = PERMISSIONS, route = true, clock, stateDir = null } = {},
 ) {
   // With stateDir the cloud provider is local disk under <stateDir>/cloud; without it, in memory.
   const cloud = stateDir ? { kind: 'local-disk', root: 'cloud' } : { kind: 'local-disk' };
   const sim = await simulatorFixture(t, {
     prefix: 'portal-file-api-',
-    observed,
     files: {
       'website.yml': `adx_websiteid: ${SITE}\nadx_name: Invented Files`,
       'webrole.yml': `- adx_webroleid: ${UPLOADER}\n  adx_name: Uploader\n- adx_webroleid: ${READER}\n  adx_name: Reader`,
@@ -229,7 +219,7 @@ async function expectError(response, code) {
 async function started(client, options) {
   const response = await client.initialize(options);
   assert.equal(response.status, 200, await response.clone().text());
-  const token = await response.json();
+  const token = await response.text();
   assert.match(token, /^[0-9a-f-]{36}$/);
   return token;
 }
@@ -240,7 +230,6 @@ const note = (sim, id) => sim.store.tableRows('annotation').find((row) => row.an
 test('the observed Azure file response carries a bare upload id and a binary download', async (t) => {
   const sim = await fileApiFixture(t, {
     settings: { ...SETTINGS, 'Site/FileManagement/DownloadViaSASUri': 'false' },
-    observed: {},
   });
   const owner = browser(sim, OWNER);
   const response = await owner.initialize({
@@ -287,7 +276,7 @@ test('a file uploads in chunks, downloads byte for byte and deletes with its not
   assert.ok(versions[0] < versions[1] && versions[1] < versions[2], JSON.stringify(versions));
   const downloaded = await owner.download(token);
   assert.equal(downloaded.status, 200);
-  assert.equal(downloaded.headers.get('content-type'), 'text/plain');
+  assert.equal(downloaded.headers.get('content-type'), 'application/octet-stream');
   assert.match(downloaded.headers.get('content-disposition'), /^attachment; filename="report\.txt"/);
   assert.equal(await downloaded.text(), '0123456789');
   // The completed upload no longer takes chunks of a visitor without the recorded permissions.
@@ -601,7 +590,7 @@ test('UploadBlock turns a plain note into a file note, served only with the *WEB
   assert.equal(note(sim, WEB_NOTE), undefined);
 });
 
-// @test-kind contract: a note that an earlier Mirage uploaded has its file and no *WEB* mark: the refusal names the reason in a finding, and the file is served once the mark is there
+// @test-kind contract: a file note whose note text was changed has no *WEB* mark: the refusal names the reason in a finding, and the file is served once the mark is there
 test('a file note without the *WEB* mark is refused with a finding', async (t) => {
   const sim = await fileApiFixture(t);
   const owner = browser(sim, OWNER);
@@ -619,7 +608,7 @@ test('a file note without the *WEB* mark is refused with a finding', async (t) =
   assert.ok(found().length > 0);
   for (const { note: id, message } of found()) {
     assert.equal(id, token);
-    assert.match(message, /does not start with \*WEB\*.*put \*WEB\* at the start of the note text/);
+    assert.match(message, /does not start with \*WEB\*.*Put \*WEB\* at the start of the note text/);
   }
   await mark('*WEB* Invented text');
   assert.equal(await (await owner.download(token)).text(), '0123456789');
@@ -939,11 +928,11 @@ test('download redirects to a ten-minute read URL that answers the file with its
   assert.equal(query.get('se'), '2026-11-26T10:10:01Z', 'ten minutes, rounded up to the second');
   assert.equal(query.get('sp'), 'r');
   assert.equal(query.get('sr'), 'b');
-  assert.equal(query.get('rsct'), 'text/plain');
+  assert.equal(query.get('rsct'), 'application/octet-stream');
   assert.match(query.get('rscd'), /^attachment; filename="report\.txt"/);
   const read = await owner.send('GET', location);
   assert.equal(read.status, 200);
-  assert.equal(read.headers.get('content-type'), 'text/plain');
+  assert.equal(read.headers.get('content-type'), 'application/octet-stream');
   assert.match(read.headers.get('content-disposition'), /^attachment; filename="report\.txt"/);
   assert.equal(read.headers.get('accept-ranges'), 'bytes');
   assert.equal(read.headers.get('x-ms-blob-type'), 'BlockBlob');
@@ -1158,7 +1147,7 @@ test('with DownloadViaSASUri false the portal streams the file in DownloadChunkS
   const token = await uploaded(owner, bytes);
   const streamed = await owner.download(token, 'annotation', { follow: false });
   assert.equal(streamed.status, 200);
-  assert.equal(streamed.headers.get('content-type'), 'text/plain');
+  assert.equal(streamed.headers.get('content-type'), 'application/octet-stream');
   assert.equal(streamed.headers.get('content-length'), '2600');
   assert.equal(await streamed.text(), bytes);
 });

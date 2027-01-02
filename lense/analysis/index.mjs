@@ -1,13 +1,19 @@
 import { assertKnownOptions } from '../../mirage/lib/known-options.mjs';
 import { createHash } from 'node:crypto';
-import { collectAnalysisInputs, ANALYSIS_LIMITS } from './inventory.mjs';
-import { LIMIT_REASONS } from './limits.mjs';
-import { recordRules, analyzeRecords, analyzeWebApiFieldCase } from './record-rules.mjs';
+import { collectAnalysisInputs, analysisLabelPath, analysisLabelRoots, ANALYSIS_LIMITS } from './inventory.mjs';
+import { dataverseEntry } from './dataverse-document.mjs';
+import { LIMIT_REASONS, parseFailOnRules } from './limits.mjs';
+import { nameChoices } from '../../mirage/lib/close-matches.mjs';
+import { recordRules, analyzeRecords } from './record-rules.mjs';
+import { analyzeWebApiFieldCase } from './webapi-case-rules.mjs';
+import { webApiFieldRules, analyzeWebApiFields } from './webapi-field-rules.mjs';
+import { webApiReachability } from './webapi-reachability.mjs';
 import { contentRules, analyzeContent } from './content-rules.mjs';
 import { outputCacheRules, analyzeOutputCache } from './output-cache-rules.mjs';
 import { analysisSources } from './sources.mjs';
 import { dataverseRules, analyzeDataverse } from './dataverse-rules.mjs';
 import { appRules, analyzeApps } from './app-rules.mjs';
+import { acceptAnalysis } from './accepted.mjs';
 import { flowRules, analyzeFlows } from './flow-rules.mjs';
 import { capabilityCoverage } from './capabilities.mjs';
 import { isServerLogic } from './web-file-kind.mjs';
@@ -41,6 +47,7 @@ export const analysisRules = Object.freeze(
     sourceRule,
     payloadRule,
     ...recordRules,
+    ...webApiFieldRules,
     ...outputCacheRules,
     ...contentRules,
     ...dataverseRules,
@@ -80,6 +87,18 @@ export function validateAnalysisPolicy(failOn) {
   if (!Object.hasOwn(rank, failOn))
     throw Object.assign(new Error('--fail-on must be none, error, warning or hint'), { code: 'invalid_argument' });
   return failOn;
+}
+
+/** The rule ids of `value`, each of which must exist; `label` names where they are stated. */
+export function validateFailOnRules(value, label = 'failOnRules') {
+  const ids = parseFailOnRules(value, label);
+  const unknown = ids.find((id) => !byId.has(id));
+  if (unknown !== undefined)
+    throw Object.assign(
+      new Error(`${label} names the unknown analysis rule "${unknown}". ${nameChoices(unknown, byId.keys(), 'rules')}`),
+      { code: 'invalid_argument' },
+    );
+  return ids;
 }
 
 /**
@@ -145,43 +164,84 @@ function findingLocation(source, field, offset) {
   };
 }
 
+/** The settings files of deployment profiles without those that the source roots hold, whose findings would be there twice. */
+function otherSettingsFiles(settingsFiles, inputs, roots) {
+  const names = new Set(settingsFiles.map(({ file }) => file.split('/').at(-1)));
+  const labels = analysisLabelRoots(roots);
+  const read = new Set(
+    inputs
+      .filter((entry) => names.has(entry.file.split('/').at(-1)) && dataverseEntry(entry))
+      .map(({ file }) => analysisLabelPath(labels, file)),
+  );
+  return settingsFiles.filter((entry) => !read.has(entry.path));
+}
+
 /** Independent offline review; findings describe source evidence, never deployed behavior. */
 /**
  * `limits` lowers or raises ceilings (up to limits.mjs ANALYSIS_LIMIT_MAXIMUMS); `limitSources` names where each
- * changed ceiling came from, reported in coverage.limitOverrides.
+ * changed ceiling came from, reported in coverage.limitOverrides. `settingsProfile` is the selected deployment profile's
+ * site settings (settings-profile.mjs), which the Web API field check reads over those of the export. `corrections` are
+ * those of the site (settings-corrections.mjs): a finding that they resolve in the local run stays, names them in
+ * `correctedBy` and does not count for `failOn`. `accepted` holds the
+ * accepted findings of the run (accepted.mjs): one that an entry accepts is marked with it, and neither meets the threshold nor
+ * makes the analysis incomplete. A finding whose code is not reachable (webapi-reachability.mjs) counts for `failOn` only
+ * with `failOnUnreachable`. `failOnRules` are the rules whose findings fail the run at every `failOn`, also `none`, under
+ * the same conditions. `settingsFiles` are the `{ file, text }` of deployment profiles, read for literal credentials.
  */
 export function analyzeProject(
   sourceDir,
-  { failOn = 'error', limits = ANALYSIS_LIMITS, limitSources = {}, sourceRoots, ...unknown } = {},
+  {
+    failOn = 'error',
+    failOnUnreachable = false,
+    failOnRules = [],
+    settingsFiles = [],
+    limits = ANALYSIS_LIMITS,
+    limitSources = {},
+    sourceRoots,
+    settingsProfile = null,
+    corrections = null,
+    accepted = null,
+    ...unknown
+  } = {},
 ) {
   assertKnownOptions('analyzeProject(sourceDir, options)', unknown, [
     'failOn',
+    'failOnUnreachable',
+    'failOnRules',
+    'settingsFiles',
     'limits',
     'limitSources',
     'sourceRoots',
+    'settingsProfile',
+    'corrections',
+    'accepted',
   ]);
   if (sourceDir === undefined && sourceRoots === undefined)
     throw new TypeError('analyzeProject(sourceDir) requires a source directory (or options.sourceRoots).');
   validateAnalysisPolicy(failOn);
-  const input = collectAnalysisInputs(sourceRoots ?? [{ path: sourceDir, id: 'source' }], limits);
+  const failing = new Set(validateFailOnRules(failOnRules));
+  const gated = failOn !== 'none' || failing.size > 0;
+  const roots = sourceRoots ?? [{ path: sourceDir, id: 'source' }];
+  const input = collectAnalysisInputs(roots, limits);
   limits = input.limits;
   const findings = [],
     seen = new Set();
   let truncated = false;
   // `detail` adds what a rule's fixed message cannot say about this finding, such as the names it is about.
-  const emit = (ruleId, source, field, offset, detail) => {
+  // `identity` tells findings of one place apart.
+  const emit = (ruleId, source, field, offset, detail, { identity = [] } = {}) => {
     if (truncated) return;
     const rule = byId.get(ruleId);
     if (!rule) throw new Error(`Unknown analysis rule: ${ruleId}`);
     const location = findingLocation(source, field, offset);
-    const key = JSON.stringify([ruleId, location]);
+    const key = JSON.stringify([ruleId, location, ...identity]);
     if (seen.has(key)) return;
     if (findings.length >= limits.files) {
       truncated = true;
       return;
     }
     seen.add(key);
-    findings.push({
+    const finding = {
       id: createHash('sha256').update(key).digest('hex').slice(0, 24),
       ruleId,
       severity: rule.severity,
@@ -192,16 +252,33 @@ export function analyzeProject(
       message: detail ? `${rule.message} ${detail}` : rule.message,
       remediation: rule.remediation,
       references: rule.references,
-    });
+    };
+    findings.push(finding);
+    return finding;
   };
   for (const source of input.syntax) emit(sourceRule.id, source);
   for (const source of input.incomplete) emit(payloadRule.id, source);
   analyzeRecords(input.records, emit);
-  analyzeWebApiFieldCase(input.records, input.units, input.inputs, emit);
+  const caseFindings = analyzeWebApiFieldCase(input, emit);
   analyzeOutputCache(input.records, input.units, input.inputs, emit);
-  input.skipped.push(...analyzeContent(input.units, emit, portalContent(input)));
+  const served = portalContent(input);
+  const reachability = webApiReachability(input);
+  const locate = (unit, offset) => {
+    const { file, line, column } = findingLocation(unit, undefined, offset);
+    return { file, line, column };
+  };
+  const webApiFields = analyzeWebApiFields(
+    input,
+    [...served],
+    { profile: settingsProfile, corrections, caseFindings },
+    { emit, locate, reachability },
+  );
+  input.skipped.push(...analyzeContent(input.units, emit, served));
+  settingsFiles = settingsFiles.length
+    ? otherSettingsFiles(settingsFiles, input.inputs, roots.slice(0, limits.roots))
+    : [];
   const adapters = [
-    analyzeDataverse(input.inputs, emit),
+    analyzeDataverse(input.inputs, emit, { settingsFiles }),
     analyzeApps(input.inputs, emit),
     analyzeFlows(input.inputs, emit),
     analyzeNative(input.inputs, emit),
@@ -217,31 +294,43 @@ export function analyzeProject(
   if (!recognized && input.stats.files && input.complete)
     input.skipped.push({ file: '.', reason: 'no-recognized-platform-sources' });
   const sorted = sortFindings(findings.toSorted((a, b) => a.ruleId.localeCompare(b.ruleId, 'en')));
-  const counts = { error: 0, warning: 0, hint: 0 };
-  for (const finding of findings) counts[finding.severity]++;
+  const counts = severityCounts(findings);
+  const corrected = findings.filter((finding) => finding.correctedBy);
+  const acceptance = accepted && acceptAnalysis(accepted, { input, findings, domains });
   const complete =
-    input.complete &&
     !truncated &&
     recognized > 0 &&
-    domains.every((domain) => !domain.files || domain.complete !== false) &&
-    adapters.every(
-      (adapter) => adapter?.complete !== false && !adapter?.domains?.some((domain) => domain.complete === false),
-    );
-  const meetsThreshold = failOn !== 'none' && findings.some((finding) => rank[finding.severity] >= rank[failOn]);
+    (acceptance?.explainsGaps ||
+      (input.complete &&
+        domains.every((domain) => !domain.files || domain.complete !== false) &&
+        adapters.every(
+          (adapter) => adapter?.complete !== false && !adapter?.domains?.some((domain) => domain.complete === false),
+        )));
+  const meetsThreshold = findings.some(
+    (finding) =>
+      !finding.accepted &&
+      !finding.correctedBy &&
+      (failing.has(finding.ruleId) || (failOn !== 'none' && rank[finding.severity] >= rank[failOn])) &&
+      (failOnUnreachable || finding.reachable !== false),
+  );
   return {
     schemaVersion: 1,
     engine: 'paqvilo-static-analysis',
     offline: true,
     writesFiles: [],
     failOn,
-    ready: failOn === 'none' || (complete && !meetsThreshold),
-    verdict: analysisVerdict(complete, failOn, meetsThreshold),
+    failOnUnreachable,
+    ...(failing.size ? { failOnRules: [...failing] } : {}),
+    ready: !gated || (complete && !meetsThreshold),
+    verdict: analysisVerdict(complete, meetsThreshold),
     complete,
     sourceDigest: input.sourceDigest,
     sources: analysisSources,
     scope:
       'Declared local Power Platform source roots and bounded in-memory Solution/Canvas packages; no project code, native tools or live services executed.',
     counts,
+    ...(acceptance?.counts ? { acceptedCounts: acceptance.counts } : {}),
+    ...(corrected.length ? { correctedCounts: severityCounts(corrected) } : {}),
     findings: sorted,
     capabilities: capabilityCoverage(domains),
     coverage: {
@@ -261,6 +350,14 @@ export function analyzeProject(
       // The ceilings a skip exhausted: raise them with --analysis-limit or sites.<id>.analysis.limits.
       exhaustedLimits: [...new Set(input.skipped.map((skip) => LIMIT_REASONS[skip.reason]).filter(Boolean))],
       findingsTruncated: truncated,
+      // The Web API requests of page code that PP-API-006 read, and why it left others out.
+      webApiFields,
+      // Which of its findings lie in code that nothing uses, and the kinds of source without references.
+      webApiReachability: reachability.coverage(),
+      // The settings files of deployment profiles that were read for literal credentials, and those that could not be.
+      ...(settingsFiles.length
+        ? { deploymentSettings: { files: settingsFiles.length, notRead: adapters[0].settingsNotRead } }
+        : {}),
       skipped: input.skipped,
       roots: input.roots,
       domains,
@@ -286,9 +383,15 @@ export function analyzeProject(
   };
 }
 
-function analysisVerdict(complete, failOn, meetsThreshold) {
+function severityCounts(findings) {
+  const counts = { error: 0, warning: 0, hint: 0 };
+  for (const { severity } of findings) counts[severity]++;
+  return counts;
+}
+
+function analysisVerdict(complete, meetsThreshold) {
   if (!complete) return 'incomplete';
-  return failOn === 'none' || !meetsThreshold ? 'ready' : 'error';
+  return meetsThreshold ? 'error' : 'ready';
 }
 
 function evaluatedRuleIds(input, domains, findings) {

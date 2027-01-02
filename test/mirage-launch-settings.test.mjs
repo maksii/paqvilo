@@ -134,6 +134,53 @@ test('preStart may create the sources of a project, and sites that share a comma
   await start(['--project', project, '--port', '0']);
 });
 
+test('inspect says what a start would do with each preStart command, and the start reports what it did', async (t) => {
+  const [node, flag, append] = note('tracked ');
+  const step = {
+    command: [node, flag, `${append}; require('fs').writeFileSync('out.txt', 'x')`],
+    inputs: ['heap.mjs'],
+    outputs: ['out.txt'],
+  };
+  const { target, run, notes } = await site(t, { preStart: [step, note('always ')] });
+  const inspected = async () => {
+    const { status, stdout, stderr } = await run(['mirage', 'inspect', ...target, '--json']);
+    assert.equal(status, 0, stdout + stderr);
+    return JSON.parse(stdout).preStart.map((entry) => entry.status);
+  };
+  assert.deepEqual(await inspected(), ['needed', 'always']);
+  assert.equal(await notes(), '');
+  const started = async () => {
+    const { status, stdout, stderr } = await run(['mirage', 'start', ...target, '--json']);
+    ownStartedRuntimes(t, stdout);
+    assert.equal(status, 0, stdout + stderr);
+    return JSON.parse(stdout).preStart.map((entry) => [entry.status, entry.reason]);
+  };
+  const always = ['ran', 'it declares no inputs and outputs'];
+  assert.deepEqual(await started(), [['ran', 'its output out.txt is missing'], always]);
+  assert.deepEqual(await inspected(), ['current', 'always']);
+  assert.deepEqual(await started(), [['current', 'its inputs are unchanged and its outputs exist'], always]);
+  assert.equal(await notes(), 'tracked always always ');
+});
+
+test('inspect and start read a { sourceRoot } input below the checkout that --repo selects', async (t) => {
+  const step = { command: note('x'), inputs: [{ sourceRoot: 'code' }], outputs: ['notes.txt'] };
+  const { target, run, directory } = await site(t, { preStart: [step] });
+  const checkout = path.join(directory, 'developer-checkout');
+  await fs.cp(path.join(directory, 'default checkout'), checkout, { recursive: true });
+  const args = { config: target[1], site: target[3], repo: checkout };
+  const [launched] = (await launchSettingsOf(await loadConfig(args), args)).preStart;
+  assert.equal(launched.sourceRoot, checkout);
+  const inspected = async () => {
+    const { status, stdout, stderr } = await run(['mirage', 'inspect', ...target, '--repo', checkout, '--json']);
+    assert.equal(status, 0, stdout + stderr);
+    return JSON.parse(stdout).preStart[0];
+  };
+  assert.match((await inspected()).reason, /\{ sourceRoot: code \}, but no file is there/);
+  await fs.mkdir(path.join(checkout, 'code'));
+  await fs.writeFile(path.join(checkout, 'code', 'Plugin.cs'), 'one');
+  assert.equal((await inspected()).status, 'needed');
+});
+
 test('nodeHeapMb and --node-heap set the heap limit of the runtime; without them NODE_OPTIONS applies', async (t) => {
   const { target, run, start, stop, heap, config } = await site(t, {
     dataPacks: ['./heap.mjs'],

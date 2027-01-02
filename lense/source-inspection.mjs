@@ -4,11 +4,13 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { readLocalFile } from './local-file.mjs';
-import { importPortal, portalField, normalizePortalPath } from '../mirage/lib/importer.mjs';
+import { portalField, normalizePortalPath } from '../mirage/lib/importer.mjs';
+import { importProfiledPortal } from '../mirage/lib/profiled-portal.mjs';
 import { pageTemplateKind } from '../mirage/lib/portal-records.mjs';
 import { pageSnippetRecords } from '../mirage/lib/page-snippets.mjs';
 import { importSolutionMetadata, portalMetadataEntities } from '../mirage/lib/solution-metadata.mjs';
-import { loadProjectConfig } from '../mirage/lib/project-settings.mjs';
+import { loadProjectConfig, observedForProfile } from '../mirage/lib/project-settings.mjs';
+import { configuredFacts, declaredFacts } from '../mirage/lib/platform-facts.mjs';
 import { inspectPage } from '../mirage/lib/page-resources.mjs';
 import { stripLiquidLiteralBlocks } from '../mirage/lib/liquid-source.mjs';
 import { buildPermissionModel } from '../mirage/lib/permissions.mjs';
@@ -26,7 +28,10 @@ import { webFileSourceName } from '../mirage/lib/web-file-source.mjs';
 import { SolutionFileCache, fileStamp, mapLimit } from '../mirage/lib/solution-cache.mjs';
 import { resolvePluginSourcePath } from '../mirage/lib/solution-plugin-metadata.mjs';
 import { buildPortalSourceIndex, sourceEditorTarget } from '../mirage/lib/portal-source-index.mjs';
-import { loadDeploymentProfiles } from '../mirage/lib/deployment-profiles.mjs';
+import { loadPortalProfile } from '../mirage/lib/deployment-profiles.mjs';
+import { withCorrectionSwitch } from '../mirage/lib/corrections-settings.mjs';
+import { configuredOnlyProfile } from './environment-profiles.mjs';
+import { profileOfEnvironment } from '../mirage/lib/observed-profiles.mjs';
 import { definitionQuery } from './definition-query.mjs';
 import { moduleImportMatches } from '../mirage/lib/text-scanning.mjs';
 import { contentStylesheetFiles } from '../mirage/lib/page-stylesheets.mjs';
@@ -299,13 +304,22 @@ function formLayoutsForSchema(schema) {
   const formLayouts = [];
   const collectLayouts = (current, depth = 0) => {
     if (!current || depth > 5) return;
-    if (current.formId && current.entity && !formLayouts.some((layout) => norm(layout.id) === norm(current.formId)))
-      formLayouts.push({
-        id: current.formId,
-        entity: current.entity.toLowerCase(),
-        name: current.formName,
-        sourceFile: current.sourceFile,
-      });
+    if (current.formId && current.entity) {
+      let layout = formLayouts.find((item) => norm(item.id) === norm(current.formId));
+      if (!layout) {
+        layout = {
+          id: current.formId,
+          entity: current.entity.toLowerCase(),
+          name: current.formName,
+          sourceFile: current.sourceFile,
+          // The steps that show this form: Mirage's own form record names the step it rendered.
+          stepIds: [],
+        };
+        formLayouts.push(layout);
+      }
+      const stepId = norm(current.stepId);
+      if (stepId && !layout.stepIds.includes(stepId)) layout.stepIds.push(stepId);
+    }
     for (const step of current.steps ?? []) collectLayouts(step, depth + 1);
   };
   collectLayouts(schema);
@@ -690,7 +704,7 @@ async function discoveredSolutionRoots(sourceDir, diagnostics) {
  * configured default applies.
  */
 function environmentProfilePin(deploymentProfiles, envName, diagnostics) {
-  const named = Object.keys(deploymentProfiles.profiles).find((id) => id.toLowerCase() === envName.toLowerCase());
+  const named = profileOfEnvironment(deploymentProfiles, envName);
   if (named) return { profile: named };
   if (deploymentProfiles.default)
     diagnostics.push({
@@ -709,6 +723,61 @@ function pagesProfile(active, configured) {
   return active?.pagesFile
     ? { deploymentProfile: active.profile, deploymentProfileFile: active.pagesFile }
     : { deploymentProfile: configured, deploymentProfileFile: null };
+}
+
+/** The profile and corrections of a site, loaded for the profile that `pin` selects. */
+const loadSiteProfile = ({ deploymentProfiles, deploymentProfile, corrections }, pin) =>
+  deploymentProfiles || corrections
+    ? loadPortalProfile(
+        {
+          deploymentProfiles,
+          corrections,
+          deploymentProfile: Object.keys(deploymentProfiles?.profiles ?? {}).length ? null : deploymentProfile,
+        },
+        pin,
+      )
+    : null;
+
+/** The portal of `sources` with the profile and corrections in `selection`. */
+const importInspected = (sources, { deploymentProfile, deploymentProfileFile, corrections }, options) =>
+  importProfiledPortal(
+    sources.sourceDir,
+    { profile: deploymentProfile, pagesFile: deploymentProfileFile ?? undefined, corrections },
+    { ...options, ...sources.facts, profileName: deploymentProfile },
+  );
+
+/** The corrections that the runtime of a page applied to it, by the switch and profile that its report names. */
+async function reportedCorrections(sources, reported) {
+  if (!reported || !sources.site.corrections) return undefined;
+  const corrections = withCorrectionSwitch(sources.site.corrections, reported.apply);
+  const configured = Object.keys(sources.site.deploymentProfiles?.profiles ?? {}).length > 0;
+  const loaded = await loadSiteProfile(
+    { ...sources.site, corrections },
+    configured ? { profile: reported.profile } : null,
+  );
+  return loaded.corrections;
+}
+
+const correctionsKey = (value) => JSON.stringify(value ? [value.apply, value.profile ?? null] : null);
+
+/** The observed settings of the profile in use; behind a live portal's own export profile, those of its environment. */
+const observedInUse = (observed, profiles, active, envName) =>
+  observedForProfile(observed, profiles, active ? active.profile : profileOfEnvironment(profiles, envName));
+
+// A live portal is compared with the profile of its own environment (`deploymentProfiles.profiles.<env>`); the
+// configured default is Mirage's local choice. In front of Mirage, or when no profile names the environment, the
+// default applies, and the latter says so.
+// `environments.<env>.deploymentProfile` names the export's own Pages profile (deployment-profiles/<name>.deployment.yml)
+// the environment is uploaded with: the live baseline is then the export with that profile only, never a Mirage
+// profile, which may hold patches that exist only locally. A name that only the configuration declares is that profile.
+function comparedProfile(cfg, { deploymentProfiles, deploymentProfile }, sourceDir, diagnostics) {
+  const named = cfg.mirage ? null : cfg.environmentDeploymentProfile;
+  const configuredOnly = named && configuredOnlyProfile(named, deploymentProfiles, sourceDir);
+  if (configuredOnly) return { profilePin: { profile: configuredOnly }, deploymentProfiles, deploymentProfile };
+  if (typeof named === 'string') return { profilePin: null, deploymentProfiles: null, deploymentProfile: named };
+  const byEnvironment = deploymentProfiles?.profiles && !cfg.mirage && typeof cfg.envName === 'string';
+  const profilePin = byEnvironment ? environmentProfilePin(deploymentProfiles, cfg.envName, diagnostics) : null;
+  return { profilePin, deploymentProfiles, deploymentProfile };
 }
 
 /**
@@ -734,9 +803,10 @@ export async function inspectionSources(cfg) {
   }
   let lcid = 1033,
     observed = configured.observed,
-    dataModel = configured.dataModel;
+    facts = declaredFacts(configured);
   let deploymentProfile = configured.deploymentProfile ?? null,
     deploymentProfiles = configured.deploymentProfiles,
+    corrections = configured.corrections,
     pcf = configured.pcf;
   const diagnostics = [];
   if (configured.project) {
@@ -748,10 +818,11 @@ export async function inspectionSources(cfg) {
       rule = 'project';
       order = project.solutionOrder;
       lcid = project.lcid;
-      observed = portal.observed ?? observed;
-      dataModel = portal.dataModel ?? dataModel;
+      observed = portal.observed ?? project.observed ?? observed;
+      facts = configuredFacts({ portal, catalogue: configured });
       deploymentProfile = portal.deploymentProfile ?? deploymentProfile;
-      deploymentProfiles = portal.deploymentProfiles ?? deploymentProfiles;
+      deploymentProfiles ??= portal.deploymentProfiles;
+      corrections ??= portal.corrections;
       pcf = project.pcf ?? pcf;
     } catch (error) {
       diagnostics.push({ code: 'INSPECT_PROJECT_UNAVAILABLE', reason: error.message });
@@ -761,20 +832,14 @@ export async function inspectionSources(cfg) {
     roots = await discoveredSolutionRoots(sourceDir, diagnostics);
     if (roots.length) rule = 'sibling-discovery';
   }
-  // A live portal is compared with the profile of its own environment (`deploymentProfiles.profiles.<env>`); the
-  // configured default is Mirage's local choice. In front of Mirage, or when no profile names the environment, the
-  // default applies, and the latter says so.
-  // `environments.<env>.deploymentProfile` names the export's own Pages profile (deployment-profiles/<name>.deployment.yml)
-  // the environment is uploaded with: the live baseline is then the export with that profile only, never a Mirage
-  // profile, which may hold patches that exist only locally.
-  let profilePin = null;
-  if (!cfg.mirage && typeof cfg.environmentDeploymentProfile === 'string') {
-    deploymentProfiles = null;
-    deploymentProfile = cfg.environmentDeploymentProfile;
-  } else if (deploymentProfiles?.profiles && !cfg.mirage && typeof cfg.envName === 'string') {
-    profilePin = environmentProfilePin(deploymentProfiles, cfg.envName, diagnostics);
-  }
-  const activeProfile = deploymentProfiles ? await loadDeploymentProfiles(deploymentProfiles, profilePin) : null;
+  const configuredProfiles = deploymentProfiles;
+  const compared = comparedProfile(cfg, { deploymentProfiles, deploymentProfile }, sourceDir, diagnostics);
+  const { profilePin } = compared;
+  ({ deploymentProfiles, deploymentProfile } = compared);
+  // The hosted site has none of the local corrections, so it is compared without them. Mirage serves them.
+  if (!cfg.mirage) corrections = undefined;
+  const site = { deploymentProfiles, deploymentProfile, corrections };
+  const activeProfile = await loadSiteProfile(site, profilePin);
   const selected = await existingSolutionRoots(roots, diagnostics);
   return {
     sourceDir,
@@ -784,9 +849,11 @@ export async function inspectionSources(cfg) {
     ).map((row) => row.root),
     order,
     lcid,
-    observed,
-    dataModel,
+    observed: observedInUse(observed, configuredProfiles, activeProfile, cfg.envName),
+    facts,
     ...pagesProfile(activeProfile, deploymentProfile),
+    corrections: activeProfile?.corrections,
+    site,
     // pcf.sources build outputs (mirage/lib/pcf-sources.mjs), layered after the Solutions as Mirage layers them.
     pcfLayers: await pcfBuildLayers(pcf, {
       diagnostic: (entry) => diagnostics.push({ code: entry.code, reason: entry.message }),
@@ -866,6 +933,8 @@ export async function inspectionSources(cfg) {
     } catch {
       /* Optional inspection or cleanup failure must not interrupt the owning operation. */
     }
+    // The portal writes the empty GUID as the ID of every form layout: no form ID, so the address may name the form.
+    const layoutId = /^\{?0{8}-?(?:0{4}-?){3}0{12}\}?$/.test(layout?.Id) ? null : layout?.Id;
     let frameAddress = node.getAttribute('src');
     if (node.localName === 'iframe')
       try {
@@ -887,7 +956,7 @@ export async function inspectionSources(cfg) {
           frameContext.entity ??
           '',
       ).slice(0, 160),
-      formId: String(node.getAttribute('data-formid') ?? layout.Id ?? frameContext.formId ?? '').slice(0, 160), // NOSONAR: reads attributes of observed DOM, dataset would differ
+      formId: String(node.getAttribute('data-formid') ?? layoutId ?? frameContext.formId ?? '').slice(0, 160), // NOSONAR: reads attributes of observed DOM, dataset would differ
       ...(frameContext.conflict ? { definitionConflict: true } : {}),
       ...(frameContext.aliasCandidates ? { definitionAliasCandidates: frameContext.aliasCandidates } : {}),
       viewId: (node.getAttribute('data-viewid') ?? node.getAttribute('data-selected-view') ?? '').slice(0, 160), // NOSONAR: reads attributes of observed DOM, dataset would differ
@@ -2198,10 +2267,12 @@ const COMPONENT_DIAGNOSTICS = new Set([
   'ADVANCEDFORM_STEP_REFERENCE_UNRESOLVED',
   'ADVANCEDFORM_SHARED_STEP_REFERENCE',
   'SOLUTION_LAYER_VARIANTS',
+  'SOLUTION_FORM_BASE_MISSING',
 ]);
+const LAYER_DIAGNOSTICS = new Set(['SOLUTION_LAYER_VARIANTS', 'SOLUTION_FORM_BASE_MISSING']);
 
 function diagnosticOwner(diagnostic, components, layouts) {
-  if (diagnostic.code === 'SOLUTION_LAYER_VARIANTS') return layouts.get(norm(diagnostic.id));
+  if (LAYER_DIAGNOSTICS.has(diagnostic.code)) return layouts.get(norm(diagnostic.id));
   return (
     components.get(norm(diagnostic.id)) ??
     components.get(norm(diagnostic.form)) ??
@@ -2248,12 +2319,12 @@ function componentMetadataDiagnostics(report, metadata) {
     if (!owner) continue;
     added++;
     report.unresolved.push({
-      kind: diagnostic.code === 'SOLUTION_LAYER_VARIANTS' ? 'solution-layer' : 'component-metadata',
+      kind: LAYER_DIAGNOSTICS.has(diagnostic.code) ? 'solution-layer' : 'component-metadata',
       code: diagnostic.code,
       expression: owner.name ?? diagnostic.id,
       componentId: norm(diagnostic.id),
       componentKind: owner.componentKind ?? diagnosticComponentKind(diagnostic),
-      sourceFile: diagnostic.selected ?? diagnostic.sourceFile ?? owner.sourceFile ?? null,
+      sourceFile: diagnostic.selected ?? diagnostic.sourceFile ?? diagnostic.file ?? owner.sourceFile ?? null,
       reason: diagnostic.message ?? diagnostic.code,
       ...(Array.isArray(diagnostic.candidates) ? { candidates: diagnostic.candidates.slice(0, 10) } : {}),
     });
@@ -3192,13 +3263,10 @@ export function createSourceInspector(cfg) {
             key,
             (async () => {
               const lcid = language?.lcid ?? sources.lcid;
-              const imported = await importPortal(sources.sourceDir, {
+              const imported = await importInspected(sources, sources, {
                 cache: fileCache,
                 lcid,
                 ...(language ? { languageId: language.id } : {}),
-                ...(sources.dataModel ? { dataModel: sources.dataModel } : {}),
-                ...(sources.deploymentProfile ? { deploymentProfile: sources.deploymentProfile } : {}),
-                ...(sources.deploymentProfileFile ? { deploymentProfileFile: sources.deploymentProfileFile } : {}),
               });
               const portal = imported;
               const metadata = sources.roots.length
@@ -3349,16 +3417,19 @@ export function createSourceInspector(cfg) {
         selection &&
         ((selection.deploymentProfile ?? null) !== (portal.deploymentProfile ?? null) ||
           (selection.deploymentProfileFile &&
-            profileFilesKey(selection.deploymentProfileFile) !== profileFilesKey(sources.deploymentProfileFile)))
+            profileFilesKey(selection.deploymentProfileFile) !== profileFilesKey(sources.deploymentProfileFile)) ||
+          correctionsKey(selection.corrections) !== correctionsKey(sources.corrections))
       ) {
-        portal = await importPortal(sources.sourceDir, {
-          cache: fileCache,
-          lcid: language?.lcid ?? sources.lcid,
-          ...(language ? { languageId: language.id } : {}),
-          ...(sources.dataModel ? { dataModel: sources.dataModel } : {}),
-          ...(selection.deploymentProfile ? { deploymentProfile: selection.deploymentProfile } : {}),
-          ...(selection.deploymentProfileFile ? { deploymentProfileFile: selection.deploymentProfileFile } : {}),
-        });
+        const corrections = await reportedCorrections(sources, selection.corrections);
+        portal = await importInspected(
+          sources,
+          { ...selection, corrections },
+          {
+            cache: fileCache,
+            lcid: language?.lcid ?? sources.lcid,
+            ...(language ? { languageId: language.id } : {}),
+          },
+        );
         metadata = sources.roots.length
           ? await importSolutionMetadata(sources.roots, {
               cache: fileCache,
@@ -3446,7 +3517,13 @@ export function createSourceInspector(cfg) {
       return editorAdmission(() => {
         const editorTarget = sourceEditorTarget(source, region);
         return editorTarget
-          ? { state: 'exact', sourceRef, editorTarget }
+          ? {
+              state: 'exact',
+              // The value of a corrected field is in the corrections file, and an edit of the export would not show.
+              ...(source.correction ? { reason: 'field-corrected' } : {}),
+              sourceRef,
+              editorTarget,
+            }
           : { state: 'unavailable', reason: 'source-file-not-admitted' };
       });
     },

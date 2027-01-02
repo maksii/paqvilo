@@ -1120,8 +1120,7 @@ function upgradeConnectorRecord(record) {
     script && !dotnetSdk()
       ? {
           code: SDK_MISSING,
-          message:
-            'The connector runs C# custom code (script.csx); install the .NET SDK (dotnet on PATH) to run it locally.',
+          message: 'The connector runs C# custom code (script.csx); install the .NET SDK to run it locally.',
         }
       : null;
   // A warning (an OAuth flow that needs a static token) does not keep a compiled connector at inventory level.
@@ -1136,7 +1135,7 @@ function upgradeConnectorRecord(record) {
 function upgradeConnectorRecords(merged) {
   // A connector with an OpenAPI definition is compiled (custom-connector.mjs): without diagnostics it runs at contract; a
   // blocking diagnostic (unsupported policy, auth, script) is attached as an error, so its preflight row names it. A C# script
-  // without the .NET SDK on PATH is that gap (CONNECTOR_SCRIPT_SDK_MISSING): its operations refuse until the SDK is installed.
+  // without a .NET SDK is that gap (CONNECTOR_SCRIPT_SDK_MISSING): its operations refuse until the SDK is installed.
   for (const record of merged.values()) upgradeConnectorRecord(record);
 }
 

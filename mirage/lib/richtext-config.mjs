@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import { portalField } from './portal-field.mjs';
 import { validateLivePath } from './live-path.mjs';
 import { webFileBytes, webFileBytesSync, webFileSourcePath } from './web-file-source.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { expectedKeys } from './close-matches.mjs';
+import { solutionWebResourceFile, webResourceName } from './solution-web-resources.mjs';
 
 const hash = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const diagnostic = (code, message) => ({ code, message });
@@ -89,6 +91,28 @@ export function findRichTextResource(portal, configUrl) {
       'The configured rich text web resource resolves to multiple exported files.',
     );
   return matches[0];
+}
+
+/**
+ * The configuration that a column names, or null. A hosted form names a Dataverse web resource and reads it at
+ * /_webresource/<name in lower case>: the Solution's file comes first, and a web file of the same name, which the
+ * hosted form does not read, stands in only when no selected Solution carries the resource.
+ */
+export function richTextConfigurationSource(portal, metadata, configUrl) {
+  const name = webResourceName(configUrl);
+  const file = name && solutionWebResourceFile(metadata, name);
+  if (file)
+    return { kind: 'solution', name, url: '/_webresource/' + name.toLowerCase(), read: () => readFileSync(file) };
+  const resource = findRichTextResource(portal, configUrl);
+  return resource
+    ? {
+        kind: 'web-file',
+        name: resource.name ?? configUrl.split('/').at(-1),
+        url: resource.url,
+        read: () => webFileBytesSync(resource),
+        resource,
+      }
+    : null;
 }
 
 function sourcePath(portal, resource) {

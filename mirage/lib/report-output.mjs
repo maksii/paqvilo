@@ -105,3 +105,57 @@ export async function assertReportOutput(file = requiredArgument(CALL, 'the path
       throw new Error('Report output must not replace a configuration or source file');
   }
 }
+
+/** The refusal of an output that would replace `what`. */
+export const wouldReplace = (file, what) =>
+  Object.assign(new Error(`The output ${path.resolve(file)} would replace ${what}. Name another file.`), {
+    code: 'invalid_argument',
+  });
+
+const identities = (files) =>
+  Promise.all(
+    [files]
+      .flat()
+      .filter(Boolean)
+      .map((file) => fileIdentity(file)),
+  );
+
+/**
+ * Refuses an output, or one of a list of them, that is a file which the command reads, by any spelling or link, before
+ * anything is written. Empty entries of `inputs` are skipped.
+ */
+export async function assertKeepsInputs(outputs, inputs) {
+  const read = await identities(inputs);
+  for (const output of await identities(outputs))
+    if (read.some((input) => sameFile(output, input)))
+      throw wouldReplace(output.resolved, 'a file that this command reads');
+}
+
+const realFolder = (folder) =>
+  fs.realpath(folder).catch((error) => {
+    throwUnlessMissing(error);
+    return path.resolve(folder);
+  });
+
+/**
+ * Refuses each output that lies in a portal or Solution source, or is a hard link to a file there. A source can be the
+ * whole checkout: the folder .paqvilo in it holds what the toolkit writes, and no source.
+ */
+export async function assertKeepsSources(outputs, sourceRoots) {
+  const roots = await Promise.all(sourceRoots.filter(Boolean).map(realFolder));
+  for (const output of await identities(outputs)) {
+    const canonical = await canonicalOutput(output.resolved);
+    for (const root of roots) {
+      const isInside = inside(root, canonical);
+      if (isInside && path.relative(root, canonical).split(path.sep).includes('.paqvilo')) continue;
+      if (isInside || (needsLinkedSourceScan(output) && (await containsLinkedSource(root, output.stat))))
+        throw wouldReplace(output.resolved, 'or add to the sources that this command reads');
+    }
+  }
+}
+
+/** Refuses a file that a link in its path, or the file itself as a link, puts outside `folder`, which exists. */
+export async function assertOutputBelow(folder, file) {
+  if (!inside(await fs.realpath(folder), await canonicalOutput(file)))
+    throw new Error(`${file} leads through a link out of ${folder}`);
+}

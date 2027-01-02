@@ -20,6 +20,8 @@ const attr = (node, name) =>
   node?.attrs?.[Object.keys(node.attrs ?? {}).find((key) => key.toLowerCase() === name.toLowerCase())];
 const text = (node, name) => child(node, name)?.text.trim();
 const value = (node, name) => text(node, name) || attr(node, name);
+// The class alone, also when a file writes the assembly-qualified name.
+const typeNameOf = (type) => (value(type, 'TypeName') || value(type, 'Name') || '').split(',')[0].trim();
 const lookupId = (node, name) => canonical(value(node, name) || text(child(node, name), name));
 const lookupName = (node, name) => text(child(node, name), 'Name');
 function numeric(value) {
@@ -177,7 +179,7 @@ function pluginAssemblyFacts(root) {
         types.push({
           id: typeId,
           assemblyId: id,
-          name: value(type, 'TypeName') || value(type, 'Name') || '',
+          name: typeNameOf(type),
           friendlyName: value(type, 'FriendlyName') ?? null,
         });
     }
@@ -192,7 +194,7 @@ function appendRootPluginTypes(root, types) {
       types.push({
         id,
         assemblyId: lookupId(type, 'PluginAssemblyId') || null,
-        name: value(type, 'TypeName') || value(type, 'Name') || '',
+        name: typeNameOf(type),
         friendlyName: value(type, 'FriendlyName') ?? null,
       });
   }

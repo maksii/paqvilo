@@ -34,7 +34,7 @@ async function fixture(t) {
       file,
       name: 'exported.js',
       url: '/exported.js',
-      metadata: { adx_filename: 'sample_eafRTEConfiguration.js' },
+      metadata: { adx_filename: 'sample_RTEConfiguration.js' },
     },
     portal = { sourceDir: directory, webFiles: [resource] },
     origin = 'https://portal.example.test',
@@ -73,11 +73,11 @@ test('observed static JSON is bound to the exact exported source SHA and capture
     capture = await captureRichTextConfiguration(f.cache, f.live, {
       portal: f.portal,
       resource: f.resource,
-      configUrl: '/WebResources/sample_eafRTEConfiguration.js',
+      configUrl: '/WebResources/sample_RTEConfiguration.js',
     });
   assert.deepEqual(f.requests, [
     {
-      path: '/_webresource/sample_eafrteconfiguration.js',
+      path: '/_webresource/sample_rteconfiguration.js',
       options: { method: 'GET' },
     },
   ]);
@@ -184,7 +184,7 @@ test('rich-text dependency capture uses the observed active JSON plugin list wit
         {
           richText: {
             name: 'MscrmControls.RichTextEditor.RichTextEditorControl',
-            configUrl: '/WebResources/sample_eafRTEConfiguration.js',
+            configUrl: '/WebResources/sample_RTEConfiguration.js',
           },
         },
       ],
@@ -208,7 +208,7 @@ test('HTTP mapped local configuration serves validated observation until source 
   );
   await fs.writeFile(
     path.join(f.directory, 'Config.webfile.yml'),
-    'adx_webfileid: config\nadx_name: exported.js\nadx_partialurl: exported.js\nadx_filename: sample_eafRTEConfiguration.js\nadx_parentpageid: home',
+    'adx_webfileid: config\nadx_name: exported.js\nadx_partialurl: exported.js\nadx_filename: sample_RTEConfiguration.js\nadx_parentpageid: home',
   );
   await fs.writeFile(path.join(f.directory, 'Config.webfile.js'), JSON.stringify(f.source));
   const app = await createSimulator({
@@ -223,7 +223,7 @@ test('HTTP mapped local configuration serves validated observation until source 
   const capture = await captureRichTextConfiguration(f.cache, f.live, {
     portal: app.portal,
     resource,
-    configUrl: '/WebResources/sample_eafRTEConfiguration.js',
+    configUrl: '/WebResources/sample_RTEConfiguration.js',
   });
   const response = await fetch(app.url + '/__sim/api/config', {
     method: 'PATCH',
@@ -253,7 +253,7 @@ test('HTTP mapped local configuration serves validated observation until source 
   assert.deepEqual(await served.json(), f.observed);
   const state = await (await fetch(reopened.url + '/__sim/api/state?summary=1')).json();
   assert.equal(state.status.richTextConfigurations[0].status, 'eligible');
-  assert.equal(state.status.richTextConfigurations[0].observedPath, '/_webresource/sample_eafrteconfiguration.js');
+  assert.equal(state.status.richTextConfigurations[0].observedPath, '/_webresource/sample_rteconfiguration.js');
   await fs.writeFile(resource.file, JSON.stringify({ defaultSupportedProps: { height: 260 } }));
   served = await fetch(reopened.url + '/exported.js');
   assert.equal(served.headers.get('x-sim-resource-provider'), null);

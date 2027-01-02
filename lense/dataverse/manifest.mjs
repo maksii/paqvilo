@@ -88,9 +88,10 @@ function validateSolutionEntries(manifest) {
   const earlier = new Set();
   for (const solution of manifest.solutions) {
     identifier(solution.uniqueName);
+    // The parts that creating the solutions row takes (recorded 2027-01-01, two runs); the text is sent as written.
     ensure(
-      solution.friendlyName && /^\d+\.\d+\.\d+\.\d+$/.test(solution.version),
-      'solution needs friendlyName and four-part version',
+      solution.friendlyName && /^\d+(?:\.\d+){1,3}$/.test(solution.version),
+      'solution needs friendlyName and a version of two to four numeric parts: major.minor, major.minor.build or major.minor.build.revision',
     );
     for (const dependency of solution.dependsOn ?? [])
       ensure(earlier.has(dependency), 'solutions must be listed in dependency order');
@@ -361,17 +362,28 @@ export function validateManifest(input = requiredArgument('validateManifest(mani
   return manifest;
 }
 
+const XML_FILES = [
+  ['forms', 'formXmlFile', 'formXml'],
+  ['views', 'fetchXmlFile', 'fetchXml'],
+  ['views', 'layoutXmlFile', 'layoutXml'],
+];
+
+/** The form and view XML files that a manifest names, each with the `item` and the `property` that take its text. */
+const xmlFiles = (raw, file) =>
+  XML_FILES.flatMap(([kind, source, property]) =>
+    (raw[kind] ?? [])
+      .filter((item) => item[source])
+      .map((item) => ({ item, property, file: path.resolve(path.dirname(file), item[source]) })),
+  );
+
+/** The paths of the XML files that the manifest in `file` names. */
+export const manifestXmlFiles = async (file) =>
+  xmlFiles(await readInputJson(file, 'manifest'), file).map((entry) => entry.file);
+
 export async function readManifest(file = requiredArgument('readManifest(file)', 'a manifest file path')) {
   if (file instanceof URL) file = fileURLToPath(file);
   const raw = await readInputJson(file, 'manifest');
-  for (const form of raw.forms ?? [])
-    if (form.formXmlFile) form.formXml = await readInputFile(path.resolve(path.dirname(file), form.formXmlFile));
-  for (const view of raw.views ?? [])
-    for (const [source, target] of [
-      ['fetchXmlFile', 'fetchXml'],
-      ['layoutXmlFile', 'layoutXml'],
-    ])
-      if (view[source]) view[target] = await readInputFile(path.resolve(path.dirname(file), view[source]));
+  for (const { item, property, file: xml } of xmlFiles(raw, file)) item[property] = await readInputFile(xml);
   const manifest = validateManifest(raw);
   for (const form of manifest.forms)
     ensure(typeof form.formXml === 'string' && form.formXml.includes('<form'), 'formXML required');

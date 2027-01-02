@@ -536,20 +536,26 @@ test('watch prints ended spans or traces that match its filters and stops after 
   assert.match(human.stdout, /^\S+ {2}ok {2}0 ms {2}1 span {2}0 errors {2}Invented job {2}trace \S+$/m);
 });
 
-// @test-kind compatibility: legacy kind and module filters still find bus deliveries in the live stream
-test('watch filters messaging spans and traces by transport, legacy labels and trace prefix', async (t) => {
+// @test-kind contract: a module filter names one module, so web hooks and bus deliveries never mix in the live stream
+test('watch filters messaging spans and traces by transport, module and trace prefix', async (t) => {
   const { origin } = await fixture(t, { endStream: true, delivery: true });
   for (const flags of [
     ['--kind', 'servicebus', '--module', 'messaging', '--trace-id', 'ABCDEF00'],
-    ['--kind', 'webhook', '--module', 'webhooks'],
-    ['--trace-end', '--kind', 'webhook', '--module', 'webhooks'],
+    ['--trace-end', '--kind', 'servicebus', '--module', 'messaging'],
   ]) {
     const result = await cli('watch', ...flags, '--origin', origin, '--json');
     assert.equal(result.status, 0, result.stderr);
     assert.equal(JSON.parse(result.stdout).result.span.name, 'Send local/items');
   }
+  for (const flags of [[], ['--trace-end']]) {
+    const other = await cli('watch', ...flags, '--module', 'webhooks', '--origin', origin, '--json');
+    assert.equal(other.stdout, '', 'a bus delivery is no web hook');
+  }
+  const unknown = await cli('watch', '--kind', 'webhook', '--origin', origin);
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /kind must be one of .*servicebus.* \(got "webhook"\)/);
   const stats = await json('stats', '--module', 'messaging', '--origin', origin);
-  assert.equal(stats.byKind.servicebus.count, 3);
+  assert.equal(stats.byKind.servicebus.count, 4, 'one delivery for each watch that reached the stream');
   assert.equal(stats.byKind.webhook, undefined);
 });
 

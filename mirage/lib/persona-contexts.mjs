@@ -8,7 +8,8 @@ const failure = (message, status = 400, code = 'PersonaContextInvalid') =>
   Object.assign(new Error(message), { status, code });
 /** Owns only runtimes it starts. Sharing is explicit by context/scenario and
  * instanceKey; independent tests can request distinct keys. Definitions are
- * fingerprinted, so editing a context never silently mutates an open runtime. */
+ * fingerprinted, so editing a context never silently mutates an open runtime.
+ * Without a `directory` (null) the copies are made in memory: `snapshot` gets no file. `start` gets what it returned. */
 export function createPersonaContexts({
   snapshot,
   start,
@@ -24,7 +25,7 @@ export function createPersonaContexts({
   // A parent that was killed leaves its snapshot folders, each a copy of the state: the first launch of this manager
   // removes those no running runtime uses. A folder that cannot be judged or removed is left where it is.
   const sweepAbandoned = async () => {
-    if (swept) return;
+    if (swept || !directory) return;
     swept = true;
     const owned = new Set([...entries.values()].map((entry) => entry.directory));
     const names = await fs.readdir(directory).catch(() => []);
@@ -52,6 +53,9 @@ export function createPersonaContexts({
     isolated: true,
     status: entry.closing ? 'stopping' : 'running',
   });
+  const discard = async (folder) => {
+    if (folder) await fs.rm(folder, { recursive: true, force: true });
+  };
   const stop = async (id) => {
     const entry = [...entries.values()].find((item) => item.id === id);
     if (!entry) throw failure('Persona runtime not found', 404, 'PersonaContextNotFound');
@@ -60,7 +64,7 @@ export function createPersonaContexts({
       await entry.runtime.close();
       entry.stopped = true;
     }
-    await fs.rm(entry.directory, { recursive: true, force: true });
+    await discard(entry.directory);
     entries.delete(entry.key);
     return { stopped: id };
   };
@@ -90,13 +94,13 @@ export function createPersonaContexts({
               409,
               'PersonaContextLimit',
             );
-          await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+          if (directory) await fs.mkdir(directory, { recursive: true, mode: 0o700 });
           await sweepAbandoned();
-          const instanceDirectory = await fs.mkdtemp(path.join(directory, 'instance-'));
+          const instanceDirectory = directory && (await fs.mkdtemp(path.join(directory, 'instance-')));
           try {
-            const file = path.join(instanceDirectory, 'state.json');
-            await snapshot(file);
-            const runtime = await start({ file, definition: effective });
+            const file = instanceDirectory && path.join(instanceDirectory, 'state.json');
+            const copied = await snapshot(file);
+            const runtime = await start({ file, copied, definition: effective });
             entry = {
               id: randomUUID(),
               key,
@@ -109,7 +113,7 @@ export function createPersonaContexts({
             };
             entries.set(key, entry);
           } catch (cause) {
-            await fs.rm(instanceDirectory, { recursive: true, force: true });
+            await discard(instanceDirectory);
             throw cause;
           }
         }

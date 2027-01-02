@@ -10,14 +10,51 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { DataStore, validatePlugin } from './data.mjs';
-import { mergeDatasetPermissions } from './dataset-permissions.mjs';
+import { commandFacts } from './platform-facts.mjs';
+import { grantDatasetPermissions, mergePermissions } from './dataset-permissions.mjs';
 import { restoreConfiguredRules } from './permission-source.mjs';
 import { assertPermissionList } from './permission-shape.mjs';
 import { assertLocalRoles } from './local-permission-roles.mjs';
 import { assertDatasetProfile, datasetApplied, datasetVersion, startupDataset } from './startup-dataset.mjs';
+import { hostedDatasets } from './startup-profiles.mjs';
 import { finishRecordSources } from './record-sources.mjs';
-import { sliceDrift, sliceOptions, sliceRecorder } from './dataset-receipt.mjs';
-import { restoreReferencedRows, restoreRulePosition, retireDataset } from './dataset-refresh.mjs';
+import { ownsRows, patchesRows } from './dataset-collisions.mjs';
+import { recordLostColumns } from './dataset-columns.mjs';
+import {
+  beforePatches,
+  dateRecorder,
+  isInOrder,
+  lookupAvailability,
+  orderFor,
+  profileOrder,
+  projectColumns,
+  rekeyClaims,
+  stackDatasets,
+  suppliedRows,
+  targetRows,
+  unresolvedPatchedLookups,
+  valuesOfDataset,
+} from './dataset-layers.mjs';
+import {
+  changedSince,
+  markTemporary,
+  roleKey,
+  sliceDrift,
+  sliceOptions,
+  sliceReceipt,
+  versionNotes,
+} from './dataset-receipt.mjs';
+import { accessText, stackAccess } from './dataset-access.mjs';
+import {
+  beforePatchSteps,
+  mappingRecord,
+  mergeMappings,
+  redefinedMappings,
+  settleMappings,
+  takeBackMappings,
+} from './dataset-mappings.mjs';
+import { referencedRows } from './dataset-refresh.mjs';
+import { FILE_PACK, readDatasetFile } from './dataset-file.mjs';
 import { DATASET_ERRORS, datasetError, nameList, withCopyableFragment, withDatasetCode } from './dataset-error.mjs';
 import { assertOfflineState } from './offline-state.mjs';
 import { discoverPacks, presetLibrary } from './preset-registry.mjs';
@@ -26,10 +63,12 @@ import { fieldIndexFromMappings, formatViolations, schemaViolations } from './sc
 import { validatePersonaCatalog, mergePersonaCatalogs } from './persona-catalog.mjs';
 import { membershipsForRoles, portalWebRoles } from './permissions.mjs';
 import { SITE_MEMBERSHIPS } from './platform-tables.mjs';
-import { grantContactRoles, membershipMapping } from './site-tables.mjs';
-import { assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
+import { grantContactRoles, membershipMapping, storeAssignedMemberships } from './site-tables.mjs';
+import { activeAlternateKeys, assertDatasetAlternateKeys, snapshotSolutionKeys } from './alternate-key-values.mjs';
+import { assertGeneratedKey, refuseRowsWithout } from './mapping-statements.mjs';
 import { nextRowVersion, stampSeededVersions } from './dataverse-changes.mjs';
 import { guidKey } from './dataverse-values.mjs';
+import { referenceTable } from './record-values.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import {
   appendStoredRecord,
@@ -39,7 +78,6 @@ import {
   rowVersionFloor,
 } from './record-tables.mjs';
 import { compactRecordGraph } from './record-compaction.mjs';
-import { takeSeeds } from './record-date-log.mjs';
 import { stateSeedTime } from './record-date-seeds.mjs';
 import { systemClock } from './runtime-clock.mjs';
 
@@ -128,20 +166,6 @@ function mergeDatasetPlugins(result, plugins = []) {
     ids.add(rule.id);
   }
   return added;
-}
-
-/** Merge mappings: generated definitions under existing (explicit edits win). */
-function mergeMappings(target, mappings = {}) {
-  for (const [table, mapping] of Object.entries(mappings)) {
-    const existing = own(target, table);
-    if (!existing) target[table] = clone(mapping);
-    else if (existing.userConfigured !== true)
-      target[table] = {
-        ...clone(mapping),
-        ...clone(existing),
-        relationships: { ...clone(mapping.relationships ?? {}), ...clone(existing.relationships ?? {}) },
-      };
-  }
 }
 
 // Membership of an id in a target table: the primary key index of a paged table, otherwise a set of its keys.
@@ -233,18 +257,9 @@ function rowPatcher(target, idColumn, append, patches) {
   };
 }
 
-// The table that takes `rows`. Rows a pack streamed into paged storage (`records.table()`) keep the whole table there.
-function targetRows(state, table, rows, idColumn) {
-  const current = own(state.tables, table),
-    paged = pagedRecordsOf(rows);
-  if (current && (!paged || pagedRecordsOf(current))) return current;
-  const target = paged ? paged.session.from(current ?? [], { primaryKey: idColumn }) : [];
-  state.tables[table] = target;
-  return target;
-}
-
 /** Existing rows win unless a fragment explicitly patches the supplied fields. */
-function mergeRows(state, tables = {}, report, { patchRows = false, recorder, patches } = {}) {
+function mergeRows(state, tables = {}, report, { patchRows = false, patches, dates } = {}) {
+  const from = { id: null, part: patchRows ? 'patched' : 'added' };
   for (const [table, rows] of Object.entries(tables)) {
     const idColumn = idColumnOf(state, table);
     const target = targetRows(state, table, rows, idColumn);
@@ -256,35 +271,33 @@ function mergeRows(state, tables = {}, report, { patchRows = false, recorder, pa
       let index = 0;
       for (const row of readRecordValues(rows)) {
         const id = own(row, idColumn);
-        if (id == null)
-          throw datasetError(
-            DATASET_ERRORS.keyMissing,
-            `Cannot merge ${table} row without ${idColumn} (row ${index} of the supplied rows).`,
-            { table, row: index, idColumn },
-          );
+        if (id == null) throw missingKey(table, index, idColumn);
         const outcome = write(id, row, index);
         entry[outcome]++;
-        if (outcome === 'added') recorder?.row(table, rowKey(id));
+        if (outcome === 'added') dates?.added(from, table, rowKey(id));
+        if (outcome === 'patched') dates?.written(from, table, rowKey(id), Object.keys(row));
         index++;
       }
     });
   }
 }
 
-function mergeDatasetCatalog(result, fragment, basePreset, packId, groupMetadata) {
-  let catalog = result.personaCatalog;
-  if (basePreset?.personaCatalog !== undefined)
-    catalog = mergePersonaCatalogs(
-      catalog,
-      validatePersonaCatalog(basePreset.personaCatalog, `Preset ${basePreset.id ?? basePreset.name ?? 'base'}`),
-    );
+// Each catalogue with its `groupMetadata`. That of a base preset never changes the texts of a group.
+function suppliedCatalogs(fragment, basePreset, packId, groupMetadata = 'existing') {
+  const catalogs = [];
+  if (basePreset?.personaCatalog !== undefined) {
+    const source = `Preset ${basePreset.id ?? basePreset.name ?? 'base'}`;
+    catalogs.push([validatePersonaCatalog(basePreset.personaCatalog, source), 'existing']);
+  }
   if (fragment.personaCatalog !== undefined)
-    catalog = mergePersonaCatalogs(
-      catalog,
-      validatePersonaCatalog(fragment.personaCatalog, `Dataset ${packId ?? 'pack'}`),
-      { groupMetadata },
-    );
-  if (catalog !== undefined) result.personaCatalog = validatePersonaCatalog(catalog, 'Merged state');
+    catalogs.push([validatePersonaCatalog(fragment.personaCatalog, `Dataset ${packId ?? 'pack'}`), groupMetadata]);
+  return catalogs;
+}
+
+function mergeCatalogs(state, catalogs) {
+  let catalog = state.personaCatalog;
+  for (const [added, groupMetadata] of catalogs) catalog = mergePersonaCatalogs(catalog, added, { groupMetadata });
+  if (catalog !== undefined) state.personaCatalog = validatePersonaCatalog(catalog, 'Merged state');
 }
 
 function validatePersonaRoleDescriptor(descriptor) {
@@ -303,7 +316,8 @@ function validatePersonaRoleDescriptor(descriptor) {
     );
 }
 
-function materializeDatasetMemberships(result, fragment, basePreset, portal) {
+/** The web role memberships of the personas of a dataset. */
+function datasetMemberships(result, fragment, basePreset, portal) {
   if (!portal || !Array.isArray(portal.records))
     throw new Error('Persona memberships require the selected imported portal export.');
   const descriptors = fragment.personaRoles ?? [];
@@ -337,50 +351,82 @@ function materializeDatasetMemberships(result, fragment, basePreset, portal) {
   }
   // Resolve every role before adding any assignments. Catalogue metadata and
   // a base preset never implicitly create memberships during additive merge.
-  const assignments = membershipsForRoles(portal, descriptors);
-  if (!assignments.length) return 0;
-  const memberships = result.simulator?.contactRoles ?? [];
-  const seen = new Set(memberships.map((entry) => `${normalizeId(entry.contactId)}:${normalizeId(entry.roleId)}`));
-  let addedMemberships = 0;
-  for (const assignment of assignments) {
-    const key = `${assignment.contactId}:${assignment.roleId}`;
-    if (seen.has(key)) continue;
-    seen.add(key);
-    addedMemberships++;
-  }
-  grantContactRoles(portal, result, assignments);
-  return addedMemberships;
+  return membershipsForRoles(portal, descriptors);
 }
 
-/** Every `{ id, logical_name }` lookup in the listed tables resolves to a row. */
+function addMemberships(state, assignments, portal) {
+  if (!assignments.length) return 0;
+  const keys = () => new Set((state.simulator?.contactRoles ?? []).map(roleKey)).size;
+  const before = keys();
+  grantContactRoles(portal, state, assignments);
+  return keys() - before;
+}
+
+// Without an ID everything becomes ordinary data of the state.
+function mergeAccess(state, { rules, permissions, catalogs, roles }, portal) {
+  mergeCatalogs(state, catalogs);
+  const plugins = mergeDatasetPlugins(state, rules).length;
+  restoreConfiguredRules(state);
+  return {
+    plugins,
+    permissions: mergePermissions(state, permissions),
+    memberships: addMemberships(state, roles, portal),
+  };
+}
+
+// The access parts of a slice, in the order of the datasets. Additive permissions are kept apart.
+function stackSliceAccess(state, offers, { sliceId, portal, order, additive }) {
+  const access = accessText(offers);
+  const places = order ?? [...sliceOrder(state), sliceId];
+  const records = stackAccess(state, { next: new Map([[sliceId, { added: { access } }]]), order: places, portal });
+  const { pluginIds, claims } = records[sliceId];
+  const grants = additive ? grantDatasetPermissions(state, additive, { sliceId, portal, order: places }) : 0;
+  return {
+    pluginIds,
+    added: { ...claims, ...(access ? { access } : {}) },
+    counts: {
+      plugins: pluginIds.length,
+      permissions: (claims.permissions?.length ?? 0) + grants,
+      memberships: claims.contactRoles?.length ?? 0,
+    },
+  };
+}
+
+/** Every lookup with an ID and a table name in the listed tables resolves to a row. */
 export function findDanglingLookups(
   state = requiredArgument('findDanglingLookups(state)', 'a runtime state'),
   tables = Object.keys(state.tables ?? {}),
 ) {
+  return danglingLookups(
+    state,
+    tables.map((table) => [table, own(state.tables, table) ?? []]),
+  );
+}
+
+function lookupTargets(state) {
   const indexes = new Map();
-  const has = (table, id) => {
+  return (table, id) => {
     if (!indexes.has(table)) indexes.set(table, existingKeys(own(state.tables, table) ?? [], idColumnOf(state, table)));
     return indexes.get(table).has(id);
   };
+}
+
+// `tables` are the rows to look at, as [table, rows]; the targets are those of the state.
+function danglingLookups(state, tables, available) {
+  const has = lookupTargets(state);
   const dangling = [];
-  for (const table of tables)
-    for (const row of readRecordValues(own(state.tables, table) ?? []))
-      for (const [field, value] of Object.entries(row))
-        if (
-          value &&
-          typeof value === 'object' &&
-          !Array.isArray(value) &&
-          value.logical_name &&
-          value.id != null &&
-          !has(String(value.logical_name).toLowerCase(), value.id)
-        )
-          dangling.push({
-            table,
-            id: own(row, idColumnOf(state, table)),
-            field,
-            target: value.logical_name,
-            value: value.id,
-          });
+  const checkRow = (table, row) => {
+    for (const [field, value] of Object.entries(row)) {
+      if (value?.id == null || Array.isArray(value)) continue;
+      const target = referenceTable(value);
+      if (!target) continue;
+      const name = String(target).toLowerCase();
+      const id = own(row, idColumnOf(state, table));
+      if (!(available?.(table, rowKey(id), field, name, rowKey(value.id), has) ?? has(name, value.id)))
+        dangling.push({ table, id, field, target, value: value.id });
+    }
+  };
+  for (const [table, rows] of tables) for (const row of readRecordValues(rows)) checkRow(table, row);
   return dangling;
 }
 
@@ -422,17 +468,14 @@ function validateMerge(
     throw new Error('groupMetadata must be existing or slice.');
 }
 
-function recordDataset(result, fragment, { packId = 'pack', sliceId, receipt }, pluginIds) {
+function recordDataset(result, fragment, { packId = 'pack', sliceId, receipt, order }, pluginIds) {
   const provenance = clone(fragment.provenance ?? {});
   const source = (result.provenance ??= {});
   if (sliceId === undefined) {
     source.dataPacks = { ...source.dataPacks, [packId]: provenance };
     return;
   }
-  // Keep the first slice visible to older consumers without replacing pack or earlier slice metadata.
-  if (!Object.hasOwn(source.dataPacks ?? {}, packId))
-    source.dataPacks = { ...source.dataPacks, [packId]: clone(provenance) };
-  source.datasetSlices = [...(source.datasetSlices ?? []), sliceId];
+  source.datasetSlices = order ?? [...(source.datasetSlices ?? []), sliceId];
   source.datasetSliceDetails = {
     ...source.datasetSliceDetails,
     [sliceId]: { packId, provenance, ...(pluginIds.length ? { pluginIds } : {}), ...receipt },
@@ -450,12 +493,52 @@ function fragmentRowIndex(result, fragment, { table, id }) {
   return undefined;
 }
 
-function assertDatasetLookups(result, fragment) {
-  const dangling = findDanglingLookups(result, Object.keys(fragment.tables ?? {}));
+// `later` (laterThan) has what the next datasets supply. A new state does not have that yet when it takes this fragment.
+function assertDatasetLookups(result, fragment, later, stacked, sliceId) {
+  const tables = Object.keys(fragment.tables ?? {}).map((table) => [table, own(result.tables, table) ?? []]);
+  // A local deletion leaves the dataset's claim on the target. Exclude the old receipt of the slice being replaced.
+  const supplied = stacked && suppliedRows(result, [sliceId]);
+  // Only test the order for links supplied by this dataset. Earlier rows can have local edits, and a row that
+  // comes to light is checked after the last dataset of the start.
+  const available = (table, key, field, target, targetKey, has) =>
+    (has(target, targetKey) || supplied(target, targetKey)) &&
+    !(later?.(target, targetKey)?.isRow && stacked.supplies(sliceId, table, key, field));
+  const dangling = danglingLookups(result, tables, stacked ? available : undefined).filter(
+    ({ table, id, field }) => !later?.(table, rowKey(id))?.columns.has(field),
+  );
+  refuseLookups(dangling, (entry) => fragmentRowIndex(result, fragment, entry));
+}
+
+// The alternate keys of the `selected` tables. When only rows of `later` datasets repeat one, another new dataset can still
+// replace such a row: answers the tables, for the check after the last dataset (uncoveredRows).
+function assertStepAlternateKeys({ mappings, tables, settings }, selected, seeds, later) {
+  const check = (rows) => assertDatasetAlternateKeys(mappings, rows, selected, settings?.collation, seeds);
+  try {
+    check(tables);
+    return [];
+  } catch (error) {
+    if (!later) throw error;
+    check(Object.fromEntries([...selected].map((table) => [table, rowsBefore(later, { mappings, tables }, table)])));
+    return [...selected];
+  }
+}
+
+// The rows of a table without what the `later` datasets supply.
+function rowsBefore(later, state, table) {
+  const idColumn = idColumnOf(state, table);
+  return Array.from(readRecordValues(own(state.tables, table) ?? [])).flatMap((row) => {
+    const supplied = later(table, rowKey(own(row, idColumn)));
+    if (!supplied) return [row];
+    if (supplied.isRow) return [];
+    return [Object.fromEntries(Object.entries(row).filter(([name]) => !supplied.columns.has(name)))];
+  });
+}
+
+function refuseLookups(dangling, rowIndexOf, note = '') {
   if (!dangling.length) return;
   const lookups = dangling
     .slice(0, 5)
-    .map((entry) => ({ ...entry, row: fragmentRowIndex(result, fragment, entry) }))
+    .map((entry) => ({ ...entry, row: rowIndexOf(entry) }))
     .map((entry) => ({
       ...entry,
       text:
@@ -465,24 +548,171 @@ function assertDatasetLookups(result, fragment) {
   const more = dangling.length > lookups.length ? `, and ${dangling.length - lookups.length} more` : '';
   throw datasetError(
     DATASET_ERRORS.lookup,
-    `Generated data has ${dangling.length} unresolved lookup(s): ${lookups.map(({ text }) => text).join(', ')}${more}`,
+    `Generated data has ${dangling.length} unresolved lookup(s): ${lookups.map(({ text }) => text).join(', ')}${more}${note}`,
     { lookups: lookups.map(({ text: _text, ...entry }) => entry) },
   );
 }
 
-// Generated rows of schema-complete tables must match the bootstrapped
-// field list and option sets (mapping.fieldMetadata of Web API tables).
-function assertDatasetSchema(result, fragment) {
-  const violations = schemaViolations(fragment.tables ?? {}, fieldIndexFromMappings(result.mappings), {
+// Check the state and status reason together when a patch supplies only one.
+function checkedRows(result, table, rows, checkRetainedStatus) {
+  const isOpen = (row) => ('statuscode' in row ? !('statecode' in row) : checkRetainedStatus && 'statecode' in row);
+  const idColumn = idColumnOf(result, table);
+  const keyOf = (row) => rowKey(row[idColumn]);
+  const open = new Map();
+  for (const row of readRecordValues(rows)) if (isOpen(row)) open.set(keyOf(row), null);
+  if (!open.size) return rows;
+  for (const row of readRecordValues(result.tables[table])) {
+    const key = keyOf(row);
+    if (open.has(key)) open.set(key, { statecode: row.statecode, statuscode: row.statuscode });
+  }
+  return Array.from(readRecordValues(rows), (row) => {
+    if (!isOpen(row)) return row;
+    const stored = open.get(keyOf(row));
+    if ('statuscode' in row) return stored?.statecode == null ? row : { ...row, statecode: stored.statecode };
+    // A later patch may already have replaced this state and its reason.
+    if (stored?.statuscode == null || !isDeepStrictEqual(row.statecode, stored.statecode)) return row;
+    return { ...row, statuscode: stored.statuscode };
+  });
+}
+
+// The rows must fit the columns of the state, by the checks that a project has for its fixtures (schemaViolations). The
+// alternate keys are compared apart, over all rows and by the collation of the state (assertDatasetAlternateKeys).
+function assertDatasetSchema(
+  result,
+  fragment,
+  { rowIndexOf = (entry) => fragmentRowIndex(result, fragment, entry), note = '', patchRows = false } = {},
+) {
+  const names = Object.keys(fragment.tables ?? {});
+  const index = fieldIndexFromMappings(
+    Object.fromEntries(
+      names.flatMap((table) => {
+        const mapping = own(result.mappings, table);
+        return mapping ? [[table, { ...mapping, alternateKeys: [] }]] : [];
+      }),
+    ),
+  );
+  const tables = Object.fromEntries(
+    names.map((table) => {
+      const checkRetainedStatus = patchRows && Boolean(index.tables[table]?.columns?.statuscode?.states);
+      return [table, checkedRows(result, table, fragment.tables[table], checkRetainedStatus)];
+    }),
+  );
+  const violations = schemaViolations(tables, index, {
     idColumn: (table) => idColumnOf(result, table),
-  }).map((entry) => ({ ...entry, row: fragmentRowIndex(result, fragment, { ...entry, id: entry.sample }) }));
+  }).map((entry) => ({ ...entry, row: rowIndexOf({ ...entry, id: entry.sample }) }));
   if (!violations.length) return;
-  const lines = formatViolations(violations).map((line, index) => `${line} [first row ${violations[index].row}]`);
+  const lines = formatViolations(violations).map((line, index) => {
+    const { row } = violations[index];
+    return row === undefined ? line : `${line} [first row ${row}]`;
+  });
   throw datasetError(
     DATASET_ERRORS.schema,
-    `Generated data does not match the bootstrapped schema:\n${lines.join('\n')}`,
+    `Generated data does not match the bootstrapped schema:\n${lines.join('\n')}${note}`,
     { violations },
   );
+}
+
+const UNCOVERED = '. Another dataset had these rows before, so they were not in use until this change of the datasets.';
+
+/**
+ * Collects what the datasets that stay supply only now, because another one went, moved or changed. Nothing compared these
+ * values with the other rows before, so `check(state)` refuses what a new state of the same datasets refuses. A caller with
+ * several changes checks once after the last: one can supply what another needs. Create it before the first change.
+ */
+export function uncoveredRows(state) {
+  const { datasetSlices = [], datasetSliceDetails: details } = state.provenance ?? {};
+  const names = new Set(datasetSlices.flatMap((id) => Object.keys(details[id].added.supplied)));
+  const seeds = snapshotSolutionKeys(state, names);
+  const found = new Map();
+  const transferred = new Map();
+  const remapped = new Set();
+  let mappings;
+  let refreshed;
+  let context;
+  return {
+    // A temporary mapping can go just before its replacement arrives. Check the surviving rows
+    // against the mappings as each dataset sees them after all the changes of the start.
+    remapped(affected, seen, records, ids = []) {
+      for (const table of affected) remapped.add(table);
+      mappings = seen;
+      refreshed = new Set(ids);
+      context = records;
+    },
+    add(stacked) {
+      for (const { table, key } of stacked?.transferred ?? []) {
+        if (!transferred.has(table)) transferred.set(table, new Set());
+        transferred.get(table).add(key);
+      }
+      for (const { table, key, columns } of stacked?.uncovered ?? []) {
+        if (!found.has(table)) found.set(table, new Map());
+        const rows = found.get(table);
+        rows.set(key, new Set([...(rows.get(key) ?? []), ...columns]));
+      }
+      for (const table of stacked?.unchecked ?? []) if (!found.has(table)) found.set(table, new Map());
+    },
+    check(changed) {
+      if (mappings) {
+        for (const [id, seen] of mappings) if (!refreshed.has(id)) assertRowsFit(changed, id, remapped, seen);
+        for (const table of remapped) if (!found.has(table)) found.set(table, new Map());
+        // Unchanged earlier layers already passed the check. A local edit made with a patch in
+        // force need not have been valid before that patch.
+        const check = (id, table, patch) => {
+          if (!activeAlternateKeys(mappings.get(id)?.[table] ?? {}).length) return false;
+          const before = beforePatchSteps({ datasetSlices, datasetSliceDetails: details }, patch, table);
+          const after = beforePatchSteps(changed.provenance, patch, table);
+          return !isDeepStrictEqual(before, after) || after.some((step) => step.rows && refreshed.has(step.id));
+        };
+        for (const { id, table, rows } of beforePatches(changed, stackContext(changed, context), check))
+          assertDatasetAlternateKeys(mappings.get(id), { [table]: rows }, [table], changed.settings?.collation, seeds);
+      }
+      if (found.size) withDatasetCode(() => assertUncovered(changed, found, seeds));
+      assertLookupOrder(changed, { datasetSlices, datasetSliceDetails: details }, transferred);
+    },
+  };
+}
+
+// Even an unchanged lookup can lose a target: its dataset overtook another one, or the target passed to another
+// dataset. Check the final order, leaving unrelated edits and deleted rows alone.
+function assertLookupOrder(state, before, transferred) {
+  const { datasetSlices = [], datasetSliceDetails: details } = state.provenance ?? {};
+  const previous = new Map(before.datasetSlices.map((id, i) => [id, i]));
+  const moved = [];
+  let earliest = previous.size;
+  for (const id of datasetSlices.toReversed()) {
+    const position = previous.get(id);
+    if (position === undefined) continue;
+    if (transferred.size || position > earliest) moved.push(id);
+    else earliest = position;
+  }
+  const note = '. The target must come before or in the dataset that uses it.';
+  if (previous.size && before.datasetSliceDetails !== details)
+    refuseLookups(unresolvedPatchedLookups(state, { rowKey, has: lookupTargets(state) }), () => undefined, note);
+  if (!moved.length) return;
+  const names = new Set(moved.flatMap((id) => Object.keys(details[id].added.supplied)));
+  const tables = [...names].map((table) => [table, own(state.tables, table) ?? []]);
+  const dangling = danglingLookups(state, tables, lookupAvailability(state, { before, transferred }));
+  refuseLookups(dangling, () => undefined, note);
+}
+
+function assertUncovered(state, found, seeds) {
+  const tables = {};
+  for (const [table, rows] of found) {
+    if (!rows.size) continue;
+    const idColumn = idColumnOf(state, table);
+    tables[table] = [];
+    for (const row of readRecordValues(own(state.tables, table) ?? [])) {
+      const columns = rows.get(rowKey(own(row, idColumn)));
+      if (columns)
+        tables[table].push(
+          Object.fromEntries(Object.entries(row).filter(([name]) => name === idColumn || columns.has(name))),
+        );
+    }
+  }
+  assertDatasetAlternateKeys(state.mappings, state.tables, found.keys(), state.settings?.collation, seeds);
+  const dangling = danglingLookups(state, Object.entries(tables), lookupAvailability(state));
+  const rowIndexOf = () => undefined;
+  refuseLookups(dangling, rowIndexOf, UNCOVERED);
+  assertDatasetSchema(state, { tables }, { rowIndexOf, note: UNCOVERED, patchRows: true });
 }
 
 /**
@@ -491,6 +721,65 @@ function assertDatasetSchema(result, fragment) {
  */
 const mergeDatasetState = (state, fragment, ...rest) =>
   withDatasetCode(() => withCopyableFragment(fragment, () => mergeFragment(state, fragment, ...rest)));
+
+// What a fragment and its base preset supply besides rows. Additive permissions are kept apart.
+function suppliedAccess(fragment, { basePreset, packId, additivePermissions, groupMetadata }) {
+  if (additivePermissions !== undefined && typeof additivePermissions !== 'boolean')
+    throw new Error('additivePermissions must be a boolean.');
+  const permissions = [...(fragment.permissions ?? [])];
+  return {
+    base: {
+      rules: [],
+      permissions: basePreset?.permissions ?? [],
+      catalogs: suppliedCatalogs({}, basePreset, packId),
+      roles: [],
+    },
+    own: {
+      rules: fragment.plugins ?? [],
+      permissions: additivePermissions ? [] : permissions,
+      catalogs: suppliedCatalogs(fragment, null, packId, groupMetadata),
+      roles: [],
+    },
+    additive: additivePermissions ? permissions : undefined,
+  };
+}
+
+// Adds to the counts of `report`, and answers the parts of the receipt of a slice.
+function mergeSuppliedAccess(state, { base, own, additive }, options, report) {
+  const { portal, sliceId, givenBase } = options;
+  const count = ({ plugins, permissions, memberships }) => {
+    report.addedPlugins += plugins;
+    report.addedPermissions += permissions;
+    report.addedMemberships += memberships;
+  };
+  if (givenBase) count(mergeAccess(state, base, portal));
+  else for (const section of ['permissions', 'catalogs']) own[section].unshift(...base[section]);
+  if (sliceId !== undefined) {
+    const slice = stackSliceAccess(state, own, { ...options, additive });
+    count(slice.counts);
+    return slice;
+  }
+  if (additive) throw new Error('additivePermissions requires a sliceId.');
+  count(mergeAccess(state, own, portal));
+  return {};
+}
+
+const ownerOf = (sliceId) => (sliceId === undefined ? 'the supplied dataset' : `the dataset '${sliceId}'`);
+const earlierRecord = (state, { refreshes, sliceId }) =>
+  refreshes ? state.provenance.datasetSliceDetails[sliceId].added : undefined;
+
+// A refresh has worked the mappings out before: only copies of what the sources state can still be missing.
+const mappingsToMerge = (state, mappings = {}, { refreshes }) =>
+  refreshes ? Object.fromEntries(Object.entries(mappings).filter(([table]) => !own(state.mappings, table))) : mappings;
+
+// The mappings as a slice finds and completes them: later ones can have changed them since.
+const mappingsSeen = (state, { refreshes, sliceId }) => (refreshes ? refreshes.seenBy(sliceId) : state.mappings);
+
+// The mappings that a slice supplied, for its receipt. A refresh has worked `mapped` out before.
+function receiptMappings(merged, state, options) {
+  const earlier = earlierRecord(state, options);
+  return { ...mappingRecord(merged, earlier), ...(earlier?.mapped ? { mapped: earlier.mapped } : {}) };
+}
 
 function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds) {
   validateMerge(state, fragment, options);
@@ -505,8 +794,9 @@ function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds
     groupMetadata = fragment.groupMetadata,
   } = options;
   const result = copy(state);
-  // Only a startup dataset is recorded in full: its receipt is what drift checks and refreshes read.
-  const recorder = options.receipt && sliceRecorder(result);
+  // Only a slice has a receipt: drift checks and refreshes read it.
+  // `givenBase` says that the caller brought the base preset: what it adds is ordinary data, as no refresh brings it again.
+  const { receipt: receiptParts, givenBase = false } = options;
   const report = {
     base: {},
     generated: {},
@@ -515,7 +805,11 @@ function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds
     addedMemberships: 0,
     schemaViolations: 0,
   };
-  if (sliceId && datasetApplied(result, { id: sliceId, pack: packId, additivePermissions }, portal))
+  if (
+    sliceId &&
+    !options.refreshes &&
+    datasetApplied(result, { id: sliceId, pack: packId, additivePermissions }, portal)
+  )
     return { state: result, report };
   result.tables ??= {};
   const selected = new Set([
@@ -524,64 +818,143 @@ function mergeFragment(state, fragment, options = {}, copy = clone, captureSeeds
     ...Object.keys(basePreset?.mappings ?? {}),
     ...Object.keys(fragment.mappings ?? {}),
   ]);
+  const merged = [];
+  const wanted = (mappings) => mappingsToMerge(result, mappings, options);
+  const isSlice = sliceId !== undefined;
+  const owner = ownerOf(sliceId);
   if (basePreset) {
-    mergeMappings(result.mappings, basePreset.mappings);
-    mergeRows(result, basePreset.tables, report.base, { recorder });
+    const base = mergeMappings(result, wanted(basePreset.mappings), () => `the base preset of ${owner}`, {
+      isSlice: isSlice && !givenBase,
+    });
+    if (!givenBase) merged.push(base);
+    storeAssignedMemberships(result, basePreset.tables);
   }
   // A fragment's named base seeds the same way as the profile's startup preset.
-  const seeds = captureSeeds?.(result, selected);
-  mergeMappings(result.mappings, fragment.mappings);
-  mergeRows(result, fragment.tables, report.generated, { patchRows, recorder, patches: options.patches });
-  if (recorder) {
-    const added = (table) => recorder.keys(table);
-    takeSeeds(result, basePreset, { added });
-    takeSeeds(result, fragment, { added, patched: patchRows === true });
-  }
-  assertDatasetAlternateKeys(result.mappings, result.tables, selected, result.settings?.collation, seeds);
-  mergeDatasetCatalog(result, fragment, basePreset, packId, groupMetadata);
-  const pluginIds = mergeDatasetPlugins(result, fragment.plugins);
-  report.addedPlugins = pluginIds.length;
-  restoreConfiguredRules(result);
-  report.addedPermissions = mergeDatasetPermissions(result, fragment.permissions, basePreset?.permissions, {
-    sliceId,
-    additivePermissions,
-    portal,
-  });
-  assertDatasetLookups(result, fragment);
-  assertDatasetSchema(result, fragment);
-  if (materializePersonaMemberships)
-    report.addedMemberships = materializeDatasetMemberships(result, fragment, basePreset, portal);
-  const receipt = recorder && { ...options.receipt, added: recorder.additions(result) };
+  const seeds = captureSeeds?.(result, selected, basePreset?.tables);
+  merged.push(mergeMappings(result, wanted(fragment.mappings), () => owner, { isSlice }));
+  storeAssignedMemberships(result, fragment.tables);
+  const baseParts = basePreset ? [{ part: 'added', body: basePreset, report: report.base }] : [];
+  if (givenBase) mergeParts(result, baseParts, options);
+  const parts = [
+    ...(givenBase ? [] : baseParts),
+    { part: patchRows ? 'patched' : 'added', body: fragment, report: report.generated },
+  ];
+  const stacked = sliceId === undefined ? undefined : stackSlice(result, { ...options, patchRows }, parts);
+  if (!stacked) mergeParts(result, parts, options);
+  const later = stacked?.laterThan(sliceId);
+  const unchecked = assertStepAlternateKeys(result, selected, seeds, later);
+  const supplied = suppliedAccess(fragment, { ...options, groupMetadata });
+  assertDatasetLookups(result, fragment, later, stacked, sliceId);
+  assertDatasetSchema({ ...result, mappings: mappingsSeen(result, options) }, fragment, { patchRows });
+  if (materializePersonaMemberships) supplied.own.roles = datasetMemberships(result, fragment, basePreset, portal);
+  const { pluginIds = [], added } = mergeSuppliedAccess(result, supplied, options, report);
+  const receipt = stacked && {
+    ...receiptParts,
+    added: {
+      ...stacked.records[sliceId],
+      ...receiptMappings(merged, state, options),
+      ...added,
+    },
+  };
   recordDataset(result, fragment, { ...options, receipt }, pluginIds);
-  return { state: result, report };
+  return { state: result, report, stacked: stacked && { ...stacked, unchecked } };
+}
+
+// Without an ID the rows become ordinary data of the state.
+function mergeParts(state, parts, { patches, receipt }) {
+  const dates = receipt && dateRecorder();
+  for (const { part, body, report } of parts) {
+    mergeRows(state, body.tables, report, { patchRows: part === 'patched', patches, dates });
+    dates?.register(state, { id: null, part }, body);
+  }
+}
+
+const sliceOrder = (state) => state.provenance?.datasetSlices ?? [];
+const stackContext = (state, records) => ({
+  needed: (rows) => referencedRows(state, rows, { idColumnOf, rowKey }),
+  prepare: (body, pack) => withDates(body, records, { pack, mappings: state.mappings }),
+  dated: records?.time?.dated,
+  idColumnOf,
+  rowKey,
+});
+
+// The rows of a slice: `order` has its place among the others, else it is the last one.
+function stackSlice(state, { sliceId: id, packId, patchRows, receipt, records, order, refreshes }, parts) {
+  const isFile = packId === FILE_PACK;
+  const patches = patchRows === true;
+  const layer = { id, isFile, patches, temporary: receipt.options.temporary === true, parts };
+  // A row that went for another key takes them along.
+  if (isFile && patches) layer.projectColumns = refreshes?.projectColumns;
+  return stackDatasets(state, {
+    next: new Map([[id, layer]]),
+    order: order ?? [...sliceOrder(state), id],
+    // What a project added to a row of a dataset file stays.
+    keepsEdits: () => isFile && patches,
+    ...stackContext(state, records),
+  });
 }
 
 // The caller owns a private startup snapshot (paged tables fork their immutable pages).
-// All slices publish with that snapshot, so a failed later generator leaves no earlier receipt.
-export async function applyStartupDatasets(state, datasets, sources) {
+// All slices publish with that snapshot, so a failed later generator leaves no earlier receipt. With `uncovered`
+// (uncoveredRows), here and in the functions below, the caller checks the rows that come to light.
+export async function applyStartupDatasets(state, datasets, sources, refreshing = []) {
+  const uncovered = sources.uncovered ?? uncoveredRows(state);
   const batch = { versionsInitialized: false, validatedTables: new WeakMap() };
-  for (const item of datasets) {
-    if (datasetApplied(state, item, sources.portal)) continue;
-    const loaded = await loadDataset(state, item, sources, batch.validatedTables);
-    applyDataset(state, item, loaded, sources.portal, batch);
+  const added = datasets.filter((item) => !datasetApplied(state, item, sources.portal));
+  // Insertions and refreshes can depend on one another. Apply both in the profile's order, so each sees its earlier
+  // targets and mappings. Datasets appended at the end still load one at a time.
+  const kept = sliceOrder(state);
+  const last = datasets.findLastIndex(({ id }) => kept.includes(id));
+  const throughLast = datasets.slice(0, last + 1).map(({ id }) => id);
+  const insertions = added.filter(({ id }) => throughLast.includes(id));
+  const changes = [...refreshing, ...insertions];
+  let keptRows;
+  if (changes.length || !isInOrder(state, datasets)) {
+    const order = profileOrder(kept, throughLast);
+    const { final } = await changeDatasets(state, changes, sources, { order, datasets, uncovered, batch });
+    keptRows = final?.kept;
   }
+  const appended = added.slice(insertions.length);
+  for (const item of appended) {
+    const loaded = await loadDataset(state, item, sources, batch.validatedTables);
+    const order = orderFor(state, datasets, item.id);
+    uncovered.add(applyDataset(state, item, { ...loaded, order }, sources.portal, batch).stacked);
+  }
+  // An appended dataset can take over a row that was kept only because another row needed it.
+  if (appended.length && keptRows?.length) recheckKeptRows(state, keptRows, sources, uncovered);
+  if (!sources.uncovered) uncovered.check(state);
+  recordLostColumns(state, { idColumnOf, rowKey });
+}
+
+// The order of the profile decides which dataset wins, also on a state that applied them in another one.
+function orderDatasets(state, datasets, { records, portal }, uncovered) {
+  if (isInOrder(state, datasets)) return;
+  const order = orderFor(state, datasets);
+  const stacked = stackDatasets(state, { order, ...stackContext(state, records) });
+  uncovered.add(stacked);
+  stampStacked(state, stacked, records);
+  stackAccess(state, { order, portal });
+  state.provenance.datasetSlices = order;
 }
 
 // The dates of a fragment as its rows are stored: `$time` values, and `asOf` (record-date-seeds.mjs).
 const withDates = (fragment, context, options) =>
   withDatasetCode(() => context?.time?.prepare(fragment, options) ?? fragment);
 
-async function loadDataset(
+async function loadDataset(state, item, sources, validatedTables) {
+  const { packs, records, portal, metadata } = sources;
+  const loaded = await startupDataset(packs, item, { portal, metadata, records: records?.records });
+  return preparedDataset(state, item, loaded, sources, validatedTables);
+}
+
+// A supplied fragment as the merge takes it: checked, with its dates and with the base preset it names.
+function preparedDataset(
   state,
   item,
-  { packs, library, records, portal, metadata, refuseContradictingRoles },
+  { packId, fragment: supplied, version },
+  { library, records, refuseContradictingRoles },
   validatedTables,
 ) {
-  const {
-    packId,
-    fragment: supplied,
-    version,
-  } = await startupDataset(packs, item, { portal, metadata, records: records?.records });
   const finished = finishRecordSources(supplied);
   withDatasetCode(() => validateDatasetBody(finished, 'Dataset ' + item.id, validatedTables));
   const fragment = withDates(finished, records, { pack: packId, mappings: state.mappings });
@@ -593,7 +966,7 @@ async function loadDataset(
     );
   for (const { permissions } of [fragment, basePreset ?? {}])
     refuseContradictingRoles?.(permissions, 'Dataset ' + item.id);
-  return { packId, fragment, version, basePreset, runtime: Boolean(records) };
+  return { packId, fragment, version, basePreset, records };
 }
 
 // Allocate after seeding so patches and additions share a counter above all imported versions.
@@ -632,10 +1005,51 @@ function stampDatasetAdditions(state, report, batch) {
   if (batch && tables.length) batch.versionsInitialized = true;
 }
 
-function applyDataset(state, item, { packId, fragment, version, basePreset, runtime }, portal, batch) {
-  const { id, patchRows, groupMetadata, additivePermissions } = item;
-  const patches = runtime ? new Map() : undefined;
-  const { report } = mergeDatasetState(
+// The rows that a slice added or changed get a new version, and the others keep theirs.
+function stampStacked(state, { appended, edited, floor }, records, batch) {
+  if (!records) return;
+  // No version comes back, also not one that is overwritten now.
+  let highest = Math.max(state.rowVersion ?? 0, floor);
+  for (const { before } of edited) highest = Math.max(highest, rowVersionFloor(before));
+  if (highest) state.rowVersion = highest;
+  const names = new Map(Object.entries(state.tables).map(([name, rows]) => [rows, name]));
+  const tables = new Set([...appended.keys(), ...edited.map(({ rows }) => rows)]);
+  stampSeededVersions(
+    state,
+    [...tables].map((rows) => names.get(rows)),
+    {
+      added: (_name, rows) => appended.get(rows),
+      scanSuppliedOnly: batch?.versionsInitialized,
+    },
+  );
+  if (batch && tables.size) batch.versionsInitialized = true;
+  if (!edited.length) return;
+  const note = versionNotes(state);
+  for (const [rows, entries] of Map.groupBy(edited, ({ rows }) => rows))
+    batchRecordEdits(rows, () => {
+      for (const { index, table, key, before, isVersioned } of entries) {
+        const row = pagedRecordsOf(rows)?.raw(index) ?? rows[index];
+        // A row without a version has its content as its ETag.
+        const isStamped = !isVersioned && Object.hasOwn(row, 'versionnumber');
+        const next = isStamped ? nextRowVersion({ state }) : row.versionnumber;
+        if (isStamped) rows[index] = { ...row, versionnumber: next };
+        note({ table, key, version: before, next });
+      }
+    });
+}
+
+// For a refresh, `order` has the place of the slice, and `refreshes` the mappings that are in force (startRemapping).
+function applyDataset(state, item, loaded, portal, batch) {
+  const { packId, fragment, version, basePreset, records, order, refreshes, given } = loaded;
+  const { id, groupMetadata, additivePermissions } = item;
+  const patches = records ? new Map() : undefined;
+  const patched = patchesRows(item, fragment);
+  if (item.temporary && (patched || (groupMetadata ?? fragment.groupMetadata) === 'slice'))
+    throw datasetError(
+      DATASET_ERRORS.invalid,
+      `Dataset '${id}' is temporary, so it only adds rows: its data takes no patchRows: true or groupMetadata: slice.`,
+    );
+  const { report, stacked } = mergeDatasetState(
     state,
     fragment,
     {
@@ -643,23 +1057,66 @@ function applyDataset(state, item, { packId, fragment, version, basePreset, runt
       basePreset,
       portal,
       sliceId: id,
-      patchRows,
+      patchRows: patched,
       patches,
+      records,
+      order,
+      refreshes,
       validatedTables: batch?.validatedTables,
       groupMetadata,
       additivePermissions,
       materializePersonaMemberships: fragment.personaRoles !== undefined,
-      receipt: { ...(version === undefined ? {} : { version }), options: sliceOptions(item) },
+      receipt: sliceReceipt(version, item, given),
     },
     (value) => value,
     snapshotSolutionKeys,
   );
-  if (runtime) {
+  if (stacked) stampStacked(state, stacked, records, batch);
+  else if (records) {
     for (const { floor } of patches.values()) if (floor) state.rowVersion = Math.max(state.rowVersion ?? 0, floor);
     stampDatasetAdditions(state, report, batch);
     stampPatchedVersions(state, patches);
   }
-  return report;
+  if (item.temporary) markTemporary(state, id);
+  return { ...report, stacked };
+}
+
+const missingKey = (table, row, idColumn, owner = '') =>
+  datasetError(
+    DATASET_ERRORS.keyMissing,
+    `Cannot merge ${table} row without ${idColumn} (row ${row} of the supplied rows${owner}).`,
+    { table, row, idColumn },
+  );
+const rowsAdded = (tables) => Object.fromEntries(Object.entries(tables).map(([name, rows]) => [name, { ...rows }]));
+
+/**
+ * Merges a dataset the caller holds into a snapshot of a running state that the caller saves, by the rules of a startup
+ * slice. `id` names the slice: a state that already has it is left as it is. Without one the merge leaves no slice.
+ */
+export function mergeGivenDataset(state, fragment, item, sources) {
+  const none = { applied: false, tables: {}, plugins: 0, permissions: 0, memberships: 0 };
+  if (item.id !== undefined && datasetApplied(state, item, sources.portal)) return none;
+  const given = { packId: item.pack ?? 'dataset', fragment, version: fragment?.provenance?.version };
+  const loaded = preparedDataset(state, { ...item, id: item.id ?? given.packId }, given, sources);
+  const isSlice = item.id !== undefined;
+  const report = applyDataset(state, item, { ...loaded, given: true }, sources.portal);
+  if (isSlice) recordLostColumns(state, { idColumnOf, rowKey });
+  return {
+    applied: true,
+    tables: rowsAdded(report.generated),
+    ...(loaded.basePreset ? { base: rowsAdded(report.base) } : {}),
+    plugins: report.addedPlugins,
+    permissions: report.addedPermissions,
+    memberships: report.addedMemberships,
+  };
+}
+
+/** Refuses a body that replaces the data of a running state for the reasons a dataset is refused. */
+export function checkReplacingDataset(body) {
+  withDatasetCode(() => {
+    validateDatasetBody(body, 'Dataset');
+    validateDatasetPlugins(body.plugins);
+  });
 }
 
 /** Findings for the applied datasets that the loaded packs or the profile now define differently. */
@@ -667,12 +1124,20 @@ export async function datasetDrift(state, datasets, { packs, portal, metadata })
   const findings = [];
   for (const item of datasets) {
     const receipt = state.provenance?.datasetSliceDetails?.[item.id];
-    if (!receipt || !state.provenance.datasetSlices?.includes(item.id)) continue;
+    if (!receipt) continue;
+    const options = sliceOptions(item);
+    let storedOptions = receipt.options;
     let version;
     // A slice applied without a version has nothing to compare, so its generator does not run.
-    if ((receipt.version ?? receipt.provenance?.version) !== undefined)
+    if (receipt.version !== undefined)
       try {
-        version = await datasetVersion(packs, item, { portal, metadata });
+        if (item.file) {
+          // A file patches by default. Older receipts omitted both the default and an explicit false from options.
+          const file = readDatasetFile(item);
+          version = file.version;
+          storedOptions = { ...storedOptions, patchRows: receipt.added.patches };
+          options.patchRows = patchesRows(item, file.slice);
+        } else version = await datasetVersion(packs, item, { portal, metadata });
       } catch (error) {
         findings.push({
           code: 'DATASET_VERSION_UNAVAILABLE',
@@ -682,7 +1147,7 @@ export async function datasetDrift(state, datasets, { packs, portal, metadata })
           message: `The current version of dataset '${item.id}' could not be read: ${error.message} The state keeps the stored data.`,
         });
       }
-    const drift = sliceDrift(item.id, receipt, { version, options: sliceOptions(item) });
+    const drift = sliceDrift(item.id, { ...receipt, options: storedOptions }, { version, options });
     if (drift) findings.push(drift);
   }
   return findings;
@@ -710,49 +1175,306 @@ export function appliedDataset(state, id, datasets = []) {
 
 /**
  * Replace one applied slice on a snapshot the caller owns and saves: take back what the slice added, then merge what
- * the loaded pack now answers. The slice keeps its place in the order. Local edits of its rows and rules are lost;
- * a row that other data still refers to stays, and is named in the report.
+ * the loaded pack now answers. The slice keeps its place in the order. Local edits of its rows and rules are lost; in a
+ * row of a dataset file only those of the columns that the file has or had. A row that other data still refers to stays,
+ * and is named in the report.
  */
 export async function refreshDataset(state, item, sources) {
+  const [report] = await refreshDatasets(state, [item], sources);
+  return report;
+}
+
+/** The same for several slices, which are replaced together: one can state the key that another one states now too. */
+export async function refreshDatasets(state, items, sources) {
+  if (!items.length) return [];
+  const uncovered = sources.uncovered ?? uncoveredRows(state);
+  const { refreshed, final, remapping } = await changeDatasets(state, items, sources, { uncovered });
+  if (!sources.uncovered) uncovered.check(state);
+  recordLostColumns(state, { idColumnOf, rowKey });
+  const reports = new Map();
+  for (const entry of refreshed) {
+    const { item } = entry;
+    reports.set(item, refreshReport({ ...entry, final, rekeyed: remapping.removed.get(item.id) }));
+  }
+  return items.map((item) => reports.get(item));
+}
+
+// A startup may move and insert datasets as it refreshes others. Plan their mappings together, then give each
+// its place among the slices already in the state. Only the explicit refresh API needs the per-slice reports.
+async function changeDatasets(state, items, sources, { order = sliceOrder(state), datasets = [], uncovered, batch }) {
+  for (const item of items) datasetApplied(state, item, sources.portal);
+  const refreshed = [];
+  for (const item of items.toSorted((a, b) => order.indexOf(a.id) - order.indexOf(b.id))) {
+    const loaded = await loadDataset(state, item, sources, batch?.validatedTables);
+    withDatasetCode(() => validateDatasetPlugins(loaded.fragment.plugins));
+    refreshed.push({ item, loaded, receipt: state.provenance.datasetSliceDetails[item.id] });
+  }
+  const remapping = startRemapping(state, refreshed, sources, uncovered, order);
+  orderDatasets(state, datasets, sources, uncovered);
+  const kept = [];
+  for (const entry of refreshed) {
+    const { item, loaded } = entry;
+    const current = orderFor(state, datasets, item.id);
+    const report = applyDataset(
+      state,
+      item,
+      { ...loaded, order: current, refreshes: remapping },
+      sources.portal,
+      batch,
+    );
+    uncovered.add(report.stacked);
+    // Keep only the counts, so the row indexes of this step can be released before the next one.
+    const { removed, replaced } = report.stacked;
+    entry.report = { generated: report.generated, removed, replaced };
+    for (const row of report.stacked.kept) kept.push(row);
+  }
+  // A later slice or the removal of a role assignment can drop the last reference to a row that had to stay.
+  // Reconsider the whole group together, so links among the dropped rows do not keep each other alive.
+  const final = kept.length ? recheckKeptRows(state, kept, sources, uncovered) : undefined;
+  remapping.finish();
+  return { refreshed, final, remapping };
+}
+
+function recheckKeptRows(state, kept, { records }, uncovered) {
+  const final = stackDatasets(state, { order: sliceOrder(state), recheck: kept, ...stackContext(state, records) });
+  stampStacked(state, final, records);
+  uncovered.add(final);
+  return final;
+}
+
+function refreshReport({ item, loaded, receipt, report, final, rekeyed }) {
   const { id } = item;
-  datasetApplied(state, item, sources.portal);
-  const order = [...state.provenance.datasetSlices];
-  const loaded = await loadDataset(state, item, sources);
-  withDatasetCode(() => validateDatasetPlugins(loaded.fragment.plugins));
-  const patches = (item.patchRows ?? loaded.fragment.patchRows) === true;
-  const retired = withDatasetCode(() =>
-    retireDataset(state, id, { fragment: loaded.fragment, patches, portal: sources.portal, idColumnOf, rowKey }),
-  );
-  updateSliceMappings(state, loaded.fragment.mappings, retired.mappings);
-  const report = applyDataset(state, item, loaded, sources.portal);
-  const kept = restoreReferencedRows(state, id, retired.dropped, { idColumnOf, rowKey });
-  state.provenance.datasetSlices = order;
-  restoreRulePosition(state, id, retired.ruleIndex);
+  const keepRows = patchesRows(item, loaded.fragment) === true && ownsRows(item);
+  const kept = final?.kept.filter((row) => row.dataset === id) ?? [];
+  const replaced = report.replaced[id] ?? {};
+  const removed = { ...report.removed[id], ...rekeyed };
+  for (const [table, count] of Object.entries(final?.removed[id] ?? {})) removed[table] = (removed[table] ?? 0) + count;
+  const tables = Object.keys(receipt.added.supplied);
   return {
     id,
     pack: loaded.packId,
     version: loaded.version ?? null,
-    previousVersion: retired.version ?? null,
-    added: Object.fromEntries(Object.entries(report.generated).map(([table, counts]) => [table, counts.added])),
-    removed: retired.counts,
-    ...(kept.length ? { keptRows: kept } : {}),
-    // An earlier toolkit did not record the rows, so rows that the new version dropped could not be found.
-    ...(retired.recorded ? {} : { incomplete: true }),
+    previousVersion: receipt.version ?? null,
+    added: Object.fromEntries(
+      Object.entries(report.generated).map(([table, counts]) => [table, counts.added + (replaced[table] ?? 0)]),
+    ),
+    removed: Object.fromEntries(tables.map((table) => [table, (removed[table] ?? 0) + (replaced[table] ?? 0)])),
+    // A dataset file writes into the rows that stay, also into those of a preset.
+    ...(keepRows
+      ? {
+          updated: Object.fromEntries(Object.entries(report.generated).map(([table, { patched }]) => [table, patched])),
+        }
+      : {}),
+    ...(kept.length ? { keptRows: kept.map(({ table, id: row }) => ({ table, id: row })) } : {}),
   };
 }
 
-// A mapping that the slice introduced takes the new definition; columns found elsewhere stay.
-function updateSliceMappings(state, mappings = {}, introduced) {
-  for (const [table, mapping] of Object.entries(mappings)) {
-    const existing = own(state.mappings, table);
-    if (!existing || existing.userConfigured === true || !introduced.has(table)) continue;
-    state.mappings[table] = {
-      ...existing,
-      ...clone(mapping),
-      relationships: { ...existing.relationships, ...clone(mapping.relationships ?? {}) },
-    };
-  }
+/**
+ * Takes the temporary slices `ids` back on a snapshot the caller owns and saves, as a start does that does not name them.
+ * Rows and rules that changed since stay, and so do rows that other data refers to. `sameDates` is that of changedSince().
+ * Answers for each what went and what stayed.
+ */
+export function takeBackDatasets(state, ids, { portal, metadata, sameDates, records, uncovered: collected }) {
+  return withDatasetCode(() => {
+    const uncovered = collected ?? uncoveredRows(state);
+    const reports = new Map(
+      ids.map((id) => {
+        const receipt = state.provenance.datasetSliceDetails[id];
+        const report = { id, pack: receipt.packId ?? null, changedRows: [], changedRules: [] };
+        return [id, { report, changed: changedSince(receipt, sameDates) }];
+      }),
+    );
+    const order = sliceOrder(state).filter((id) => !reports.has(id));
+    const next = new Map(ids.map((id) => [id, null]));
+    stackAccess(state, {
+      next,
+      order,
+      portal,
+      stays(id, rule) {
+        const { report, changed } = reports.get(id);
+        const isChanged = changed.rule(rule);
+        if (isChanged) report.changedRules.push(rule.id);
+        return isChanged;
+      },
+    });
+    const stacked = stackDatasets(state, {
+      next,
+      order,
+      stays(id, { table, key, row, idColumn }) {
+        const { report, changed } = reports.get(id);
+        const isChanged = changed.row(table, key, row);
+        if (isChanged) report.changedRows.push({ table, id: row[idColumn] });
+        return isChanged;
+      },
+      ...stackContext(state, records),
+    });
+    uncovered.add(stacked);
+    const keptKeys = takeBackMappings(state, ids, {
+      portal,
+      metadata,
+      recheck: (affected, seen) => uncovered.remapped(affected, seen, records),
+    });
+    const { datasetSliceDetails: details } = state.provenance;
+    state.provenance.datasetSliceDetails = Object.fromEntries(
+      Object.entries(details).filter(([id]) => !reports.has(id)),
+    );
+    state.provenance.datasetSlices = order;
+    stampStacked(state, stacked, records);
+    recordLostColumns(state, { idColumnOf, rowKey });
+    if (!collected) uncovered.check(state);
+    return [...reports.values()].map(({ report }) => ({
+      ...report,
+      removed: stacked.removed[report.id] ?? {},
+      referencedRows: stacked.kept
+        .filter(({ dataset }) => dataset === report.id)
+        .map(({ table, id }) => ({ table, id })),
+      keptKeys: keptKeys
+        .filter(({ dataset }) => dataset === report.id)
+        .map(({ table, idColumn }) => ({ table, idColumn })),
+    }));
+  });
 }
+
+/**
+ * A preset with data replaces the rows and drops the slices, but leaves the grants, roles and personas of a state that it
+ * has none for. Those of the temporary slices `ids` go too. `permissions`: whether the preset left the permissions.
+ */
+export function retireTemporaryAccess(state, ids, { portal, permissions }) {
+  const order = sliceOrder(state).filter((id) => !ids.includes(id));
+  stackAccess(state, { next: new Map(ids.map((id) => [id, null])), order, portal, permissions, rules: false });
+}
+
+// Only slices that the state already has can have old rows to take back.
+// For refreshed slices, before their rows are replaced: a table that they still have takes its new mapping now, and
+// the rows that they stored by another key go. A table that they no longer have follows in `finish`, when its rows are gone.
+// `removed` has for each slice how many rows went here, by table.
+function startRemapping(state, refreshed, sources, uncovered, order) {
+  const ids = refreshed.map(({ item }) => item.id);
+  const replacing = ids.filter((id) => sliceOrder(state).includes(id));
+  const bodies = refreshed.flatMap(({ loaded: { basePreset, fragment } }) => [basePreset ?? {}, fragment]);
+  const again = withDatasetCode(() =>
+    redefinedMappings(
+      state,
+      refreshed.map(({ item, loaded: { basePreset, fragment } }) => [
+        item.id,
+        [basePreset?.mappings, fragment.mappings],
+      ]),
+      sources,
+      order,
+    ),
+  );
+  const isNamed = (table) =>
+    !replacing.length || bodies.some(({ mappings, tables }) => own(mappings, table) || own(tables, table));
+  const named = [...again.affected].filter(isNamed);
+  const nextKey = (table) => own(again.mappings, table)?.idColumn ?? `${table}id`;
+  const rekeyed = new Set(named.filter((table) => nextKey(table) !== idColumnOf(state, table)));
+  const removed = new Map();
+  const added = new Map(
+    [...rekeyed].map((table) => [
+      table,
+      projectColumns(state, ids, table, { keys: [idColumnOf(state, table), nextKey(table)], rowKey }),
+    ]),
+  );
+  if (replacing.length && rekeyed.size) {
+    const comes = cachedKeys((table) =>
+      bodies.flatMap(({ tables }) => [...rowKeys(own(tables, table) ?? [], nextKey(table))]),
+    );
+    for (const id of replacing) removed.set(id, takeBackRows(state, id, { rekeyed, comes }, { ...sources, uncovered }));
+  }
+  const settle = (tables, isOfDataset) => withDatasetCode(() => settleMappings(state, tables, again, isOfDataset));
+  const formerKeys = new Map([...again.affected].map((table) => [table, idColumnOf(state, table)]));
+  const swapKeys = (tables) => {
+    for (const table of tables) {
+      const keys = [formerKeys.get(table), idColumnOf(state, table)];
+      if (keys[0] !== keys[1]) rekeyClaims(state, table, keys);
+    }
+  };
+  settle(named, suppliedRows(state));
+  swapKeys(named);
+  const seen = new Map(again.order.map((id) => [id, again.seenBy(id)]));
+  for (const { item, loaded } of refreshed)
+    for (const { tables = {} } of [loaded.basePreset ?? {}, loaded.fragment])
+      for (const [table, rows] of Object.entries(tables))
+        assertStepKeys(state, seen.get(item.id), table, rows, item.id);
+  return {
+    removed,
+    seenBy: (id) => seen.get(id),
+    projectColumns: (table) => added.get(table),
+    finish() {
+      const dropped = [...again.affected].filter((table) => !isNamed(table));
+      // What is still there of a refreshed slice stays for other data, as the rows of a person do.
+      settle(dropped, suppliedRows(state, ids));
+      swapKeys(dropped);
+      uncovered.remapped(again.affected, seen, sources.records, ids);
+    },
+  };
+}
+
+// The rows of a slice that stays must fit the columns as it finds them now, as in a new state.
+function assertRowsFit(state, id, affected, mappings) {
+  const tables = {};
+  for (const table of affected) {
+    const rows = valuesOfDataset(state, id, table, { idColumn: idColumnOf(state, table), rowKey });
+    if (!rows.length) continue;
+    assertStepKeys(state, mappings, table, rows, id);
+    tables[table] = rows;
+  }
+  const note = `. These are rows of the dataset '${id}', which was not refreshed.`;
+  const patchRows = state.provenance.datasetSliceDetails[id].added.patches;
+  const options = { rowIndexOf: () => undefined, note, patchRows };
+  withDatasetCode(() => assertDatasetSchema({ mappings, tables: state.tables }, { tables }, options));
+}
+
+// A new state stores the rows of a slice by the key that is known then (`mappings`). When a later slice states the key, they
+// need their ID in that column too.
+function assertStepKeys(state, mappings, table, rows, id) {
+  const first = idColumnOf({ mappings }, table);
+  let index = 0;
+  for (const row of readRecordValues(rows)) {
+    if (own(row, first) == null) throw missingKey(table, index, first, ` of the dataset '${id}'`);
+    index++;
+  }
+  refuseRowsWithout({ tables: { [table]: rows } }, table, [first, idColumnOf(state, table)], () => 'a later dataset');
+}
+
+// The rows of a slice in the tables whose key changes: they are found by the former one. One that other data refers to goes
+// too when the new rows have its ID.
+function takeBackRows(state, id, { rekeyed, comes }, { records, uncovered }) {
+  const { added, packId } = state.provenance.datasetSliceDetails[id];
+  const isRekeyed = ([table]) => rekeyed.has(table);
+  const partsOf = (texts, wanted) =>
+    Object.fromEntries(Object.entries(texts ?? {}).filter((entry) => isRekeyed(entry) === wanted));
+  const withRecords = (wanted) => ({
+    ...added,
+    supplied: partsOf(added.supplied, wanted),
+    sources: partsOf(added.sources, wanted),
+  });
+  const withAdded = (value) => {
+    const { datasetSliceDetails: details } = state.provenance;
+    state.provenance.datasetSliceDetails = { ...details, [id]: { ...details[id], added: value } };
+  };
+  withAdded(withRecords(true));
+  const context = stackContext(state, records);
+  const stacked = stackDatasets(state, {
+    ...context,
+    next: new Map([[id, null]]),
+    order: sliceOrder(state).filter((other) => other !== id),
+    keepsEdits: () => packId === FILE_PACK && added.patches,
+    needed: (rows) => [...context.needed(rows)].filter(({ table, key }) => !comes(table).has(key)),
+  });
+  withAdded(withRecords(false));
+  uncovered.add(stacked);
+  stampStacked(state, stacked, records);
+  return stacked.removed[id] ?? {};
+}
+
+const cachedKeys = (read) => {
+  const keys = new Map();
+  return (table) => {
+    if (!keys.has(table)) keys.set(table, new Set(read(table)));
+    return keys.get(table);
+  };
+};
 
 export function mergeDataset(state, fragment, options) {
   const call = 'mergeDataset(state, fragment, options)';
@@ -773,8 +1495,21 @@ export function mergeDataset(state, fragment, options) {
   withDatasetCode(() => validateMerge(state, fragment, options ?? {}));
   const context = { time: stateSeedTime(state, systemClock.now()) };
   const dated = (body) => withDates(body, context, { mappings: state.mappings });
-  const settings = options?.basePreset ? { ...options, basePreset: dated(options.basePreset) } : options;
-  return mergeDatasetState(state, dated(fragment), settings);
+  const settings = options?.basePreset ? { ...options, basePreset: dated(options.basePreset) } : { ...options };
+  settings.records = context;
+  const { sliceId, packId, patchRows, groupMetadata, portal } = settings;
+  const resultOf = ({ state: merged, report }) => ({ state: merged, report });
+  if (sliceId === undefined) return resultOf(mergeDatasetState(state, dated(fragment), settings));
+  const isApplied = withDatasetCode(() => datasetApplied(state, { ...settings, id: sliceId, pack: packId }, portal));
+  const merged = mergeDatasetState(state, dated(fragment), {
+    // As a start does, which always has the portal.
+    materializePersonaMemberships: fragment.personaRoles !== undefined && Array.isArray(portal?.records),
+    ...settings,
+    receipt: sliceReceipt(fragment.provenance?.version, { patchRows, groupMetadata }, true),
+    givenBase: true,
+  });
+  if (!isApplied) recordLostColumns(merged.state, { idColumnOf, rowKey });
+  return resultOf(merged);
 }
 
 async function withOfflineResources(run) {
@@ -863,9 +1598,10 @@ export async function runDataCommand(subcommands, args, project = undefined) {
       seed: args.seed,
       source: args.source,
       solutionRoots: args['solution-root'] ?? [],
+      datasets: hostedDatasets(args.hostedData ?? {}),
       rowsPerTable: parseCount(args.rows, 'rows'),
       resolution: args.resolution,
-      dataModel: args.dataModel ?? args['data-model'],
+      facts: args.facts ?? commandFacts(args),
     });
   // A bare file name is a path here too, so a missing one is refused with the option that named it.
   const packModules = (args['pack-module'] ?? []).map((module) => path.resolve(module));
@@ -888,21 +1624,21 @@ export async function runDataCommand(subcommands, args, project = undefined) {
     solutionRoots: args['solution-root'],
     solutionOrder: args.solutionOrder,
     lcid: args.lcid,
-    dataModel: args.dataModel ?? args['data-model'],
+    facts: args.facts ?? commandFacts(args),
     // A catalogue site's dataPacks (already absolute) come first, then --pack-module, as serve registers them.
     packModules: [...(args.catalogueDataPacks ?? []), ...packModules.map((module) => ({ module }))],
   });
 }
 
 /** The imported portal and Solution metadata of the selected source, as presets() gets them; empty without one. */
-async function generationSources({ source, solutionRoots, order, lcid, dataModel }) {
+async function generationSources({ source, solutionRoots, order, lcid, facts }) {
   if (!source && !solutionRoots?.length) return {};
   const [{ importPortal }, { importSolutionData }, { discoverSolutionRoots }] = await Promise.all([
     import('./importer.mjs'),
     import('./solution-data.mjs'),
     import('./solution-roots.mjs'),
   ]);
-  const portal = source ? await importPortal(path.resolve(source), { dataModel }) : undefined;
+  const portal = source ? await importPortal(path.resolve(source), facts) : undefined;
   const roots = solutionRoots ?? (await discoverSolutionRoots(path.resolve(source)));
   const metadata = await importSolutionData(
     roots.map((root) => path.resolve(root)),
@@ -929,7 +1665,7 @@ async function generateDataCommand({
   solutionRoots,
   solutionOrder,
   lcid,
-  dataModel,
+  facts,
 } = {}) {
   return withOfflineResources(async (ownResource) => {
     if (!packId) throw new Error('--pack is required');
@@ -959,7 +1695,7 @@ async function generateDataCommand({
       solutionRoots,
       order: solutionOrder,
       lcid,
-      dataModel,
+      facts,
     });
     const context = source.recordContext();
     const supplied = finishRecordSources(
@@ -1006,6 +1742,31 @@ async function generateDataCommand({
   });
 }
 
+// Only permanent datasets supply lookup targets. Read the stored rows so that local edits and deletions count,
+// and keep at most as many references per table as the scaffold can use, including on paged tables.
+function scaffoldReferences(state) {
+  const details = state.provenance?.datasetSliceDetails;
+  const temporary = sliceOrder(state).filter((id) => details[id].options?.temporary);
+  const supplied = suppliedRows(state, temporary);
+  const byTable = new Map();
+  return (table, count) => {
+    if (byTable.has(table)) return byTable.get(table);
+    const references = [];
+    byTable.set(table, references);
+    if (!sliceOrder(state).some((id) => own(details[id].added.supplied, table))) return references;
+    const key = idColumnOf(state, table);
+    const nameColumn = own(state.mappings, table)?.nameColumn;
+    for (const row of readRecordValues(own(state.tables, table) ?? [])) {
+      const id = own(row, key);
+      if (!id || Number(row.statecode?.value ?? row.statecode ?? 0) !== 0 || !supplied(table, rowKey(id))) continue;
+      const name = nameColumn && own(row, nameColumn);
+      references.push({ id, logical_name: table, ...(typeof name === 'string' ? { name } : {}) });
+      if (references.length === count) break;
+    }
+    return references;
+  };
+}
+
 function mergeScaffoldTables(output, scaffold, metadata) {
   const rows = {};
   for (const [table, generated] of Object.entries(scaffold.tables)) {
@@ -1018,6 +1779,8 @@ function mergeScaffoldTables(output, scaffold, metadata) {
       output.mappings[table] = SITE_MEMBERSHIPS.includes(table)
         ? membershipMapping(table, { idColumn: own(scaffold.idColumns, table) })
         : { entitySet: `${table}s`, idColumn: own(scaffold.idColumns, table), relationships: {}, inferred: true };
+    // The generated rows have the key of the Solution metadata, as at a start, where another one is refused too.
+    if (generated.length) assertGeneratedKey(output, table, own(scaffold.idColumns, table), 'the scaffold');
     const key = own(output.mappings, table)?.idColumn ?? own(scaffold.idColumns, table);
     const existing = own(output.tables, table) ?? (output.tables[table] = []);
     // An existing row without the key never hides a generated row without it.
@@ -1059,9 +1822,10 @@ export async function scaffoldDataCommand({
   seed,
   source,
   solutionRoots = [],
+  datasets = [],
   rowsPerTable,
   resolution,
-  dataModel,
+  facts,
 } = {}) {
   return withOfflineResources(async (ownResource) => {
     if (!statePath) throw new Error('--state is required');
@@ -1085,18 +1849,11 @@ export async function scaffoldDataCommand({
     if (outputPath !== inputPath) await assertOfflineState(inputPath, { operation: 'scaffolding data' });
     const started = performance.now();
     const sourceDir = path.resolve(source);
-    const portal = await importPortal(sourceDir, { dataModel });
+    const portal = await importPortal(sourceDir, facts);
     const roots = solutionRoots.length
       ? solutionRoots.map((root) => path.resolve(root))
       : await discoverSolutionRoots(sourceDir);
     const metadata = await importSolutionData(roots);
-    const scaffold = scaffoldData({
-      portal,
-      schema: metadata.schema,
-      profile,
-      ...(seed ? { seed } : {}),
-      ...(rowsPerTable !== undefined ? { rowsPerTable } : {}),
-    });
     let input, sourceStore;
     let bootstrapped = false;
     try {
@@ -1114,6 +1871,23 @@ export async function scaffoldDataCommand({
     output.mappings ??= {};
     output.permissions ??= [];
     output.simulator ??= {};
+    // A file can replace values on existing rows. Only a new state takes startup files here. A kept state
+    // supplies its own datasets until the next start or refresh.
+    if (bootstrapped && datasets.length)
+      await applyStartupDatasets(output, datasets, {
+        portal,
+        metadata,
+        packs: [],
+        records: { time: stateSeedTime(output, systemClock.now()) },
+      });
+    const scaffold = scaffoldData({
+      portal,
+      schema: metadata.schema,
+      profile,
+      datasetReferences: scaffoldReferences(output),
+      ...(seed ? { seed } : {}),
+      ...(rowsPerTable !== undefined ? { rowsPerTable } : {}),
+    });
     const rows = mergeScaffoldTables(output, scaffold, metadata);
     const addedMemberships = mergeScaffoldMemberships(output, scaffold);
     output.provenance = { ...output.provenance, scaffold: { ...scaffold.report, source: sourceDir } };

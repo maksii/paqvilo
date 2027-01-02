@@ -9,6 +9,7 @@ import { pluginInvocationSdkParent } from './plugin-execution-lifetime.mjs';
 import { fieldKind, statusReasonError } from './dataverse-values.mjs';
 import { organizationApiOf } from './plugin-sdk-messages.mjs';
 import { cloneStateData } from './state-clone.mjs';
+import { caseRows, choicesOf, settleRowCases } from './plugin-step-cases.mjs';
 import { isDeepStrictEqual } from 'node:util';
 const emptyId = '00000000-0000-0000-0000-000000000000';
 const samePrimary = (target, primary) =>
@@ -194,6 +195,7 @@ function* runBulkPhase({
   responseToken,
   onBulkFrame,
   onSingleStep,
+  rowChoices,
 }) {
   if (stage !== 10 || delegated) store.pluginInTransaction = true;
   const context = {
@@ -203,6 +205,7 @@ function* runBulkPhase({
     targets,
     previousRecords: previous,
     records,
+    rowChoices,
     record: holder,
     identity,
     changedAttributes: [...new Set(targets.flatMap((target) => Object.keys(target.attributes ?? {})))],
@@ -686,6 +689,7 @@ function* recordBulkPhase({
     targets: undefined,
     previousRecords: undefined,
     records: undefined,
+    rowChoices: undefined,
     // A record a bulk message delegates has neither the request tag nor ConcurrencyBehavior (recorded corpus).
     inheritsRequestTag: false,
     concurrencyBehavior: null,
@@ -726,6 +730,7 @@ function* recordBulkPhase({
         bypassCustomPlugins,
         // Every record ran its own message's steps in the phases above.
         skipPluginPipeline: true,
+        stepChoices: choicesOf(singleFrames[index].record),
         deferCommittedEvent: true,
         bypassCustomAsync,
         bypassStepIds,
@@ -739,6 +744,7 @@ function* recordBulkPhase({
         bypassCustomPlugins,
         // Every record ran its own message's steps in the phases above.
         skipPluginPipeline: true,
+        stepChoices: choicesOf(singleFrames[index].record),
         deferCommittedEvent: true,
         bypassCustomAsync,
         bypassStepIds,
@@ -750,6 +756,7 @@ function* recordBulkPhase({
         bypassCustomPlugins,
         // Every record ran its own message's steps in the phases above.
         skipPluginPipeline: true,
+        stepChoices: choicesOf(singleFrames[index].record),
         deferCommittedEvent: true,
         bypassCustomAsync,
         bypassStepIds,
@@ -987,6 +994,19 @@ function* bulkSteps(
     reportRepeatedTargets(store, mapping, primary, targets, writeIndexes, derivedStatus, delegated);
   }
   const phase = function* (stage, records) {
+    const rowChoices = singleFrames.map(({ record }) => choicesOf(record));
+    settleRowCases(catalogue?.() ?? [], {
+      store,
+      entity: mapping.logicalName,
+      operation: single,
+      stage,
+      // A new record has its id before its steps run, as in a single Create.
+      rows: () =>
+        caseRows({ targets, previousRecords: previous, records, rowChoices }).map((row, index) => ({
+          ...row,
+          record: { ...row.record, [primary]: singleFrames[index].record[primary] },
+        })),
+    });
     yield* runBulkPhase({
       stage,
       records,
@@ -1008,6 +1028,7 @@ function* bulkSteps(
       awaitIo,
       catalogue,
       recordPhase,
+      rowChoices,
       bulkFrame,
       check,
       responseToken,

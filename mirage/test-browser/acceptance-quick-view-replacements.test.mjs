@@ -425,12 +425,12 @@ test('acceptance retains both loader IDs for a committed quick-view replacement 
         'bs3',
         'no-headers',
         'unrelated',
+        'missing',
         'record',
         'entity',
         'control',
         'form',
         'frame',
-        'missing',
         'arbitrary',
         'authored',
         'initial-error',
@@ -446,7 +446,13 @@ test('acceptance retains both loader IDs for a committed quick-view replacement 
       })),
     ],
   });
-  const [matching, bootstrap3, noHeaders, unrelated, ...refused] = result.flows;
+  const [matching, bootstrap3, noHeaders, unrelated, missing, ...others] = result.flows;
+  // A page script, or a compatibility script of the project's own, gave the frame another quick view address of the
+  // control after the first document had its answer. How far a load had come is a matter of timing, and a hosted page
+  // gives the load up in the same way (recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced
+  // Bootstrap 5 site). Before, these failed.
+  const changed = others.filter(({ name }) => ['record', 'entity', 'form', 'authored'].includes(name));
+  const refused = others.filter((flow) => !changed.includes(flow));
   assert.equal(matching.passed, true, JSON.stringify(matching));
   assert.ok(matching.quickViewReplacements.length >= 2);
   const { records, frameEvents } = JSON.parse(await fs.readFile(matching.browserNetworkFile, 'utf8'));
@@ -476,8 +482,26 @@ test('acceptance retains both loader IDs for a committed quick-view replacement 
   assert.equal(unrelated.quickViewReplacements.length, 1);
   assert.match(unrelated.error, /failedRequests/);
   assert.ok(unrelated.failedRequests.some(({ url }) => new URL(url).pathname === '/network-reset'));
+  // The hosted page gives the load of a removed iframe up in the same way: recorded 2027-01-01 on a hosted Bootstrap 3
+  // site, standard data model. Before that recording this flow was expected to fail.
+  assert.equal(missing.passed, true, JSON.stringify(missing));
+  assert.equal(missing.quickViewReplacements, undefined);
+  assert.deepEqual(
+    missing.quickViewRemovals.map(({ classification, status }) => [classification, status]),
+    [['page-quick-view-removed', 200]],
+  );
+  assert.equal(changed.length, 4);
+  for (const flow of changed) {
+    assert.equal(flow.passed, true, JSON.stringify(flow));
+    assert.deepEqual(
+      flow.quickViewReplacements.map(({ classification, status }) => [classification, status]),
+      [['page-quick-view-reloaded', 200]],
+      flow.name,
+    );
+  }
   for (const flow of refused) {
     assert.equal(flow.passed, false, flow.name);
+    assert.equal(flow.quickViewRemovals, undefined, flow.name);
     assert.ok(
       flow.steps.every(({ passed }) => passed),
       JSON.stringify(flow),

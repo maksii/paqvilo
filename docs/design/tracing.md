@@ -421,7 +421,7 @@ side (D-M-4) links; it does not merge. The routes named below are documented in
 5. **Findings name their trace.** A diagnostic recorded while a span is current carries `traceId` and `spanId`; a
    request's error handler names the request root explicitly. `GET /_sim/api/diagnostics?traceId=` narrows both lists.
 6. **Request rings and flow runs name their trace.** The portal request ring has `traceId`, the Dataverse listener ring
-   `traceId` and `spanId`; both stay level-independent. A flow run view has `traceId` and `traceSpanId` from the
+   `traceId` and `spanId`; both rings are kept at every level (the literal values of a listener query only at `full`). A flow run view has `traceId` and `traceSpanId` from the
    registry; a resume the registry does not know is remembered as the run's span. No trace id enters the state
    (decision 7).
 7. **Render sources resolve on request.** `GET /_sim/api/render-sources` maps `render-template`

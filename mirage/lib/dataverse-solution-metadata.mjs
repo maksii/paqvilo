@@ -122,10 +122,15 @@ const mappingsMatch = (mappings, stamps, reached) => {
 /**
  * What a memo compares inside a write transaction: a function that answers the names of the members of `tables` or
  * `mappings` that can differ since the memo's own full comparison under the same tracking (`tracked`), or null when
- * everything has to be compared. `tracker` is the store's StateTracker of the running transaction.
+ * everything has to be compared. `tracker` is the store's StateTracker of the running transaction. A memo that compared
+ * the committed definitions the transaction began on (`definitions`, DataStore#definitionsKey) knows what it did not reach.
  */
-const reachedSince = (tracker, tracked, state) =>
-  tracker && tracker.id === tracked && tracker.covers(state) ? (key) => tracker.reached(key) : () => null;
+const reachedSince = (tracker, { tracked, definitions }, state) =>
+  tracker &&
+  (tracker.id === tracked || (definitions !== null && tracker.began === definitions)) &&
+  tracker.covers(state)
+    ? (key) => tracker.reached(key)
+    : () => null;
 const NO_LAYERS = Object.freeze([]);
 const layerFields = ['id', 'ownerSolutionId', 'uniqueName', 'solutionVersion', 'managed'];
 const layerStamp = (layer) => ({
@@ -304,23 +309,25 @@ const mappedTableReads = (metadata, mappings) =>
  * projection for the whole epoch, and so does this memo, so a bulk reader inside a transaction (an extension install
  * that reads the columns of every table) compares the mappings once, not once per table. The metadata is the overlay's
  * result, which keeps its identity across ordinary record writes. `tracker` answers the store's StateTracker: under one
- * tracking only the mappings the transaction reached are compared again.
+ * tracking only the mappings the transaction reached are compared again. `definitions` answers the key of the committed
+ * definitions (DataStore#definitionsKey) or null: while it is the one of the last comparison nothing is compared.
  */
-export function createMappedTables({ revision, readEpoch, tracker } = {}) {
+export function createMappedTables({ revision, readEpoch, tracker, definitions } = {}) {
   let last = null;
   return (metadata, state) => {
-    const current = revision?.() ?? null,
+    const committed = definitions?.() ?? null,
+      current = committed ?? revision?.() ?? null,
       stateId = identityOf(state);
     if (current !== null && last?.metadata === metadata && last.state === stateId && last.revision === current)
       return last.value;
     const epoch = readEpoch?.() ?? null;
     if (epoch !== null && last?.epoch === epoch && last.metadata === metadata && last.state === stateId)
       return last.value;
-    const seq = state.dataverse?.metadataLog?.at(-1)?.seq ?? 0,
+    const seq = untrackedMember(state.dataverse, 'metadataLog')?.at(-1)?.seq ?? 0,
       tracking = tracker?.() ?? null;
     const unchanged = () => {
       if (last?.metadata !== metadata || last.seq !== seq) return false;
-      const reached = reachedSince(tracking, last.tracked, state)('mappings');
+      const reached = reachedSince(tracking, last, state)('mappings');
       if (!reached) return mappingsUnchanged(last, metadata, untracked(state.mappings));
       // A mapping that was removed and added again is a reached one that reads as before, at another place.
       if (reached.size && !sameNames(Object.keys(state.mappings), last.names)) return false;
@@ -337,8 +344,10 @@ export function createMappedTables({ revision, readEpoch, tracker } = {}) {
         names: Object.keys(mappings ?? {}),
         tables: mappedTableReads(metadata, mappings),
         value: withMappedTables(metadata, mappings),
+        definitions: null,
       };
     }
+    if (committed !== null) last.definitions = committed;
     last.tracked = tracking?.covers(state) ? tracking.id : null;
     last.state = stateId;
     last.revision = current;
@@ -380,22 +389,31 @@ export function createCommittedMetadata({ store, read }) {
  * writes do not decode or parse ZIP payloads again. appsOf is the model-driven
  * catalogue's source parser, supplied by the host to keep this adapter acyclic.
  * tracker answers the store's StateTracker: inside a write transaction only the forms, views, apps and mappings it
- * reached are compared again with the last result, not the whole catalogue at every metadata read. */
+ * reached are compared again with the last result, not the whole catalogue at every metadata read.
+ * definitions answers the key of the committed definitions (DataStore#definitionsKey), or null inside a transaction and
+ * for a state it does not name: the metadata is resolved once per key, and a transaction that began on that key only
+ * compares what it reached. onFullComparison is called when a transaction found nothing to begin on and compared everything:
+ * the host then reads the metadata once on the committed state (DataStore#whenSettled). */
 export function createSolutionMetadataOverlay({
   appsOf = () => [],
   parseDocument = parseSchemaDocument,
   tracker = () => null,
+  definitions = () => null,
+  onFullComparison = () => {},
 } = {}) {
   const parsed = new Map();
   const readEpoch = new AsyncLocalStorage();
   let previousBase, previousKey, previousRows, previousInputs, previous, previousTracked, previousSources, mappingProbe;
+  // The key of the committed definitions that `previous` was compared with, and the last answer for such a key.
+  let previousDefinitions = null,
+    settled = null;
   // Whether a base entity's mapping carries Dataverse metadata, rescanned only when the base,
   // the mapping set or its size, or the metadata log changes. Metadata writers log every
   // column/table change; a solution import adds a layer, which takes the full path below.
   const baseMappingMetadata = (base, state) => {
     const mappings = state.mappings,
       size = Object.keys(mappings ?? {}).length,
-      seq = state.dataverse?.metadataLog?.at(-1)?.seq ?? 0;
+      seq = untrackedMember(state.dataverse, 'metadataLog')?.at(-1)?.seq ?? 0;
     if (
       mappingProbe?.base !== base ||
       mappingProbe.mappings !== mappings ||
@@ -415,7 +433,11 @@ export function createSolutionMetadataOverlay({
       epoch.lastRevision = revision;
     }
     if (reusable && epoch.resolved && epoch.base === base && epoch.state === identityOf(state)) return epoch.value;
+    const committed = definitions(state) ?? null,
+      seq = untrackedMember(state.dataverse, 'metadataLog')?.at(-1)?.seq ?? 0,
+      size = Object.keys(state.mappings ?? {}).length;
     const finish = (value) => {
+      if (committed !== null) settled = { key: committed, base, seq, size, value };
       if (reusable) {
         epoch.resolved = true;
         epoch.base = base;
@@ -425,11 +447,19 @@ export function createSolutionMetadataOverlay({
       }
       return value;
     };
-    const layers = state.dataverse?.solutionAssets?.layers ?? NO_LAYERS;
-    const baseline = state.dataverse?.sourceSolutionComponents?.baseline;
-    const payloads = state.dataverse?.solutionPayloads;
+    if (
+      committed !== null &&
+      settled?.key === committed &&
+      settled.base === base &&
+      settled.seq === seq &&
+      settled.size === size
+    )
+      return finish(settled.value);
+    const layers = untrackedMember(state.dataverse, 'solutionAssets')?.layers ?? NO_LAYERS;
+    const baseline = untrackedMember(state.dataverse, 'sourceSolutionComponents')?.baseline;
+    const payloads = untrackedMember(state.dataverse, 'solutionPayloads');
     const tracking = tracker() ?? null;
-    const reached = reachedSince(tracking, previousTracked, state);
+    const reached = reachedSince(tracking, { tracked: previousTracked, definitions: previousDefinitions }, state);
     const reachedTables = reached('tables');
     // Under one tracking the imported layers, the source baseline and the payloads are the compared ones while they are the
     // same objects: their writers replace them (dataverse-solution-assets, -source-components, -solution-components).
@@ -451,17 +481,16 @@ export function createSolutionMetadataOverlay({
       return finish(base);
     // Reading the forms, views and mappings hands none out (state-tracking.mjs): the transaction does not take them.
     const compared = () => {
-      if (sameSources) return;
+      if (committed === null && !reachedTables) onFullComparison();
       previousTracked = tracking?.covers(state) ? tracking.id : null;
-      previousSources =
-        previousTracked === null
-          ? null
-          : {
-              layers,
-              baseline,
-              payloads,
-              present: layers.length > 0 || Object.keys(baseline ?? {}).length > 0,
-            };
+      if (committed !== null) previousDefinitions = committed;
+      if (sameSources) return;
+      previousSources = {
+        layers,
+        baseline,
+        payloads,
+        present: layers.length > 0 || Object.keys(baseline ?? {}).length > 0,
+      };
     };
     const rows = Object.fromEntries(
       ['systemform', 'savedquery', 'appmodule', 'sitemap'].map((table) => [
@@ -469,10 +498,7 @@ export function createSolutionMetadataOverlay({
         untrackedMember(state.tables, table) ?? [],
       ]),
     );
-    const key = [
-      layers.map((layer) => [layer.id, layer.ownerSolutionId]),
-      state.dataverse?.metadataLog?.at(-1)?.seq ?? 0,
-    ];
+    const key = [layers.map((layer) => [layer.id, layer.ownerSolutionId]), seq];
     // Unchanged reads compare against the retained snapshot directly. Rebuilding
     // a nested [key,type,value] tree for every component inflated first-use GC
     // and retained memory even though a read epoch bounds the number of scans.
@@ -764,6 +790,7 @@ export function createSolutionMetadataOverlay({
       const row = rows.appmodule.find((row) => id(row.appmoduleid) === app.id || row.uniquename === app.uniqueName);
       if (row) Object.assign(app, { name: row.name ?? app.name, uniqueName: row.uniquename ?? app.uniqueName });
     }
+    previousDefinitions = null;
     compared();
     previousBase = base;
     previousKey = key;

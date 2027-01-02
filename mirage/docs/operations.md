@@ -66,6 +66,105 @@ root. The first of these that names an operation wins, with its whole entry:
   ignored with `OPERATION_DEFAULT_UNAVAILABLE`.
 - Sites that share an organization share these modes. Different values for one operation stop the start.
 
+### Name a plug-in step
+
+A plug-in step can be named by what it is registered for instead of its GUID: the plug-in type, the message and the
+table, with `/` between them.
+
+```yaml
+defaults:
+  mirage:
+    operations:
+      plugin-step:Contoso.Orders.StampOrder/Create/x_order: { mode: placeholder }
+      plugin-step:Contoso.Orders.Notify/x_SendNotice/none: { mode: disabled }
+```
+
+- The type is the full class name without its assembly. The table is `none` for a step without one. Letter case does not
+  matter.
+- `GET /_sim/api/operations` lists the name of each step as `namedKey`, next to its `key`.
+- The name works in `operations` of the setting, startup profiles, operation groups and companion services, in
+  `operationDefaults` of a pack, in `PATCH` and `DELETE /_sim/api/operations`, and without `plugin-step:` in
+  `pluginSteps` of a [declarative rule](data-packs.md#plug-ins). A choice in `/_sim/` is stored under the GUID.
+- A name that several registered steps have, such as two stages of one type, stops the start and lists their GUIDs. Use
+  the GUID there. When a later change of the sources makes a name mean several steps, its setting no longer applies
+  and a rule with that name refuses its writes.
+- One map cannot give the same step different settings under its name and its GUID.
+- A name that no step has is an unknown operation, as an unknown GUID is. In a rule it is the warning
+  `PLUGIN_RULE_STEP_UNKNOWN`.
+- `pluginSteps` handlers and `pluginRuntimes` of a pack keep the GUID. A handler for a class is one in `pluginTypes`.
+
+### Choose the mode of a step by record
+
+One step often holds several branches, and only some of them run locally. `cases` of its entry choose the mode for each
+record. In this example the step handles every `x_request`. Requests of kind 3 and 4 run the real code, and a rule of
+the pack models the other kinds:
+
+```yaml
+defaults:
+  mirage:
+    operations:
+      plugin-step:Contoso.Requests.HandleRequest/Create/x_request:
+        mode: placeholder
+        cases:
+          - { when: 'x_kind in (3,4)', mode: clr }
+```
+
+```js
+// A rule of the pack's preset: it applies to the kinds that no case gives to the real code.
+{ id: 'handle-request', entity: 'x_request', operations: ['create'],
+  pluginSteps: ['Contoso.Requests.HandleRequest/Create/x_request'], set: { x_status: 1 } }
+```
+
+The cases are tried in order and the first that matches decides. Without a match the `mode` of the entry applies. All
+conditions of one case must hold, and a case needs at least one:
+
+| Condition            | Matches when                                                                                           |
+| -------------------- | ------------------------------------------------------------------------------------------------------ |
+| `when`               | the record meets the filter, written as the `when` of a [declarative rule](data-packs.md#plug-ins)     |
+| `targetHas: [x_a]`   | the Target has every listed column, also with an empty value                                           |
+| `targetLacks: [x_a]` | the Target has none of the listed columns                                                              |
+| `message`, `stage`   | the step is registered on that message or at stage 10, 20 or 40, for a list that several entries share |
+
+A case has the `mode` of its records, and for `mock` its own `status` and `body`.
+
+- **What `when` reads.** The record as it will be written: the columns of the Target over the stored row. An Update that
+  does not send `x_kind` is decided by the stored value, and a Delete by the deleted row. The write has loaded that
+  row, so a case reads nothing more. An empty column meets `eq null` and no other comparison, `ne` included.
+- **When it is decided.** Once for each record, before the first step of the stage runs. A step at stage 40, or an
+  asynchronous one, is decided after the PreOperation steps and before the rules. Its stage, its rules and its job keep
+  that choice, also when something changes the column afterwards. In a bulk request the steps of every record are decided
+  before the steps of the multiple message run, too.
+- **Rules.** A rule that names the step in `pluginSteps` stands aside for exactly the records whose case runs the step.
+  For the others it applies. A rule on another table than the step always applies, which a start reports as
+  `PLUGIN_RULE_STEP_CASES_UNUSED`.
+- **Unchanged.** The order of the steps, their transactions and the waits for rows are those of a step without cases.
+- **Messages.** Create, Update, Delete, CreateMultiple and UpdateMultiple. For a multiple message each record is
+  decided on its own. A step registered on the multiple message itself runs once, so Targets that choose different
+  modes are refused with 501 `LocalPluginCaseMixed`. For an asynchronous step its job fails instead and the records stay
+  written, whatever other steps are registered.
+- **Filtering attributes.** A refusal counts only where the step runs. A step that its filtering attributes leave out
+  refuses nothing. When an earlier step adds a column of the filter, the step runs with the case of the record as it was
+  before that step.
+- **Assembly.** A case with `clr` needs what a step with `clr` needs, and a stale build has the same finding. Without an
+  assembly the setting stops the start, and a pack's whole entry is ignored with `OPERATION_DEFAULT_UNAVAILABLE`, so the
+  rule then applies to every record.
+- **Errors.** A condition that cannot be evaluated refuses the write with
+  `LocalPluginCaseFailed`, because the default could skip the code that checks the record. For an asynchronous step its
+  job fails with that code and the record stays written, unless a rule that names the step has to know the case. A step
+  that the request bypasses refuses nothing.
+- **Web hooks.** An entry replaces the delivery of a web hook step, and no case can choose the delivery.
+- **The whole entry wins.** A choice in `/_sim/` for the step replaces its cases too. Its form keeps them unless you
+  clear **Keep the cases by record**. `operations set KEY --mode MODE` drops them, so that the mode is for every record.
+
+To see what ran, read the diagnostics: each execution has a `PLUGIN_STEP_CASE` with the case and its condition, and real
+code adds `PLUGIN_STEP_CLR_EXECUTED`. In a trace the step span has `case` and `caseCondition`. They name the condition
+and no value of the record. `mirage inspect` lists such a step as `PLUGIN_STEP_BY_RECORD`, and the start summary counts
+it as `by record`.
+
+A start and `mirage inspect` report a case that no record can meet (`PLUGIN_STEP_CASE_UNREACHABLE`: another message or
+stage, a column in both lists, a repeated condition) and a column that the table does not have
+(`PLUGIN_STEP_CASE_COLUMN_UNKNOWN`).
+
 ### Operation groups
 
 A group is a named set of operation modes and plug-in rule switches. Startup profiles and companion services list the
@@ -97,6 +196,10 @@ key differently are refused unless the profile sets that key. An unknown group i
 flags. A rule switched in `/_sim/` keeps that choice, and a companion service controls its own rules while it runs. An
 unknown rule or operation of a profile or a service, from a group or its own, stops the start. The error names the
 profile or service, the key and close matches.
+
+A rule with `pluginSteps` stands aside while all those steps run, so a switch for it changes nothing then.
+`mirage inspect` lists such switches as `SETTING_WITHOUT_EFFECT`, with the profiles and services that set them. It lists
+a rule only when the switch has no effect in any of them, and only for rules of the startup preset.
 
 A separate persona runtime starts with the `operations` setting and the pack defaults. It does not take over the
 `operations` and `pluginRules` of the startup profile.
@@ -136,7 +239,8 @@ npx --no-install paqvilo mirage operations set --uploaded-assemblies placeholder
 - `list` shows each operation's effective `mode` and what chose it. In JSON `modeSource` is `state` (a choice in `/_sim/`,
   its API or this command, or a running companion service), `profile`, `site` (the `operations` setting), `pack`,
   `uploadedAssemblies` (that setting) or `default`. `--kind` is `cloud-flow`, `plugin-step` or `server-logic`.
-- `set KEY --mode MODE` changes one operation and keeps its mock answer, action choices and activation. `default`
+- `set KEY --mode MODE` changes one operation and keeps its mock answer, action choices and activation, but not the
+  [cases](#choose-the-mode-of-a-step-by-record) of a step. `default`
   removes the choice, so the next source in [the order above](#default-modes) applies again.
 - `set --uploaded-assemblies clr|placeholder|default` changes only the steps that run an uploaded assembly. Steps that
   cannot take the mode are listed in `skipped` with the reason.
@@ -186,16 +290,7 @@ Server logic answers as a hosted site does: `requestId`, `success`, `serverLogic
 A server logic without a local handler (501), a disabled one (503) and a mock with a failure status keep their own status
 and say why in `error`. No hosted site sends those answers.
 
-For Mirage's own envelope, where `error` is an object with `code` and `message`, set
-[`observed.serverLogicResponse`](../../docs/configuration.md#observed-platform-behaviour) to `local`:
-
-```yaml
-observed:
-  serverLogicResponse: local
-```
-
-A page script written against `local` fails on a hosted site when it reads `error.message`. Both modes run only the
-operations you enable locally.
+Mirage runs only the operations you enable locally.
 
 - Parse the HTTP response first. On success, `data` is the string returned by the handler. Parse it again if it
   contains JSON and check the application's result. A returned `{ "ok": false }` can arrive with HTTP 200 and
@@ -204,10 +299,12 @@ operations you enable locally.
   `/_api/serverlogics/`, including a trailing slash. Repeated query values are comma-separated. Prefer arrows or named
   functions. The observed source check rejects `function (` even inside a string literal.
 - Check `IsSuccessStatusCode` before parsing a Dataverse response. Hosted reads return a JSON string in `Body`.
-  Create and update return 204 with an empty body. Read the ID from `Headers.entityId`, which is also available on
-  local creates and updates. Local creates retain their 201 response with a projected row.
-- `RetrieveMultipleRecords` never applies `top` of FetchXML: it returns all matching rows (recorded, two runs, in both
-  modes), and [`mirage inspect`](bootstrap-and-sources.md) names such a query. `top` beside `page`, `count` or
+  Create and update return 204 with an empty body. Read the ID from `Headers.entityId`. A create answers no column, also
+  not one that the visitor may read. Its headers are the same whether or not the visitor may read the written column. Only
+  on a site with the standard data model the create answer has no `Expires` header (recorded, two runs on each site).
+- Site column permissions do not apply to the connector: `RetrieveRecord` returns a column that the Web API refuses to the
+  same visitor with 403 `90040101` (recorded, two runs on each site). Leave such a column out of `data`.
+- `RetrieveMultipleRecords` never applies `top` of FetchXML: it returns all matching rows (recorded, two runs), and [`mirage inspect`](bootstrap-and-sources.md) names such a query. `top` beside `page`, `count` or
   `returntotalrecordcount` answers 500. Use `count`, or OData `$top`.
 - Write the query without a leading `?`. `?$select=x_name` answers 400 `The ?$select query parameter is not supported`.
   A `?` before `fetchXml` or in `RetrieveRecord` was not recorded. Mirage ignores it.
@@ -225,20 +322,17 @@ operations you enable locally.
 
 #### Calls that a hosted site refuses
 
-These answers of `/_api/serverlogics/<name>` were recorded, two runs each. The `error` text is that of the default
-`hosted` mode.
-`local` mode refuses the same calls, but it keeps its own envelope, and it answers 500 with the reason where the table
-says 400.
+These answers of `/_api/serverlogics/<name>` were recorded, two runs each.
 
 | Call                                                             | Status | `error`                                                 |
 | ---------------------------------------------------------------- | ------ | ------------------------------------------------------- |
 | The server logic has no web role, or none that the caller holds  | 403    | `User does not have permissions to invoke Server Logic` |
 | The server logic is deactivated, or no server logic has the name | 404    | `Server Logic not found in Dataverse`                   |
-| `HEAD` or `OPTIONS` (in both modes)                              | 406    | No body and no content type                             |
+| `HEAD` or `OPTIONS`                                              | 406    | No body and no content type                             |
 | The file has a syntax error, or uses the `delete` operator       | 400    | `Exception occurred while processing this request`      |
 
 The Liquid tag `{% serverlogic name: 'x_logic', operation: 'get', output: r %}` leaves the page at 200 and lets it render
-on. Its output says what happened (recorded, two runs), in both modes:
+on. Its output says what happened (recorded, two runs):
 
 | Tag                                                                                            | `r.success` | `r.status_code` |
 | ---------------------------------------------------------------------------------------------- | ----------- | --------------- |
@@ -276,11 +370,10 @@ Our demo returned successful reads, so this model is opt-in. See Olashyn's
 - Time limit: a local run defaults to 5 seconds. The simulator option `serverLogicTimeoutMs` (milliseconds, a finite
   number above 0, else a `TypeError`) replaces the default. The applied limit is capped at
   `ServerLogic/TimeoutInSeconds` (default 120, at most 240) and never below 100 ms; a site value above the local limit
-  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info). In `local` response mode a run stopped at the limit answers 500 `ServerLogicTimeout`
-  (`Server logic exceeded its time limit of 5000 ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).`),
-  and an exception the exported code does not catch answers 500 `ServerLogicFailed` with the exception's message.
-- In the default `hosted` response mode the timeout answer is HTTP 400 with `Script execution timed out after N seconds`.
-  The message uses the site's limit. The worker still stops at its shorter local limit. If a recording shows
+  records `SERVER_LOGIC_TIMEOUT_LOCAL` (info).
+- A run stopped at the limit answers HTTP 400 with `Script execution timed out after N seconds`, as a hosted site does.
+  The message uses the site's limit. The worker still stops at its shorter local limit, which the finding
+  `SERVER_LOGIC_TIME_LIMIT` (warning) names. If a recording shows
   a shorter platform deadline, set `observed.serverLogicTimeout: { seconds: 120 }` to cap the site setting.
   Optionally include `flowPayloadBytes` in that object to reproduce a `TriggerAsync` flow with an HTTP 200 response whose
   caller times out. Use the first failing UTF-8 payload size you measured, before adding portal fields.
@@ -333,9 +426,6 @@ findings tell the cases apart and name the server logic and the host:
 | `SERVER_LOGIC_HTTP_REFUSED`        | Only Mirage refuses the host: declare a rewrite to a local service                                    |
 | `SERVER_LOGIC_HTTP_FAILED`         | The declared local service did not answer                                                             |
 
-With `observed.serverLogicResponse: local` the three answer with status 403, 502 and 500 (or the status of the local
-error) and a text of Mirage.
-
 ## Cloud flows
 
 Imported definitions run in a bounded local interpreter. This local queue and interpreter are not the Power Automate
@@ -343,15 +433,15 @@ scheduler or its retry service.
 
 ### Triggers
 
-| Trigger                                                           | Local behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Power Pages Request                                               | Runs from its portal consumer through the [Power Pages flow API](#power-pages-flow-api). The flow runs with whatever was sent, as on a hosted site. When the trigger's declared schema does not accept the input, the warning `FLOW_TRIGGER_SCHEMA_MISMATCH` names the flow and the reason, once for each cause. `observed.powerPagesFlowTriggerSchema: enforced` refuses such input: 400 `IncorrectPayload`, a run that fails before its first action, and `FLOW_TRIGGER_SCHEMA_ENFORCED`. A run that waits before its Response holds the request, on the runtime clock, until the resumed run answers its Response or ends, for up to 120 seconds after the request arrived; then the request answers 400 `BadGateway`, the run continues and its Response action fails the run. Without the run store the request answers 202 `Default`. |
-| Manual (`Button`)                                                 | Runs as a child flow or on demand (`POST /_sim/api/flow-runs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| HTTP Request (`kind: Http`)                                       | On demand through `POST /_sim/api/flow-triggers/<flowId>`; its callback URL is served only locally. Runs as a child flow too, whoever may trigger it. The body is checked against the schema only with `operationOptions: EnableSchemaValidation` (400 `InvalidRequest`), as for [Schema Validation](https://learn.microsoft.com/en-us/azure/connectors/connectors-native-reqres#add-a-request-trigger); Button triggers always check it. The caller waits up to 120 seconds for the Response, also when the run waits before it; then it gets 504 `ResponseTimeout`, the run continues and its Response fails. A flow without a Response answers 202 at once. [Who can trigger the flow](#who-can-trigger-an-http-flow) follows the exported trigger.                                                                                      |
-| `Recurrence`                                                      | Runs on the runtime scheduler once the flow has the exported choice and explicit local activation (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Dataverse row trigger                                             | Added, modified, deleted and combined messages, Organization scope, scalar submitted-column selection and saved-row OData filters (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Dataverse "When an action is performed" (`BusinessEventsTrigger`) | Each committed run of the named custom API (`catalog`, `category`, `entityname`, `sdkmessagename`; `entityname` `none` for an unbound action) stages a durable job that starts a run (trigger type `Automated`) with body `{ InputParameters, OutputParameters }`. A rolled-back action starts nothing. A trigger without `catalog` and `category` matches by action name. Otherwise the Solution's Dataverse "Catalog" and "Catalog Assignment" rows (`catalog`, `catalogassignment`) must assign the action to that category; when no `catalog` row is loaded it matches by action name and records `FLOW_TRIGGER_CATALOG_UNCHECKED`.                                                                                                                                                                                                     |
-| Connector webhook or polling trigger                              | Contract, only when a pack `flowTriggers` export hosts its connector operation: subscribed on activation, a run per `fire(body)`, a polling `poll()` at the recurrence `frequency` and `interval` from `startTime` (a schedule does not apply), unsubscribed when the flow is disabled or the runtime closes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Trigger                                                           | Local behaviour                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Power Pages Request                                               | Runs from its portal consumer through the [Power Pages flow API](#power-pages-flow-api). The flow runs with whatever was sent, as on a hosted site. When the trigger's declared schema does not accept the input, the warning `FLOW_TRIGGER_SCHEMA_MISMATCH` names the flow and the reason, once for each cause. A run that waits before its Response holds the request, on the runtime clock, until the resumed run answers its Response or ends, for up to 120 seconds after the request arrived; then the request answers 400 `BadGateway`, the run continues and its Response action fails the run. Without the run store the request answers 202 `Default`.                                                                                       |
+| Manual (`Button`)                                                 | Runs as a child flow or on demand (`POST /_sim/api/flow-runs`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| HTTP Request (`kind: Http`)                                       | On demand through `POST /_sim/api/flow-triggers/<flowId>`; its callback URL is served only locally. Runs as a child flow too, whoever may trigger it. The body is checked against the schema only with `operationOptions: EnableSchemaValidation` (400 `InvalidRequest`), as for [Schema Validation](https://learn.microsoft.com/en-us/azure/connectors/connectors-native-reqres#add-a-request-trigger); Button triggers always check it. The caller waits up to 120 seconds for the Response, also when the run waits before it; then it gets 504 `ResponseTimeout`, the run continues and its Response fails. A flow without a Response answers 202 at once. [Who can trigger the flow](#who-can-trigger-an-http-flow) follows the exported trigger. |
+| `Recurrence`                                                      | Runs on the runtime scheduler once the flow has the exported choice and explicit local activation (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Dataverse row trigger                                             | Added, modified, deleted and combined messages, Organization scope, scalar submitted-column selection and saved-row OData filters (rules below).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| Dataverse "When an action is performed" (`BusinessEventsTrigger`) | Each committed run of the named custom API (`catalog`, `category`, `entityname`, `sdkmessagename`; `entityname` `none` for an unbound action) stages a durable job that starts a run (trigger type `Automated`) with body `{ InputParameters, OutputParameters }`. A rolled-back action starts nothing. A trigger without `catalog` and `category` matches by action name. Otherwise the Solution's Dataverse "Catalog" and "Catalog Assignment" rows (`catalog`, `catalogassignment`) must assign the action to that category; when no `catalog` row is loaded it matches by action name and records `FLOW_TRIGGER_CATALOG_UNCHECKED`.                                                                                                                |
+| Connector webhook or polling trigger                              | Contract, only when a pack `flowTriggers` export hosts its connector operation: subscribed on activation, a run per `fire(body)`, a polling `poll()` at the recurrence `frequency` and `interval` from `startTime` (a schedule does not apply), unsubscribed when the flow is disabled or the runtime closes.                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Without a host, another connector trigger answers `Unsupported trigger <type>/<operation> (<connector>; no pack
 flowTriggers entry hosts it); configure an explicit flow mock or disable it.` Request triggers with splitting,
@@ -383,11 +473,17 @@ scope Organization). A lookup counts by its logical name, also when it is cleare
 way); customer and owner columns follow it here, not recorded. Rows written while the flow is off start no run
 later (recorded the same way). A row that was deleted before its creation was processed started no run, seen once; Mirage runs the flow. Other ownership
 scopes, runAs and unsupported source settings are reported unsupported. A row-triggered run can succeed without an
-HTTP Response; a request-triggered run cannot invent one. The trigger body is the saved row as a Dataverse Web API row
-(see [Dataverse provider](#dataverse-provider)), so `triggerOutputs()?['body/_<lookup>_value']` reads the lookup id. As recorded
-2026-12-24 in two runs, it has no empty columns, and it adds `_<lookup>_type` (the entity set), `_statecode_label`,
-`_statuscode_label`, `ItemInternalId` (the id), `SdkMessage`, `RunAsSystemUserId` and `RowVersion` (a text). For a deleted row it is
-only the id column, `ItemInternalId`, `SdkMessage` and `RunAsSystemUserId`. `RunAsSystemUserId` is the flow owner here. Labels of
+HTTP Response; a request-triggered run cannot invent one. The trigger body has the column values of the saved row, so
+`triggerOutputs()?['body/_<lookup>_value']` reads the lookup id. What synchronous plug-in steps wrote is in it, by a
+PreOperation step into the row and by a PostOperation step that updates the row, while `_modifiedby_value` stays the user who wrote
+the row. As recorded 2026-12-24 and 2027-01-01, two runs each:
+
+- It has no empty columns, no `@odata` names and no formatted values. The only annotation is the `lookuplogicalname` of a lookup.
+- It adds `_<lookup>_type` (the entity set), `_statecode_label`, `_statuscode_label`, `ItemInternalId` (the id), `SdkMessage`,
+  `RunAsSystemUserId` and `RowVersion` (a text). It has no `versionnumber`, `timezoneruleversionnumber` or `_owninguser_value`.
+- For a deleted row it is only the id column, `ItemInternalId`, `SdkMessage` and `RunAsSystemUserId`.
+
+Filter rows read the same row; that they see what a step wrote is not recorded. `RunAsSystemUserId` is the flow owner here. Labels of
 other choice columns are not recorded and not added. A hosted trigger also has the `headers` of its callback request; Mirage has
 none. A row that a visitor adds in the create dialog of a subgrid, or in another basic form with a parent in its address, is
 created and then updated, so a flow for a modified row starts too, and a flow for an added or modified row starts twice. The
@@ -396,11 +492,33 @@ not.
 
 A trigger for added rows only (`message` 1) with select columns never runs. Power Automate turns the flow on, but its subscription
 fails with `0x80040203` (recorded 2026-12-24, two runs). Mirage reports `FLOW_TRIGGER_SUBSCRIPTION_FAILED` with that text once per
-flow. Triggers for deleted rows, or for added or deleted ones, with select columns are not recorded and run here.
+flow. A trigger for deleted rows only, or for added or deleted ones, fails with the same text when a select column is one that the
+table does not have (recorded 2027-01-01, two runs each). With select columns of the table it is not recorded and runs here.
 
 The same happens to a trigger for modified rows whose select columns name a lookup `_x_parent_value` instead of `x_parent` (recorded
 2026-12-24, two runs). The finding names the logical name to use. Change types that also include modified rows follow it here, not
 recorded.
+
+The same happens when the select columns or the filter rows name a column that the table does not have: no added, modified or
+deleted row starts a run (recorded 2027-01-01, two runs each, for a trigger of all three changes, and for the filter rows of one for
+deleted rows only). The other change types follow it here, not recorded. Letter case counts in select columns: `X_Name` is not
+`x_name` there, while filter rows take both. Filter rows cannot follow a relationship, such as `x_Parent/x_name eq 'go'`, also when
+the table has it (both recorded 2027-01-01, two runs each).
+
+Power Automate does not turn on a flow with one of these faults in its definition. Mirage does not run such a flow,
+`mirage inspect` lists it as `unsupported` with the text of the service, and turning it on through the Dataverse API is refused
+with 400 `0x80060467` (recorded 2026-12-31 and 2027-01-01, two runs each):
+
+- The inputs of an action name an action in `outputs()` or `body()`, or a variable, that the flow does not have.
+- An action reads `body()`, `outputs()` or `actions()` of an action that is not on its `runAfter` path, such as one of a parallel
+  branch or a later one in the same loop. The condition of an `If` or `Until`, the expression of a `Switch` and the list of a
+  `Foreach` count too. After a scope or loop its inner actions can be read; `body()` of one in a `Foreach` is a list with the
+  body of each iteration.
+- An action reads `body()` of itself, or of a scope or loop around it.
+- A variable is initialized twice, by two actions or by one that lists it twice. Letter case does not count.
+
+Of several faults the first of this order is told: an unknown action, a reference off the path, a repeated variable. The text of
+the service also has a line and a column, which Mirage leaves out.
 
 Filter rows have no effect on deleted rows: every deleted row starts the flow (recorded 2026-12-24, two runs, for a trigger of
 deleted rows only; the change types that also include deleted rows follow it here, not recorded). Mirage says so once per flow with
@@ -492,7 +610,7 @@ caller stopped waiting, so a resume after a restart fails the Response too.
 
 ### Actions and limits
 
-Supported actions: variables (an Initialize variable without `value`, as the designer saves an empty Value box, starts as `0`, `false`, `''` or `[]`, and an object as `null`, as measured on a hosted flow; a connector action's `authentication` input is not evaluated, since the local connection supplies identity), Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
+Supported actions: variables (an Initialize variable without `value`, as the designer saves an empty Value box, starts as `0`, `false`, `''` or `[]`, and an object as `null`, as measured on a hosted flow; a variable type is written in small letters or with a capital first letter, as in Microsoft's [variable examples](https://learn.microsoft.com/power-automate/create-variable-store-values#examples-of-other-variable-types), so `Integer` is `integer`; a connector action's `authentication` input is not evaluated, since the local connection supplies identity), Compose, conditions, scopes, `Foreach`, `Until`, `Switch`, `runAfter`,
 Response/Terminate, `Wait`, the data operations ParseJson, Select, Query (Filter array), Join and Table (CSV or HTML),
 child flows (`Workflow`), the `Http` action, the connector operations under
 [connections and connectors](#connections-and-connectors), and pack `flowActions` action types (contract; run with
@@ -531,7 +649,8 @@ resolved inputs and journalled like connector actions, see [data packs](data-pac
   writes what another reads (`variables('<name>')` in inputs, expressions or `foreach`), or that both answer a
   Response need an explicit mock or disabled choice (else the run fails 501 `LocalFlowUnsupported` naming the
   actions), as do concurrent `Foreach` iterations that write a variable. A dynamic variable name or malformed
-  expression cannot prove independence. Mocked and disabled actions are excluded; variable names are case-sensitive.
+  expression cannot prove independence. Mocked and disabled actions are excluded; `variables()` finds
+  its variable in any letter case, while the actions that write one need its exact name (not recorded).
 - **Completion.** `Terminate` stops the run at once; with `runStatus` `Failed` or `Cancelled` it fails with its
   `runError.message` (`LocalFlowTerminated`). Completion follows terminal branch statuses: a successful failure handler
   resolves its branch and a skipped terminal action inherits its predecessor's status
@@ -593,6 +712,10 @@ runs, as recorded on hosted flows (`InvalidTemplate`, `The template function 'pr
 function, answers the caller 400 `InvalidTemplate` with the reason. A condition that is false or a text answers 202 without a
 body; Mirage takes any other value that is not `true` in the same way. Neither starts a run.
 
+- **Names of actions, variables and parameters** match in any letter case in `outputs()`, `body()`, `actions()`, `variables()`,
+  `parameters()` and a `runAfter` key (recorded 2026-12-31, two runs). `result()`, `items()`, `iterationIndexes()`, `actionBody()`,
+  `actionOutputs()` and the form functions are not recorded and need the exact name. A flow whose action inputs name an action or a
+  variable that it does not have [cannot be turned on](#triggers).
 - **Property names** match in any letter case, with and without `?`, as recorded on hosted flows on 2026-12-22:
   `outputs('Child')?['Body']` and `outputs('Child')?['body']` read the same value, and so do `triggerOutputs()?['Body']`,
   `item()['a']` of `{ "A": 1 }` and every nested name.
@@ -908,6 +1031,12 @@ action that only sends is captured in the outbox without an entry. See
 Unresolved users and unbound external connectors keep flows in placeholder
 mode. An explicit `flowIdentities` entry for a flow still wins over its Dataverse connections.
 
+Each Dataverse action runs as the identity of its own connection, a local user or a pack principal: its grants are checked, and
+it is the `createdby`, `modifiedby` and default owner of what the action writes. The connection of a row trigger decides only
+what the trigger may read. An action whose connection has no identity does not run as the trigger: `mirage inspect` lists
+the missing `identity`. An action that names no connection, as in a hand-written flow, runs as the trigger's identity. How a
+hosted flow with connections of different users behaves is not recorded.
+
 A binding by reference activates every supported row flow that uses the reference. To run one flow as a user, name the
 user in the pack's `flowIdentities` and leave the reference unbound:
 
@@ -983,6 +1112,252 @@ The operation contract lists `connections` (name, connector, reference, connecti
 and each connector action's `connection` (`referenceLogicalName`, `bound`, `provider`). An unbound reference keeps its
 action unsupported.
 
+Turning on a flow through the Dataverse API is refused with 400 `0x80060467` while an action names a connection reference of
+another connector than Dataverse that has no connection. One of Dataverse turns on (both recorded 2027-01-01, two runs each). A
+connection of the project, a mocked or disabled action and a handler of a data pack count as a connection here. A `PATCH` of
+`connectionid` on a `connectionreference` row binds another connection; with null or an empty text it answers 204 and the
+connection stays (recorded 2027-01-01, two runs).
+
+### What an exported flow needs
+
+`mirage inspect` lists every activated cloud flow of the export under `flowReadiness`, for a portal and for a standalone
+Dataverse project. Each entry has a `verdict`:
+
+- `runs`: the flow runs from the export with the present configuration.
+- `runs-when`: it runs under the conditions that `runsWhen` names, which only a start or the run can tell.
+- `needs-configuration`: it runs after the changes that `needs` names, without project code.
+- `unsupported`: `blockers` names the connector, action, trigger, expression or child flow that has no local support. Mock or
+  disable the action under `operations.<key>.steps`, or register a handler. A trigger that never starts its flow is
+  `unsupported` too: a row trigger that Power Automate cannot subscribe, such as one for added rows only with select columns,
+  filter rows that cannot be read, and a trigger condition with a function that does not exist. So is `$expand` over a
+  many-to-many relationship, which local flow actions do not run. So is an action on the normal path with a function that does
+  not exist or that its inputs do not take: it fails whenever it runs, as in Power Automate. The same holds for every action
+  that its definition alone makes fail, such as `item()` outside a loop, a parameter that does not exist, a malformed
+  expression or query, a list of more than 100 items (the local iteration limit), and a fixed value of the wrong type. A fixed
+  expression, the inputs of a Compose that an action reads, and a variable that no action has changed yet are followed. A value
+  of a secure parameter is never read for this. A flow that a `Terminate` always ends with the status `Failed` is `unsupported`
+  too; one that only a condition of the run reaches does not change the verdict.
+  A definition that is malformed in a way that none of these checks foresees makes only its own flow `unsupported`:
+  the blocker says that the flow cannot be judged, names the action where it can, and gives the fault.
+
+An action that never runs needs nothing and stops nothing: one in the branch that a fixed condition or Switch value excludes, in
+a loop over a fixed empty list, or behind a `Terminate` that the flow surely meets. A condition on a variable that keeps its first
+value, or on a Compose of fixed values, is fixed too. An action that never runs changes no variable, and its outputs are null. What the runtime refuses a flow for before its
+first action still counts there, such as an action or connector without local support or a missing connection. A mocked or
+disabled action, and what is inside one, needs no identity.
+
+When the run builds a list, the report cannot tell its length. The flow `runs-when` the list is short enough, with a `list` entry
+in `runsWhen` for each Foreach, Select, Filter array, Create table and Join action:
+
+```json
+{
+  "kind": "list",
+  "action": "Each_row",
+  "message": "Action Each_row runs while its list has at most 100 items, the local iteration limit."
+}
+```
+
+A List rows action with a fixed `$top` of 100 or less cannot answer more rows than that, so an action over its rows has no
+such entry.
+
+When the action fails for every item, the entry says that it runs while its list is empty, and why.
+
+A site with startup `profiles` is judged for each of them, as `serve --profile` starts it, and not for a start without a profile.
+When every profile gives the same result, the entry has that result. Otherwise the entry has the worst verdict,
+`startupProfiles` names the profiles that it holds for, and `otherProfiles` has the results under the others:
+
+```json
+{
+  "verdict": "needs-configuration",
+  "needs": [{ "kind": "systemuser", "reference": "x_shareddataverse", "action": "Ask" }],
+  "startupProfiles": ["review"],
+  "otherProfiles": [{ "startupProfiles": ["team", "demo"], "verdict": "runs", "needs": [] }]
+}
+```
+
+A profile whose start is refused is left out, and the warning `STARTUP_PROFILE_REFUSED` says why.
+
+The normal path of the flow, that is what runs while no action fails, decides the verdict for the child flows that it calls.
+When only a failure reaches a call, through a `runAfter` without `Succeeded` or inside a scope with one, a child flow that
+cannot run does not make the flow `unsupported`. `errorBranchBlockers` lists the call instead:
+
+```json
+{
+  "verdict": "runs",
+  "blockers": [],
+  "errorBranchBlockers": [
+    {
+      "action": "Report",
+      "message": "Child flow 7a5e0000-0000-4000-8000-000000000009 of action Report cannot run: The child flow has no exported definition in the selected sources."
+    }
+  ]
+}
+```
+
+Such a flow runs. When a local failure takes that branch, the call fails too, and `failedAction` of the run names the same
+action unless a later action handles its failure. An action, connector or expression without local support stays in `blockers`
+on every branch, because the runtime refuses the whole flow before its first action. A connection or an identity that is
+missing stays in `needs` on every branch for the same reason.
+
+The answer of a child counts too. A child stops its parent when its trigger condition is never true, when it gives no Response
+while no action fails (the call answers status 502), or when each Response that it can give first has a fixed status of 400 or
+more. When only the call decides the trigger condition of the child, the parent `runs-when` that condition is true. It also
+`runs-when` the child answers, when a path of the child ends without a Response.
+
+The parent continues with the answer. So it needs only what the child does before its Response: an action after the Response, or
+beside it, that fails or lacks a privilege changes the verdict of the child, not that of the parent.
+
+`errorBranchNeeds` lists in the same way what only a failure needs: `privileges`, `http-service`, `list` and `child-flow` entries of
+actions off the normal path. They do not change the verdict. What the normal path of a child flow needs before its
+answer counts for its parent, what only a failure in the child needs does not.
+
+`onlyWhenMissing` lists the `privileges` that an "Update a row" (`UpdateRecord`) needs only when no row has its id, because the
+action then creates the row: `create` on the table. It does not change the verdict either. `grants` lists the operation in
+`operations` and marks it under `onlyWhenMissing` of the table, unless another action needs it in any case. Without the privilege the action fails for a
+missing row and succeeds for an existing one.
+
+`onlyWhenOwnerChanges` lists `assign` on a table in the same way, for an update that binds `ownerid`. The run asks a local user for
+Assign only when the row has another owner, and never for the owner of a new row. Explicit grants ask `read` on the table of the
+owner and nothing more. In both cases of a local user the new owner needs Read on the table, which `notes` says for each action.
+
+`onlyWhenBound` lists in the same way what an action asks only when a bind that an expression builds names a row: Append on the
+written table and, when the expression names the table, `read` and Append To on that one. An expression that answers null binds
+nothing and asks nothing. A bind that always names a row, such as `@concat('x_requests(', …, ')')`, is a need.
+
+`dependsOnRow` lists what the identity holds for a part of the rows only. It is information and changes no verdict:
+
+```json
+"dependsOnRow": [
+  {
+    "kind": "privileges",
+    "grants": [{ "entity": "x_log", "operations": ["update"], "depth": "Basic" }],
+    "message": "The configured identity of the flow holds for a part of the rows only: update on x_log (Basic)."
+  }
+]
+```
+
+`depth` is [`Basic`, `Local` or `Deep`](dataverse-api.md) (the levels User, Business Unit and Parent: Child Business Units of a role),
+`RecordFilter` for a privilege with a record filter, `Team` for the rows that a team of the user owns, or `Predicate` for an explicit
+grant with one. A row that is shared with the user or a team can be reached beyond it. A create that names no owner makes a row of
+the user, so it is listed only when the privilege does not reach that row.
+
+```json
+{
+  "key": "cloud-flow:7a5e0000-0000-4000-8000-000000000001",
+  "name": "Log a request",
+  "trigger": "dataverse",
+  "mode": "placeholder",
+  "verdict": "needs-configuration",
+  "needs": [
+    { "kind": "identity", "reference": "x_shareddataverse", "message": "Give connection reference x_shareddataverse …" }
+  ],
+  "blockers": [],
+  "grants": [
+    { "entity": "x_log", "operations": ["create"] },
+    { "entity": "x_request", "operations": ["read"] }
+  ]
+}
+```
+
+| `needs[].kind`         | Missing                                                                                              |
+| ---------------------- | ---------------------------------------------------------------------------------------------------- |
+| `identity`             | A Dataverse user for the connection of an action or row trigger. `grants`: what its roles must allow |
+| `privileges`           | Privileges of the configured user, or `grants` of the pack principal, one entry per identity         |
+| `connection`           | An entry in `connections` for a connector that a local provider serves                               |
+| `environment-variable` | A variable that the normal path reads and that has no value, or no definition in the Solutions       |
+| `metadata`             | The table, column or relationship `name` of the trigger or of an action, in the Solutions            |
+| `http-service`         | A local address (`settings.rewrites`) or a pack answer (`httpFixtures`) for an `Http` action         |
+| `child-flow`           | Configuration of a flow that this one starts                                                         |
+| `message`              | What handles the message `name` of an action: a custom API, or its local implementation              |
+| `systemuser`           | The `systemuser` row of the pack identity `userId` that runs a message                               |
+| `operation-mode`       | `mode: exported`, or the activation of a trigger with a host, under `operations.<key>` (see below)   |
+
+A flow does not get the mode `exported` by itself, so its export does not run, when:
+
+- it has neither a portal route nor a row trigger, or its mode is set to another one;
+- a Dataverse action names no connection, and only the identity of the trigger could run it;
+- a data pack handler has its display name. If another flow has that name too, the handler serves neither.
+
+A Recurrence, connector or action trigger (`BusinessEventsTrigger`) has a host of its own, which starts only with
+`activation: local-enabled` beside the mode.
+
+Another flow can start a placeholder as its child, so this need of a child does not count for its parent.
+
+Each action, and the row trigger, is checked against the identity that the run gives it, which is that of its own connection
+unless a data pack names one for the flow. In a flow with several identities, a `privileges` entry has the `reference` of the
+connection whose identity lacks them. For a local user the entry also names the privileges `append` and `appendto`, which the run asks for a bind
+(Append on the written table, Append To on the table of the bound row), a related row and a many-to-many relationship. The
+parties of an activity ask them on the activity. Explicit grants have no such operations, so `grants` does not list them. `grants` of the flow lists what all its steps need together.
+
+A bound or unbound action and a function are listed by message. A pack principal needs the grant
+`{ "message": "x_Echo", "operations": ["execute"] }`. A local user needs none, but a custom API with an `executeprivilegename`
+asks the user behind either identity for that privilege, which the entry then names in `privilege`.
+
+A table that the Solutions do not have can come from elsewhere in a start: the saved state, the startup preset, a dataset, the
+site itself or another site of its shared organization. `mirage inspect` looks there too. When a source that only a start can read is left, the `metadata` entry is in
+`runsWhen`.
+
+A column that the select columns or the filter rows of a trigger name and the schema does not have is a `metadata` need too. No
+change starts such a flow, whatever the rest of the filter says. So is a column that "Add a new row" names and the table does not
+have: the action fails with 400 `0x80048d19` when it runs. Power Automate does not turn on a flow that names it in a field of its
+own, and neither does the Dataverse API of Mirage; inside the whole `item` only the action fails (recorded 2027-01-01, two runs
+each).
+
+The requests of a changeset (`ExecuteChangeset`) are checked like actions of their own, for the identity of the changeset. When
+the run builds the requests, or the operation or parameters of one, by an expression, the report cannot tell what they write:
+the flow `runs-when` its identity holds what they ask, with a `changeset` entry in `runsWhen`. A whole row (`item`) that the run
+builds is a `row` entry in the same way.
+
+A query with expressions in it is judged by its fixed text: a column that the text names, and a fault that stays whatever the
+expressions answer, are found. The report cannot tell the rest.
+
+A message needs more than its grant, as the run does:
+
+- Something handles it: a standard message that Mirage has, a custom API or action of the Solutions, or a custom API that the rows
+  of the start define. A `customApis` handler of a data pack alone defines none. A custom API whose plug-in has no local
+  implementation is a `message` need too. Names compare with their case.
+- A pack principal has a `systemuser` row with its `userId`, because the message runs as that user.
+
+For these two `mirage inspect` reads the rows of the start that it describes: those of the Solutions, of the saved state, of the
+startup preset and, for a portal, of its datasets. It runs no function of a data pack, so the rows of a preset with `load` or
+`createOwned` and of a dataset function stay unknown. What is missing in the rows that it read is then a condition, not a need:
+
+```json
+{
+  "verdict": "runs-when",
+  "needs": [],
+  "runsWhen": [
+    {
+      "kind": "systemuser",
+      "reference": "x_sharedwriter",
+      "action": "Ask",
+      "userId": "7a5e0000-0000-4000-8000-000000000023",
+      "message": "Action Ask runs when the row of systemuser 7a5e0000-0000-4000-8000-000000000023, the identity of connection reference x_sharedwriter, exists. …"
+    }
+  ]
+}
+```
+
+A parent of such a child flow has a `child-flow` entry in `runsWhen`. For an action that only a failure reaches, needs and
+conditions alike are in `errorBranchNeeds`.
+
+`notes` names environment variables that fall back to the default value of their flow parameter or that nothing on the normal
+path reads, and child flows that are not activated in the export (the local run starts them all the same). `unresolvedGrants` names the actions whose table the export does not tell. The example becomes `runs` with the `dataverse.users` and `connections` entries
+[above](#connections-and-connectors), for a role that allows both grants. The checks are those that the flow runtime makes when
+it loads a flow or starts a child flow. `runs` means that no privilege is missing, not that every row is within reach: the run
+checks each row that it meets, and `dependsOnRow` names the privileges for which that can fail. It does not prove the values of
+expressions either.
+
+`draftFlowReadiness` lists the flows that are not activated in the export, with the same fields and the verdict that they would
+get as activated flows. Two more fields tell their state:
+
+- `state`: `Draft`, or `Unknown` when the export has no state.
+- `activatedBy`: what starts the flow locally with `activation: local-enabled`: `pack`, `site` or `profile`
+  ([default modes](#default-modes)), else `null`.
+
+A Draft flow with the verdict `runs` can replace a rule that was written by hand for it: give it
+`{ mode: exported, activation: local-enabled }` in `operations` or in `operationDefaults` of a data pack, and remove the rule.
+
 ### Dataverse provider
 
 Each request uses the registered `flowIdentities` backend profile, else the principal of its bound connection.
@@ -997,15 +1372,50 @@ and file actions, and bound and unbound actions: a bound action needs read acces
   hook remainder that fails afterwards reports `SDK_DEFERRED_EFFECT`. Each operation is committed when it answers
   ([Services that call back](#flow-runs-waits-and-approvals)), so a later failed action keeps earlier completed writes.
   An action on a missing row fails with `NotFound`; its outputs are status 404 and the error code `0x80040217`.
+- **The whole row.** `CreateRecord` takes the row as an expression or an object in `item`, also together with fields of their own
+  (`item/x_name`), which win for a column that stands in both (recorded 2027-01-01, two runs each). An object in `item` of an
+  update or upsert is not recorded and refused.
+- **Related rows in a create.** `CreateRecord` takes the whole row as one expression in `item`, such as
+  `@json('{"x_name":"One","x_order_lines":[{"x_name":"First"}]}')`, and then also creates the rows of a collection or
+  single-valued navigation, in the same transaction (recorded 2027-01-01, two runs). In a field of their own
+  (`item/x_order_lines`) Power Automate does not turn the flow on, so Mirage does not run it: `mirage inspect` lists it as
+  `unsupported` with the recorded text, and turning it on through the Dataverse API is refused with 400 `0x80060467`. The
+  preflight cannot list the grants of such an expression. Each related row needs the access that the Web API asks: for a local user Create and Append on its
+  table and Append To on the row it links to and on each row it binds; for a principal with grants `create` on its table and
+  `read` on each bound row. Explicit grants have no `append` or `appendTo`: `read` on the table of the row is what every bind
+  asks. One refusal leaves no row. An update and an upsert, also one that creates its row, refuse related rows in the whole `item`
+  with 400 `0x80060888`, as a Web API PATCH does, except the parties of an activity. In a field of their own they keep the flow
+  from being turned on, as for a create (recorded 2027-01-01, two runs each).
+- **Activity parties.** The "Activity Parties" field (`item/activitypointer_activity_parties`, in item or array mode; the whole
+  `item` also takes the name of the activity itself, such as `email_activity_parties`, which has no field of its own) takes
+  `participationtypemask` with `partyid@odata.bind` (`queues(<id>)`, `contacts(<id>)`, `accounts(<id>)`, `systemusers(<id>)`)
+  or, without a row, `addressused`
+  ([activity parties in a flow](https://learn.microsoft.com/power-automate/dataverse/relationships#activity-party-relationships),
+  [party types](https://learn.microsoft.com/power-apps/developer/data-platform/activityparty-entity)). The email gets its
+  `sender` and `torecipients` and the platform's Owner party. "Update a row" replaces the parties that callers gave and
+  keeps the Owner. Parties are part of their activity and take its security
+  ([activity tables](https://learn.microsoft.com/power-apps/developer/data-platform/activity-entities)): `activityparty` has no
+  owner and no privileges, so no identity needs a grant on it. `create` on the activity covers the parties of a create and
+  `update` those of an update, for explicit grants and, as Create and Write on Activity, for a local user; each bound row is
+  checked as any other. Recorded 2027-01-01, two runs each: a create with a list and with an expression, an address without a
+  row, an invalid `participationtypemask` (the party is left out without an error), an update, an upsert of a new row and a
+  missing contact (404 `0x80040217`, no email). The privileges are those of the Web API, not recorded for a flow: the parties of
+  a new email and those that replace them ask a local user for Append To and Append on Activity, and a contact that they name
+  for Append To on Contact (recorded 2027-01-01 for the Dataverse Web API, two runs of seven roles). An email without parties
+  asks for neither. An update of another activity with parties asks for no Append To.
 - `GetItem` (`$select` of direct columns and `_<lookup>_value` properties, `partitionId`) and `ListRecords` (`$select`, `$filter`, `$orderby`, `$top`,
   `$expand`, `fetchXml`, `$skiptoken`) return the Web API read projection (computed columns, column security).
   A name that the table does not have, in any of these options, fails `ListRecords` with 400 `0x80060888`, as the Web API does
   (recorded for `$filter`, 2026-12-24, two runs).
   `ListRecords` answers at most 5,000 rows per page with `@odata.nextLink`
   ([skip token](https://learn.microsoft.com/power-automate/dataverse/list-rows#skip-token)); the token format and link
-  host differ from the platform's. `fetchXml` runs through the SDK FetchXML read and cannot combine with the OData
-  options (400). `$expand` reads each expanded table with its own grants and keeps nested options; a many-to-many
-  navigation answers 501 `LocalFlowUnsupported`. `GetItem` rejects `$expand` and other options.
+  host differ from the platform's. `fetchXml` runs through the SDK FetchXML read. A null `fetchXml` leaves the OData
+  query in effect locally. With FetchXML, `$select` adds columns, `$filter` narrows the rows, `$orderby` sorts before
+  the query's own orders and `$top` limits the result. A many-to-one `$expand` is allowed, and a one-to-many
+  expansion fails with 400 `0x80060888` (List rows, recorded 2027-01-02, two runs per case). Mirage uses the Web API's
+  link projection for the expansion. The recorded rows had empty lookups. Paging across multiple responses with
+  these options is a local model. Without FetchXML, `$expand` reads each expanded table with its own grants and
+  keeps nested options. A many-to-many navigation answers 501 `LocalFlowUnsupported`. `GetItem` rejects `$expand` and other options.
   Other parameters are rejected before the run (`Unsupported Dataverse parameter`).
 - Every answered row is a Dataverse Web API row, as the connector returns it: lookup, owner and customer columns as
   `_<name>_value` with their `lookuplogicalname`, `associatednavigationproperty` and `FormattedValue` annotations,
@@ -1021,14 +1431,24 @@ and file actions, and bound and unbound actions: a bound action needs read acces
   message) as the profile's systemuser, never SYSTEM: the profile needs an `execute` grant naming the message
   (`grants: [{ message: 'x_Echo', operations: ['execute'] }]`, else 403 `LocalBackendPermissionDenied`; grant and
   `actionName` compare without the `Microsoft.Dynamics.CRM.` prefix and without case), a bound action also `read` on its
-  row, and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
+  row, `SendEmail` `update` on `email` (without that grant the roles of the systemuser decide), and a `userId` that is no systemuser answers 403 `LocalBackendIdentityRequired`. A custom API
   handler has a transaction of its own. Without an organization these four answer 501 `OperationUnsupported`.
 - Not run: `GetRelevantRows` (no relevance index; 501), background operations, the `…WithOrganization` operations and
   the MCP operations. Connector headers and generated service identifiers can differ.
-- For OData reads, `ListRecords` and `GetItem` include full metadata by default. Set
-  `x-ms-odata-metadata-full` to false to omit type, ID, edit and relationship links while retaining formatted
-  values, lookup annotations and paging. FetchXML output is unchanged. To request the additional metadata on
-  `CreateRecord`, `UpdateRecord` or `UpdateOnlyRecord`, set the option to true. Links use local Web API paths.
+- `CreateRecord`, `UpdateRecord`, `UpdateOnlyRecord` and `GetItem` answer as recorded 2027-01-01 in two runs for a custom table:
+  - An action that does not set "Return Full Metadata" (`x-ms-odata-metadata-full`) answers as with Yes, also when its flow
+    does not read the metadata, so `outputs('Add')?['body/@odata.id']` reads the address of an added row.
+  - With No the types and the ID, edit and relationship links are missing. `@odata.context`, `@odata.etag`, formatted values and
+    lookup annotations stay.
+  - Addresses name the organization and the version of the Web API that the action uses: `v9.2` for "Update a row"
+    (`UpdateOnlyRecord`) and `v9.1` for the others. Without a listening Dataverse host they have no host
+    (`/api/data/v9.1/x_lines(<id>)`).
+  - A whole row has no empty columns, except in the answer of an upsert that created its row, which lists them as null. With
+    `$select` only the navigations of the selected lookups are linked.
+  - What a synchronous plug-in step wrote after the row was saved is in the answer of the action that wrote the row.
+  - Not recorded: rows in a change set, and an empty column that `$select` names (null here).
+- `ListRecords` rows have the same metadata and the `v9.1` addresses, and keep their empty columns; neither is recorded. FetchXML
+  output is unchanged.
 
 ### Http requests and bodies
 
@@ -1068,7 +1488,9 @@ providers and follow source reloads. A connector compiles from OpenAPI 2.0:
   local .NET SDK in place of the backend request; other operations go to the backend directly. A script runs only when
   the project trusts it: `connectorScripts` ([configuration](../../docs/configuration.md)) names
   `{ connector, sha256 }` of its exact text. An untrusted script (`CONNECTOR_SCRIPT_UNTRUSTED`, the message names the
-  hash to register) or a missing `dotnet` (`CONNECTOR_SCRIPT_SDK_MISSING`) makes the scripted operations unsupported.
+  hash to register) or a missing SDK (`CONNECTOR_SCRIPT_SDK_MISSING`) makes the scripted operations unsupported.
+  The SDK is the one that the [.NET builds](companion-builds.md) use, from `DOTNET_ROOT`, `PATH` or a standard install
+  folder; without one, an older SDK on `PATH` also runs the scripts.
   The host is built once per script under the state directory; its first build restores Newtonsoft.Json and
   Microsoft.Extensions.Logging.Abstractions through NuGet. A trusted script runs unsandboxed with your user rights;
   `Context.SendAsync` goes through the connection rewrites and the loopback rule. A build error
@@ -1115,8 +1537,17 @@ request flows, child flows) runs as a tracked run. The run and its actions commi
   Each run records `flowrunid`, `workflowid`, `status` (`Running`, `Waiting`, `Succeeded`,
   `Failed`, `Cancelled`, `TimedOut`), `starttime`, `endtime`, `duration`, `triggertype`, `correlationid`, and
   `errorcode`/`errormessage` on failure. A run that a failed action failed has `ActionFailed` "An action failed. No
-  dependent actions succeeded."; its journal, its trace and the diagnostics name the action. Replay state lives in `state.simulator.flowRuns[<runId>]` (definition hash,
+  dependent actions succeeded."; `failedAction` of the run, its journal, its trace and the diagnostics name the action. Replay state lives in `state.simulator.flowRuns[<runId>]` (definition hash,
   trigger input until the run ends, configured `steps`, the journal of executed connector actions, the current wait).
+- **From a test.** `simulator.flowRuns({ processId, status })` and the same method of `connectRuntime` list the runs
+  ([example](../../docs/public-api.md#read-flow-runs)). `triggerRow` names the row that started a run: `{ table, id }`, or
+  `null`.
+- **Failed action.** Every read of a run, `/_sim/#flows`, the error answer of `POST /_sim/api/flow-runs` and the diagnostics
+  `FLOW_TRIGGER_FAILED` and `FLOW_RUN_RESUME_FAILED` have `failedAction`:
+  `{ action, iteration?, type, status, code, statusCode?, message }`. `action` is the path through scopes, branches
+  (`<condition>/else/<action>`, `<switch>/case:<name>/<action>`) and loops, `iteration` the same path with the turn of each loop
+  (`Each/Call#3`, absent in the first turn). A failure that a later action handled is not named; of several, the last one is.
+  In a run with secured data `message` is `null`. It is `null` for a run that no action failed.
 - **Retention.** The organization's `flowruntimetoliveinseconds` sets the lifetime of completed rows
   (28 days by default). Zero discards completed history. Local limits also apply. The newest 200 runs, the journals of the newest 50 finished runs and 200 finished approvals are kept
   (`FLOW_RUN_JOURNAL_PRUNED`); running and waiting runs and pending approvals are never pruned.
@@ -1157,15 +1588,16 @@ interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUn
   work the same way. Recorded on 2026-12-23 in two runs, with a delay in the place of the service; a `ChangeSet`
   follows its [documentation](https://learn.microsoft.com/power-automate/dataverse/change-set).
   A run that starts inside an open transaction, for example when pack code starts it in `store.transact`, is part of
-  that transaction and commits nothing on its own. While it waits, a service does not see its rows. When both change the
-  same row, the change of the service stays and the transaction fails with 409 `StateConflict`, as for
-  [CLR steps](dataverse-plugins.md#service-callbacks-during-clr-execution).
+  that transaction and commits nothing on its own. While it waits, a service does not see its rows. An update or delete
+  that the called service makes of a row that the transaction changed is answered at once, and the transaction then fails
+  with 409; that of a page in a browser waits until the transaction ends
+  ([which requests wait](dataverse-plugins.md#service-callbacks-during-clr-execution)).
   A reset or a preset does not wait for a run either: a run that it removed starts no further action.
 - **Child flows.** A `Workflow` action runs its child through the internal `flow` connector (`RunChildFlow`) as its
   own run (trigger type `ChildFlow`), whose rows stay when the parent fails later. The child needs an exported definition (404
   `ChildFlowNotFound`) with a manual `Button` trigger or an HTTP Request trigger (else 400 `ChildFlowTriggerUnsupported`).
   The callers that an HTTP trigger names restrict its URL, not a parent flow. It needs no exported choice of
-  its own, but a child in mock, disabled or handler mode fails 501 `ChildFlowNotExecutable`. The answer has the headers of
+  its own and no activation (a Draft child runs), but a child in mock, disabled or handler mode fails 501 `ChildFlowNotExecutable`. The answer has the headers of
   the Response, then the `Content-Type` of its body when the Response sets none, also for "Respond to a Power App or flow":
   text is `text/plain; charset=utf-8`, an object, array, number or yes/no value `application/json; charset=utf-8`. A Response
   without a body, or with `null`, has no type, and its answer has no `body`; an empty text has the type of text and no `body`.
@@ -1174,8 +1606,10 @@ interval: <ISO 8601, at most one day> }` (`none` takes only `type`); `ProviderUn
   failed or `Terminate` ended the run: the action has the code `BadGateway`, the status 502 and the body error `NoResponse` with
   the child's run id, and the run of the child keeps the reason. Online, the default retry policy calls such a child again
   until the action times out; Mirage calls it again only for an explicit `retryPolicy`,
-  because a local development tool has no use for the repeated calls. Turning on a flow through the Dataverse API is refused with 400 `0x80060467` (`ChildFlowMissingResponseOperation`) while a child that it calls has no
-  Response action at all. A child that answered before waiting answers its
+  because a local development tool has no use for the repeated calls. Turning on a flow through the Dataverse API is refused with 400 `0x80060467` while a child that it calls has no
+  Response action at all (`ChildFlowMissingResponseOperation`, recorded 2026-12-24, two runs) or a connection reference with
+  `runtimeSource: invoker`, the connection of its caller (`ChildFlowUnsupportedForInvokerConnections`, recorded 2027-01-01, three
+  runs). `mirage inspect` lists such a parent as `unsupported`, and it stays a placeholder unless its mode is set to `exported`. A child that answered before waiting answers its
   parent at once and keeps running. A child that waits first suspends its parent (wait kind `child`, `id` the child
   run); when it completes, a still-waiting parent resumes with its Response (400 and above, or a failed, cancelled or
   timed-out child, fails the action). `POST /_sim/api/flow-waits/<id>` refuses a child wait with 409
@@ -1219,7 +1653,7 @@ pass through `redactSecrets`.
 
 | Route                                             | Result                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 | ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `GET /_sim/api/flow-runs?processId=&status=`      | Run summaries, newest first.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
+| `GET /_sim/api/flow-runs?processId=&status=`      | Run summaries, newest first, each with the `triggerRow` that started it.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
 | `GET /_sim/api/flow-runs/<runId>`                 | One run with its journal; never trigger input or secure outputs.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `GET /_sim/api/flow-waits?state=overdue\|pending` | Waiting runs and their waits; an approval wait carries an `approval` block (type, title, options, assignees, responses, awaiting, requireAll).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
 | `POST /_sim/api/flow-waits/<waitId>`              | `{ outcome, responder, comments }` for an approval, `{ outputs }` for a delay or webhook wait. Records the response and schedules the resume (202) once the approval completes; a still-pending approval answers 202 with `scheduled: false`. A run that a reset or a preset removes while the answer is recorded: 404 `FlowRunNotFound` with its `runId`, and nothing resumes. Without a resume function: 501 `FlowResumeNotWired`, nothing changes.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |

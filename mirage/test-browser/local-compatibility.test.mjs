@@ -162,14 +162,16 @@ test('clean source-only forms use local date and rich-text compatibility assets 
     };
   });
   await page.locator('#sourcePopover').click();
-  assert.equal(await page.getByRole('dialog').innerText(), 'More details');
+  assert.equal(await page.locator('.popover').innerText(), 'More details');
   assert.deepEqual(
     await page.evaluate(() => ({
       calls: window.popoverHookCalls,
-      top: document.querySelector('.paqvilo-mirage-popover').style.top,
-      left: document.querySelector('.paqvilo-mirage-popover .arrow').style.left,
+      role: document.querySelector('.popover').getAttribute('role'),
+      beside: document.querySelector('.popover').style.left,
+      left: document.querySelector('.popover .arrow').style.left,
     })),
-    { calls: ['getPosition', 'replaceArrow'], top: '144px', left: '13%' },
+    // Bootstrap 3.4.1 asks for the place of the element, then for the place of the viewport.
+    { calls: ['getPosition', 'getPosition', 'replaceArrow'], role: 'tooltip', beside: '260px', left: '13%' },
   );
   // Portal templates can load jQuery again later in the document. Reapply the
   // local adapters and verify their delegated click handler remains singular.
@@ -233,13 +235,12 @@ test('clean source-only forms use local date and rich-text compatibility assets 
   await page.locator('#effective_datepicker_description').waitFor();
   await page.locator('#effective_datepicker_description').evaluate((display) => {
     const group = display.closest('.datetimepicker');
-    // The native chooser and the action buttons stay out of the DOM until the picker opens.
-    if (group.querySelector('.paqvilo-mirage-date-chooser, .paqvilo-mirage-date-actions'))
-      throw new Error('date picker adds local controls before it opens');
+    if (group.querySelector('.bootstrap-datetimepicker-widget'))
+      throw new Error('the calendar is there before it opens');
+    group.querySelector('input').value = '2/1/2025';
+    group.querySelector('input').dispatchEvent(new Event('change', { bubbles: true }));
     window.jQuery(group).datetimepicker('show');
-    const chooser = group.querySelector('.paqvilo-mirage-date-chooser');
-    chooser.value = '2025-02-03';
-    chooser.dispatchEvent(new Event('change', { bubbles: true }));
+    group.querySelector('.bootstrap-datetimepicker-widget td[data-day="02/03/2025"] button').click();
   });
   assert.equal(await page.locator('#effective').inputValue(), '2025-02-03T00:00:00.0000000');
   assert.equal(await page.locator('#effective_datepicker_description').inputValue(), '2/3/2025');

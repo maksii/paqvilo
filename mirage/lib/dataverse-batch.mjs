@@ -6,6 +6,7 @@ import { STATUS_CODES } from './node-builtins.mjs';
 import { stringifyExactJson } from './exact-numeric.mjs';
 import { ODataJsonError, multipleRoots, nodeName, nodeValue, readODataJson } from './dataverse-json-reader.mjs';
 import { recordHttpError } from './trace-store.mjs';
+import { storesValues, urlQuery } from './dataverse-request-log.mjs';
 
 const MAX_REQUESTS = 1000;
 const JSON_TYPE = 'application/json; odata.metadata=minimal; odata.streaming=true';
@@ -448,7 +449,11 @@ async function execute(request, context, refs) {
     name: `${request.method} ${pathOf(request.url).split('?')[0]}`,
     module: 'dataverse',
     operation: request.method,
-    attributes: { method: request.method, contentId: request.contentId ?? request.refId },
+    attributes: {
+      method: request.method,
+      contentId: request.contentId ?? request.refId,
+      requestQuery: urlQuery(request.url, { full: storesValues(traces) }) ?? undefined,
+    },
     input: () => ({ url: request.url, headers: request.headers, body: request.body }),
   });
   context.parts?.push(span);
@@ -552,6 +557,9 @@ async function changesetRun(changeset, context) {
   const responses = [];
   const refs = new Map();
   const run = async () => {
+    // It can run again, after a wait for a row (dispatch.transaction).
+    responses.length = 0;
+    refs.clear();
     for (const request of changeset.requests) {
       const response = await execute(request, context, refs);
       responses.push({ request, response });
@@ -724,7 +732,8 @@ function result(boundary, status, blocks) {
 }
 
 // traces: the trace store when the batch is traced (its level on), else null. A failed batch result carries a non-enumerable
-// `failure` ({ code, message } of the failing part) for the caller's root span.
+// `failure` ({ code, message } of the failing part) for the caller's root span, and every result a non-enumerable `failures`:
+// { index, method, url, status, error } of each request that failed, by its place among batchRequests.
 export async function executeBatch(
   parsed,
   { dispatch, origin, base, requestId, continueOnError = false, traces = null } = {},
@@ -764,24 +773,40 @@ const changesetAnswers = (failure, responses) => (failure ? [failure] : response
 async function runBatch(parsed, context, continueOnError) {
   const boundary = `batchresponse_${randomUUID()}`;
   let changesetNumber = 0;
-  const failed = (answer, response) =>
-    Object.defineProperty(answer, 'failure', { value: { status: response.status, ...partError(response) } });
   const blocks = [];
+  const failures = [];
+  // The place of the running part among batchRequests.
+  let index = 0;
+  const answered = (status, failed) => {
+    const answer = Object.defineProperty(result(boundary, status, blocks), 'failures', { value: failures });
+    return failed
+      ? Object.defineProperty(answer, 'failure', { value: { status: failed.status, ...partError(failed) } })
+      : answer;
+  };
+  const note = (at, { method, url }, response) =>
+    failures.push({ index: at, method, url, status: response.status, error: partError(response) });
+  // The answer of a part that failed, or null.
+  const runRequest = async (part) => {
+    const response = await execute(part, context, new Map());
+    // Native echoes Content-ID only inside a changeset: a top-level part answers without one.
+    blocks.push(httpPart(boundary, part, response));
+    if (response.status < 400) return null;
+    note(index, part, response);
+    return response;
+  };
+  const runSet = async (part) => {
+    const { responses, failure } = await runChangeset(part, context, ++changesetNumber);
+    // A failed changeset answers as a changeset part holding only the failing response (rollback), Content-ID kept.
+    blocks.push(changesetPart(boundary, changesetAnswers(failure, responses)));
+    if (!failure) return null;
+    note(index + responses.indexOf(failure), failure.request, failure.response);
+    return failure.response;
+  };
   // Without continue-on-error the batch stops at the first failing part and keeps the parts that already ran, as natively.
   for (const part of parsed.parts) {
-    if (part.kind === 'request') {
-      const response = await execute(part, context, new Map());
-      // Native echoes Content-ID only inside a changeset: a top-level part answers without one.
-      blocks.push(httpPart(boundary, part, response));
-      if (response.status >= 400 && !continueOnError)
-        return failed(result(boundary, response.status, blocks), response);
-    } else {
-      const { responses, failure } = await runChangeset(part, context, ++changesetNumber);
-      // A failed changeset answers as a changeset part holding only the failing response (rollback), Content-ID kept.
-      blocks.push(changesetPart(boundary, changesetAnswers(failure, responses)));
-      if (failure && !continueOnError)
-        return failed(result(boundary, failure.response.status, blocks), failure.response);
-    }
+    const failed = await (part.kind === 'request' ? runRequest(part) : runSet(part));
+    if (failed && !continueOnError) return answered(failed.status, failed);
+    index += part.requests?.length ?? 1;
   }
-  return result(boundary, 200, blocks);
+  return answered(200);
 }

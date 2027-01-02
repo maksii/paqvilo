@@ -672,9 +672,14 @@ const HELP = {
       'A deployment profile swaps in the per-environment pages, variables and connection references your project maps, pinned in this portal’s local state. Configure profiles under mirage.deploymentProfiles; profiles apply locally and do not identify a deployed commit.',
     doc: PROFILES,
   },
+  'environment.corrections': {
+    intro:
+      'Local corrections repair the exported portal and its Solutions in memory, after the deployment profile. They can also declare what the export lacks, and add or remove the roles of a contact or an application user. Each entry holds only while the source has what the entry expects, so an entry with an amber status can be deleted or needs a look. Nothing is written to the export or to a hosted site. The answers of the portal name the applied corrections in the x-sim-corrections header.',
+    doc: 'mirage/docs/corrections.md',
+  },
   'environment.variables': {
     intro:
-      'Solution environment variables and the value each one has here. Effective values, lowest first: definition default, Solution value, selected profile, project environmentVariables, then the local value you set here or a persona sets; the local value wins for this runtime until you reset it.',
+      'Solution environment variables and the value each one has here. Effective values, lowest first: definition default, Solution value, selected profile, corrections, the setting environmentVariables, then the local value you set here or a persona sets; the local value wins for this runtime until you reset it.',
     fields: {
       secret:
         'Secret (100000005): the value is a Key Vault reference, never the secret. Server logic reads null and records SECRET_NOT_EXPOSED_TO_SERVER_LOGIC; the project secrets map binds the reference to an environment variable or a DPAPI-protected value.',
@@ -865,7 +870,7 @@ const HELP = {
   },
   'dataverse.requests': {
     intro:
-      'How many Web API requests this runtime keeps (the newest 500). Activity shows each one with its caller, steps and result. Tokens, secrets and bodies are never recorded.',
+      'How many requests this runtime keeps (dataverse.requestLogSize, 5000 unless set), and which ones each application repeated in the last 5 minutes. The request limit applies to each user, so the share is that of the user with the most requests. Activity shows each request with its caller, steps and result. Tokens, secrets and bodies are never recorded; literal values of a query show as ? unless the trace level is full.',
     doc: `${TRACING}#reading-a-trace`,
   },
   'dataverse.reset': {
@@ -995,7 +1000,9 @@ const HELP = {
     doc: 'mirage/docs/standalone-organization.md',
   },
   'setup.runtime.kind': { intro: 'power-pages, model-driven or dataverse-api.' },
-  'setup.runtime.defaultApp': { intro: 'The default application GUID for a model-driven surface only.' },
+  'setup.runtime.defaultApp': {
+    intro: 'The default application (GUID or unique name) for a model-driven surface only.',
+  },
   'setup.runtime.trustedExtensions': {
     intro:
       'modelDriven.trustedExtensions: true runs supported form scripts, commands and PCF controls. Enable it only for sources you trust.',

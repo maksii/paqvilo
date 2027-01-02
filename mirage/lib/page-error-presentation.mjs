@@ -3,7 +3,6 @@ import { portalField } from './portal-field.mjs';
 import { pageSnippetRecords } from './page-snippets.mjs';
 import { localizedSnippet } from './portal-languages.mjs';
 import { siteSetting } from './redirects.mjs';
-import { observedValue } from './observed-settings.mjs';
 
 const TITLE = "We're sorry, but something went wrong (500)";
 const HEADING =
@@ -94,7 +93,7 @@ const scriptJson = (value) =>
   );
 
 /**
- * A site's selected, evidenced error page. Hosted session F3 (two runs): every server exception of a page request answers
+ * The recorded error page of a site. Hosted session F3 (two runs): every server exception of a page request answers
  * this page, the generic title and dialog (heading, `Error ID # [<id>]`, the UTC time) after the server log script. An
  * exported `Portal Generic Error` snippet replaces the heading inside the same dialog: inferred, F3 had no such snippet
  * (an earlier site showed the snippet with its own error id and portal id lines). The hosted telemetry scripts,
@@ -110,9 +109,7 @@ export function observedPageErrorResponse({
   requestPath = '/',
   now = Date.now(),
 } = {}) {
-  const selected =
-    error?.errorPage === true ||
-    (observedValue(observed, 'pageErrorPresentation') === 'generic-error' && method === 'GET');
+  const selected = error?.errorPage === true || method === 'GET';
   if (!selected || (error?.status ?? error?.statusCode) !== 500) return null;
   const id = randomUUID();
   const markup = errorSnippetMarkup(portal, languageId);

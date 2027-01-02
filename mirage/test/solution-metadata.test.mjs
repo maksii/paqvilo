@@ -603,7 +603,7 @@ test('imports actual unpacked solution shapes and maps portal form tab and saved
 test('quick form bindings and subgrid metadata remain separate from editable payload fields', async (t) => {
   const xml = form('Name').replace(
     '</row>',
-    '<cell><control id="CustomerDetails" datafieldname="fullname"><parameters><QuickForms>&lt;QuickFormIds&gt;&lt;QuickFormId entityname="account"&gt;quick-form&lt;/QuickFormId&gt;&lt;/QuickFormIds&gt;</QuickForms></parameters></control></cell><cell><control id="Children" indicationOfSubgrid="true"><parameters><TargetEntityType>contact</TargetEntityType><RelationshipName>contact_children</RelationshipName><ViewId>view-id</ViewId><EnableQuickFind>true</EnableQuickFind><RecordsPerPage>4</RecordsPerPage></parameters></control></cell></row>',
+    '<cell showlabel="false"><control id="CustomerDetails" datafieldname="fullname"><parameters><QuickForms>&lt;QuickFormIds&gt;&lt;QuickFormId entityname="account"&gt;quick-form&lt;/QuickFormId&gt;&lt;/QuickFormIds&gt;</QuickForms></parameters></control></cell><cell><control id="Children" indicationOfSubgrid="true"><parameters><TargetEntityType>contact</TargetEntityType><RelationshipName>contact_children</RelationshipName><ViewId>view-id</ViewId><EnableQuickFind>true</EnableQuickFind><RecordsPerPage>4</RecordsPerPage></parameters></control></cell></row>',
   );
   const root = await fixture(t, {
     'Solution/Entities/Contact/FormXml/main/{form-id}.xml': xml,
@@ -618,6 +618,7 @@ test('quick form bindings and subgrid metadata remain separate from editable pay
   const cells = schema.layout[0].columns[0].sections[0].rows[0];
   assert.equal(cells[1].type, 'quickform');
   assert.equal(cells[1].schema.fields[0].label, 'Quick name');
+  assert.equal(cells[1].showLabel, false);
   assert.equal(cells[2].type, 'subgrid');
   assert.equal(cells[2].relationship, 'contact_children');
   assert.equal(cells[2].searchEnabled, true);

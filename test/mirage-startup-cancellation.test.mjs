@@ -18,6 +18,7 @@ import { startCodeAppDevServers, CODE_APP_STARTUP_CANCELLED } from '../lense/cod
 import { tempDir } from './fixture.mjs';
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { readyRuntime } from './helpers/mirage-session-doubles.mjs';
+import { recordedSettings } from './helpers/recorded-settings.mjs';
 
 // A released operation settles within event-loop latency. The bound stays below the 2.5 s status probe timeout and the
 // 30 s ownership lock deadline, so an operation that ignores its signal fails here instead of settling later on its own.
@@ -50,6 +51,8 @@ function settleWithTest(t, pending) {
   ownedFixture(t).add(() => settled);
   return settled;
 }
+// What a start of modelDrivenConfig() records as its settings.
+let settings;
 async function fixture(t) {
   const root = await tempDir('paq-startup-cancel-');
   // A start runs in this process: from an empty folder of the test, never the checkout, where a start notes its record
@@ -63,6 +66,7 @@ async function fixture(t) {
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const paths = miragePaths({ stateDir: root });
   await fs.mkdir(paths.discoveryRoot, { recursive: true });
+  settings ??= await recordedSettings(t, modelDrivenConfig(root));
   return { root, paths };
 }
 const launchIdentity = (paths) => ({
@@ -71,6 +75,7 @@ const launchIdentity = (paths) => ({
   solutionOrder: 'derived',
   solutionRoots: [],
   requestedPort: '0',
+  settings,
 });
 async function ownRuntime(paths, identity, url) {
   const discovery = path.join(paths.discoveryRoot, `session-${process.pid}.json`);

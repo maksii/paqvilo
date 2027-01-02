@@ -270,7 +270,7 @@ function externalValue(value) {
   return /\$\{|\$\(|\{\{|^@Microsoft\.KeyVault\(|^%[^%]+%$/i.test(value);
 }
 
-function groupsBySite(records) {
+export function groupsBySite(records) {
   const groups = new Map();
   for (const record of records) {
     const key = siteKey(record);
@@ -307,11 +307,11 @@ function relevantSetting(name) {
     name === categoriesSetting ||
     storageSettings.has(name) ||
     /^webapi\/[^/]+\/fields$/.test(name) ||
-    /(?:^|\/)(?:clientsecret|appsecret|consumersecret)$/.test(name)
+    identitySecretSetting(name)
   );
 }
 
-function unresolvedSetting(name, record) {
+export function unresolvedSetting(name, record) {
   if (isEnvironmentBacked(record)) return true;
   if (booleanSetting(name)) return booleanValue(record.fields.value) === undefined;
   const value = record.fields.value;
@@ -333,22 +333,30 @@ function analyzeLiteralSetting(name, record, emit) {
   if (name === 'webapi/mspp_webrole/enabled' && flag === true) emit('PP-SEC-004', record, 'value');
   if (name === 'site/enabledefaulthtmlencoding' && flag === false) emit('PP-SEC-002', record, 'value');
   if (/^(header|footer)\/outputcache\/enabled$/.test(name) && flag === false) emit('PP-PERF-001', record, 'value');
-  if (/(?:^|\/)(?:clientsecret|appsecret|consumersecret)$/.test(name) && value) emit('PP-SEC-003', record, 'value');
+  if (identitySecretSetting(name) && value) emit('PP-SEC-003', record, 'value');
+}
+
+const identitySecretSetting = (name) => /(?:^|\/)(?:clientsecret|appsecret|consumersecret)$/.test(name);
+
+const literalStorageKey = (value) =>
+  value.split(';').some((part) => {
+    const separator = part.indexOf('=');
+    if (separator < 1 || part.slice(0, separator).trim().toLowerCase() !== 'accountkey') return false;
+    const key = part.slice(separator + 1).trim();
+    return key.length > 0 && !externalValue(key);
+  });
+
+/** The rule that recognises `value` as a secret written into the setting `name` ('' for another record), or null. */
+export function literalSecretRule(name, value) {
+  const text = textValue(value);
+  if (identitySecretSetting(name.trim().toLowerCase()) && text && !externalValue(text)) return 'PP-SEC-003';
+  return literalStorageKey(text) ? 'PP-SEC-005' : null;
 }
 
 // A literal credential is present in the export even if another field or a duplicate makes the effective setting unknown.
 function analyzeStorageKeys(entries, emit) {
-  for (const record of entries) {
-    const literal = textValue(record.fields.value)
-      .split(';')
-      .some((part) => {
-        const separator = part.indexOf('=');
-        if (separator < 1 || part.slice(0, separator).trim().toLowerCase() !== 'accountkey') return false;
-        const key = part.slice(separator + 1).trim();
-        return key.length > 0 && !externalValue(key);
-      });
-    if (literal) emit('PP-SEC-005', record, 'value');
-  }
+  for (const record of entries)
+    if (literalStorageKey(textValue(record.fields.value))) emit('PP-SEC-005', record, 'value');
 }
 
 function knownSetting(settings, name) {
@@ -410,67 +418,6 @@ function roleIdentity(record) {
   return textValue(id).toLowerCase() || `${record.file}:${record.line}:${record.column}`;
 }
 
-const BOUND_NAVIGATION = /(?<!\w)([A-Za-z_]\w*)@odata\.bind\b/g;
-
-/** The navigation properties each source root's page code sets through @odata.bind. */
-function boundNavigations(units, inputs) {
-  const roots = new Map(inputs.map((input) => [input.file, input.rootId ?? 'source']));
-  const bound = new Map();
-  for (const unit of units) {
-    const names = new Set([...String(unit.text).matchAll(BOUND_NAVIGATION)].map(([, name]) => name));
-    if (!names.size) continue;
-    const root = roots.get(unit.file) ?? 'source';
-    bound.set(root, new Set([...(bound.get(root) ?? []), ...names]));
-  }
-  return bound;
-}
-
-/**
- * A field list that names a bound navigation only in another letter case. The code does not say which table it writes, so a
- * name that any list of the site holds exactly is left alone, and so is a site with a list this export cannot resolve.
- */
-export function analyzeWebApiFieldCase(records, units, inputs, emit) {
-  const bound = boundNavigations(units, inputs);
-  if (!bound.size) return;
-  const active = records.filter((record) => record.kind === 'sitesetting' && isActive(record));
-  for (const siteRecords of groupsBySite(active)) {
-    const names = bound.get(siteRecords[0].rootId ?? 'source');
-    // A table that takes its columns from a view does not read its list.
-    const fromView = new Set(
-      siteRecords
-        .filter((record) => booleanValue(record.fields.value) === true)
-        .map((record) =>
-          /^webapi\/([^/]+)\/usefieldsfromview$/i.exec(textValue(record.fields.name))?.[1].toLowerCase(),
-        ),
-    );
-    const lists = siteRecords.filter((record) => {
-      const table = /^webapi\/([^/]+)\/fields$/i.exec(textValue(record.fields.name))?.[1];
-      return table && !fromView.has(table.toLowerCase());
-    });
-    if (!names || lists.some((record) => unresolvedSetting('', record))) continue;
-    const listed = lists.map((record) => ({
-      record,
-      tokens: textValue(record.fields.value)
-        .split(',')
-        .map((token) => token.trim()),
-    }));
-    const exact = new Set(listed.flatMap(({ tokens }) => tokens));
-    if (exact.has('*')) continue;
-    const missing = new Map([...names].filter((name) => !exact.has(name)).map((name) => [name.toLowerCase(), name]));
-    for (const { record, tokens } of listed) {
-      const pairs = tokens.filter((token) => missing.has(token.toLowerCase()));
-      if (pairs.length)
-        emit(
-          'PP-API-005',
-          record,
-          'value',
-          undefined,
-          pairs.map((token) => `Listed: ${token}; sent: ${missing.get(token.toLowerCase())}.`).join(' '),
-        );
-    }
-  }
-}
-
 function analyzeRoles(records, emit) {
   for (const siteRecords of groupsBySite(records)) {
     for (const [field, rule] of [
@@ -512,3 +459,10 @@ export function analyzeRecords(records, emit) {
     emit,
   );
 }
+
+/** The tables that have a Web API setting. */
+export const tablesWithSettings = (records) =>
+  records
+    .filter(({ kind }) => kind === 'sitesetting')
+    .map(({ fields }) => /^webapi\/([^/]+)\//i.exec(textValue(fields.name))?.[1].toLowerCase())
+    .filter(Boolean);

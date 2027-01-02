@@ -464,7 +464,7 @@ test('a failed SDK call inside a pipeline undoes its rows through a savepoint an
   assert.equal(first.x_name, 'one');
 });
 
-test('journaled row transactions reuse the section copy the previous commit proved unchanged', async (t) => {
+test('a journaled row write copies no section it does not reach, and a failed one restores what it changed', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'data-scale-seams-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'state.json');
@@ -473,16 +473,17 @@ test('journaled row transactions reuse the section copy the previous commit prov
     persistence: { journalThresholdBytes: 0 },
   }).init();
   await s.update('x_item', gid(1), { x_name: 'a' }, ADMIN);
-  const copy = s.sectionSnapshot.sections.get('settings').copy;
+  s.state.dataverse = { invented: { entry: { value: 1 } } };
   const copied = s.work.backupMembers;
-  await s.update('x_item', gid(1), { x_name: 'b' }, ADMIN);
-  assert.equal(
-    s.sectionSnapshot.sections.get('settings').copy,
-    copy,
-    "the second write reused the first write's section copy",
+  const { value: shared } = await s.transact(
+    () => {
+      s.updateRecord('x_item', gid(1), { x_name: 'b' }, ADMIN);
+      const before = s.rowTransaction.sectionBefore('dataverse').invented;
+      return { value: before === s.state.dataverse.invented };
+    },
+    { incremental: true },
   );
-  // The mappings, nearly all of the section bytes, are not copied as a section: a write copies the mappings it reaches.
-  assert.equal(s.sectionSnapshot.sections.has('mappings'), false);
+  assert.equal(shared, true, 'the rollback point holds the very member that the write did not reach');
   assert.ok(
     s.work.backupMembers - copied < Object.keys(s.state.mappings).length,
     'the second write copied fewer mappings than the state holds',
@@ -500,7 +501,6 @@ test('journaled row transactions reuse the section copy the previous commit prov
     /rejected/,
   );
   assert.equal(s.state.mappings.x_item.x_marker, undefined);
-  assert.equal(s.sectionSnapshot, null);
   await s.transact(
     () => {
       s.state.mappings.x_item.x_marker = 2;

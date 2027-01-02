@@ -30,6 +30,7 @@ export const CHOOSER_PARAMETERS = [
   'recent',
   'presentation',
   'personaGroups',
+  'personaSection',
 ];
 export function chooserReport(report, users) {
   const signature = JSON.stringify(users);
@@ -101,15 +102,15 @@ function chooserCard(persona, contexts = new Map()) {
     context = contexts.get(persona.context);
   return `<li class="paqvilo-mirage-idp-user chooser-card" data-subject="${h(persona.subject)}" data-contact-id="${h(persona.contactId)}" data-chooser-key="${h(key)}"><div><strong>${h(label)}</strong>${persona.default ? '<span class="chooser-badge">Default</span>' : ''}<p class="chooser-contact">${h(persona.name ?? persona.contactId)}${accountMarkup(persona)}</p>${descriptionMarkup(persona)}<p class="chooser-meta">${h((persona.roles ?? []).join(', ') || 'No web roles')}</p>${persona.tags?.length ? '<p class="chooser-tags">' + tagsMarkup(persona) + '</p>' : ''}<details><summary>Details and effects</summary><p>${h(persona.description ?? '')}</p><dl><dt>Contact</dt><dd>${h(persona.contactId)}</dd><dt>Source</dt><dd>${h(persona.source ?? 'contact')}</dd><dt>Session effect</dt><dd>Sign in this browser as this contact. Runtime configuration stays unchanged.</dd>${setupMarkup(context)}</dl></details></div><div class="chooser-actions"><button type="submit" form="idp-choose" formnovalidate name="subject" value="${h(persona.subject)}">Continue as ${h(label)}</button><button type="button" data-chooser-pin="${h(key)}" aria-label="Pin ${h(label)}" aria-pressed="false" hidden>☆</button></div></li>`;
 }
+/** With view=picker, personaSection=<group> answers that group alone: its first page of rows, counted as on the page asked for. */
 export function chooserResults(report, params, action, work = null) {
   const selection = chooserSelection(report, params, { work }),
     { rows, matching, offset, limit, total } = selection,
     contexts = new Map((report.contexts ?? []).map((c) => [c.id, c]));
   const cards = (items) =>
-    `<ul class="chooser-list">${items.map((row) => chooserCard(row.persona, contexts)).join('')}</ul>`;
-  const counts = new Map();
-  for (const row of matching)
-    counts.set(row.persona.group ?? '__other', (counts.get(row.persona.group ?? '__other') ?? 0) + 1);
+    items.length
+      ? `<ul class="chooser-list">${items.map((row) => chooserCard(row.persona, contexts)).join('')}</ul>`
+      : '';
   const matchingByKey = new Map(matching.map((row) => [row.key, row]));
   const chosen = new Set(),
     shortcuts = ['pin', 'recent']
@@ -132,24 +133,44 @@ export function chooserResults(report, params, action, work = null) {
     selection.filters.hideNoRoles ||
     selection.filters.withoutRoles,
   );
+  const wanted = params.get('view') === 'picker' ? params.get('personaSection') : null;
+  // A group lists and counts its personas without the ones shown above as Default, Pinned or Recent.
+  const members = new Map();
+  for (const row of matching) {
+    if (chosen.has(row.key)) continue;
+    const id = row.persona.group ?? '__other';
+    if (!members.has(id)) members.set(id, []);
+    members.get(id).push(row);
+  }
+  const onPage = new Set(rows);
   const sections = groups
-    .filter((group) => counts.get(group.id))
+    .filter((group) => members.has(group.id) && (!wanted || wanted === group.id))
     .map((group) => {
-      const pageRows = rows.filter((row) => (row.persona.group ?? '__other') === group.id && !chosen.has(row.key));
+      const all = members.get(group.id),
+        shown = wanted ? all.slice(0, limit) : all.filter((row) => onPage.has(row));
       const subgroupRows = (group.subgroups ?? [])
         .map((sub) => {
-          const entries = pageRows.filter((row) => row.persona.subgroup === sub.id);
+          const inSubgroup = (row) => row.persona.subgroup === sub.id,
+            entries = shown.filter(inSubgroup);
           return entries.length
-            ? `<section class="chooser-subgroup"><h3>${h(sub.label)} <small>${matching.filter((row) => row.persona.group === group.id && row.persona.subgroup === sub.id).length}</small></h3>${cards(entries)}</section>`
+            ? `<section class="chooser-subgroup"><h3>${h(sub.label)} <small>${shownCount(entries.length, all.filter(inSubgroup).length)}</small></h3>${cards(entries)}</section>`
             : '';
         })
         .join('');
       const groupParams = new URLSearchParams(params);
-      for (const key of ['group', 'offset', 'view', 'pin', 'recent']) groupParams.delete(key);
+      for (const key of ['group', 'offset', 'view', 'pin', 'recent', 'personaSection']) groupParams.delete(key);
       groupParams.set('group', group.id);
-      return `<details class="chooser-group" data-chooser-group="${h(group.id)}"${(counts.get(group.id) <= 25 || active) && pageRows.length ? ' open' : ''}><summary>${h(group.label)} <span>${counts.get(group.id)}</span>${groupMatchesLink(pageRows.length, action, groupParams, group.label)}</summary>${cards(pageRows.filter((row) => !row.persona.subgroup))}${subgroupRows}</details>`;
+      // A list of one group is paged by Show more and Previous; the link would open the same list.
+      const paged = shown.length > 0 && all.length + chosen.size >= matching.length;
+      const inline = all.length <= limit ? '="inline"' : '';
+      const rest =
+        shown.length < all.length && !paged
+          ? `<p class="chooser-group-rest"><a data-chooser-group-link${inline} href="${h(action + '?' + groupParams)}">Show all ${all.length} in ${h(group.label)}</a></p>`
+          : '';
+      return `<details class="chooser-group" data-chooser-group="${h(group.id)}" aria-live="off"${(all.length <= 25 || active) && shown.length ? ' open' : ''}><summary>${h(group.label)} <span>${shownCount(shown.length, all.length)}</span></summary>${cards(shown.filter((row) => !row.persona.subgroup))}${subgroupRows}${rest}</details>`;
     })
     .join('');
+  if (wanted) return `<div class="chooser-results">${sections}</div>`;
   const link = (start, label) => {
     const next = new URLSearchParams(params);
     for (const key of ['pin', 'recent', 'view']) next.delete(key);
@@ -161,10 +182,8 @@ export function chooserResults(report, params, action, work = null) {
   const groupSwitch = personaGroupSwitch(report, action + '?' + switched, 'chooser-group-switch');
   return `<div class="chooser-results" aria-label="Preset users" aria-live="polite"><p class="chooser-count" role="status">${matching.length ? offset + 1 : 0}–${Math.min(offset + limit, matching.length)} of ${matching.length} matching personas · ${total} available${groupSwitch && ' · ' + groupSwitch}</p>${preferredSection(preferred, cards)}${shortcuts}${sections}${matching.length ? '' : '<p>No personas match. Clear a filter or try fewer search terms.</p>'}<nav aria-label="Persona pages">${offset ? link(Math.max(0, offset - limit), 'Previous') : ''}${offset + limit < matching.length ? link(offset + limit, 'Show more') : ''}</nav></div>`;
 }
-const groupMatchesLink = (length, action, params, label) =>
-  length
-    ? ''
-    : ' · <a data-chooser-group-link href="' + h(action + '?' + params) + '">View ' + h(label) + ' matches</a>';
+/** A group with no row on the page shows its total alone: opening it loads the rows or offers the link to them. */
+const shownCount = (shown, total) => (shown && shown < total ? `${shown} of ${total}` : String(total));
 const preferredSection = (preferred, cards) =>
   preferred ? '<section><h2>Default</h2>' + cards([preferred]) + '</section>' : '';
 export function chooserSearch(report, params, action, hidden, work = null) {

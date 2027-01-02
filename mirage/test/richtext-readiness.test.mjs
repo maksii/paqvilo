@@ -29,6 +29,16 @@ test('partial CKEditor capture selects compatibility; qualified or language-comp
   );
   assert.equal(nativeRichTextReady(manifest([core, lang]), {}, 'https://other.invalid'), false);
 });
+test('a capture with every editor file shows the real editor although no hosted control was seen', () => {
+  const manifest = { assets: [{ origin, path: base + 'ckeditor.js' }] };
+  const readiness = { nativeReady: false, editorReady: true, origin };
+  assert.equal(nativeRichTextReady(manifest, { richTextReadiness: readiness }, origin), true);
+  assert.equal(nativeRichTextReady({ assets: [] }, { richTextReadiness: readiness }, origin), false);
+  assert.equal(
+    nativeRichTextReady(manifest, { richTextReadiness: { ...readiness, editorReady: false } }, origin),
+    false,
+  );
+});
 test('style-only capture passes the opt-out through the runtime and disconnects', async () => {
   const calls = [],
     client = {
@@ -176,7 +186,7 @@ test('a same-origin native editor observation preserves a CRM font 404 over an e
   }
 });
 
-test('only an exact qualified captured framework resource takes precedence over its local placeholder', async (t) => {
+test('only an exact qualified captured framework resource takes precedence over its local stand-in', async (t) => {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-rte-framework-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   await fs.writeFile(path.join(root, 'website.yml'), 'adx_websiteid: site\nadx_name: RTE fixture');
@@ -223,9 +233,9 @@ test('only an exact qualified captured framework resource takes precedence over 
     const response = await fetch(app.url + managedPath);
     assert.equal(response.status, 200);
     assert.equal(response.headers.get('x-sim-asset-sha256'), verified ? digest : null);
-    assert.equal(await response.text(), verified ? '/* captured */' : '');
+    assert.equal((await response.text()).includes('/* captured */'), verified);
     for (const [asset, provider] of [
-      [otherPath, 'local-platform-placeholder'],
+      [otherPath, 'local-platform-partial'],
       [telemetryPath, 'local-platform-equivalent'],
     ]) {
       const local = await fetch(app.url + asset);

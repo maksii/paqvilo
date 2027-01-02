@@ -17,6 +17,13 @@ const operators = legacy.operators;
 // a host that runs several runtimes isolates them by entering runWithPackRegistries per request.
 const active = new Map();
 const scope = new AsyncLocalStorage();
+const storeScopes = new WeakMap();
+
+/** A stable WeakMap key for transient pack data. Endpoints never receive the store itself. */
+export function packStoreScope(store) {
+  if (!storeScopes.has(store)) storeScopes.set(store, Object.freeze({}));
+  return storeScopes.get(store);
+}
 
 /** Registries of operators and shell conventions for the packs of one runtime; duplicates across packs throw. */
 export function createPackRegistries(packs = []) {
@@ -53,7 +60,7 @@ const keysOf = (field) => [...new Set(sources().flatMap((registries) => [...regi
 
 /**
  * Register plugin expression operators of `packId` ({ name: evaluate }).
- * evaluate({ store, context, args, expression, fail }) runs synchronously
+ * evaluate({ store, storeScope, context, args, expression, fail }) runs synchronously
  * inside a DataStore transaction and returns the expression value.
  */
 export function registerExpressionOperators(packId, definitions) {

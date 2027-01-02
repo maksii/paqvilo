@@ -5,14 +5,12 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { DataStore } from '../lib/data.mjs';
 import { zipOf } from '../lib/zip-writer.mjs';
 import { readSolutionAssetEntries } from '../lib/dataverse-solution-assets.mjs';
 import { childText, descendants, parseSolutionXml } from '../lib/solution-xml.mjs';
 import { classifySolutionPath } from '../lib/solution-documents.mjs';
 import { scanSolutionSources } from '../lib/solution-schema.mjs';
 import { inventoryEntry, securityDefinitions } from '../lib/solution-inventory.mjs';
-import { importSolutionSecurity, uuidV5 } from '../lib/dataverse-security.mjs';
 import { runMirageCommand } from '../cli-command.mjs';
 import { makeTemporaryDirectory, ownedFixture, removeFixtureDirectory } from '../testing/owned-fixture.mjs';
 import { restartableOrganization } from './support/restartable-organization.mjs';
@@ -625,37 +623,6 @@ test('changed names and labels of rules, roles and profiles stay at the next sta
   assert.equal(await org.text(), 'AB-**');
   const { files } = await org.exported('Contoso');
   assert.deepEqual(Object.keys(securityOf(files).roles), ['x Officer']);
-});
-
-// @test-kind contract: the guide keeps state files across versions, and a state file of 1.0.0 marks an imported role or profile with its grants alone and a rule with its expression and character
-test('a state file with the older marks takes a new definition and keeps what a person changed', async (t) => {
-  const org = '77777777-7777-4777-8777-0000000000c1';
-  const definition = (extra = {}) => ({
-    fieldSecurityProfiles: [{ id: PROFILE, name: 'x Readers', permissions: [], ...extra }],
-    securityRoles: [{ id: ROLE, name: 'x Clerk', privileges: [], ...extra }],
-    maskingRules: [{ name: 'x_Digits', regularExpression: '[0-9]', maskedCharacter: '*', ...extra }],
-  });
-  const older = async (change = () => {}) => {
-    const store = await new DataStore().init();
-    t.after(() => store.close());
-    store.state.dataverse ??= {};
-    store.state.tables.businessunit = [{ businessunitid: uuidV5(org, 'businessunit:root'), name: 'Contoso' }];
-    importSolutionSecurity(store, org, definition());
-    for (const record of Object.values(store.state.dataverse.managedLayers))
-      record.applied = record.kind === 'maskingrule' ? JSON.stringify(['[0-9]', '*']) : '';
-    Object.assign(store.state.tables.role[0], { isinherited: undefined, description: undefined });
-    change(store.state.tables);
-    importSolutionSecurity(store, org, definition({ description: 'New' }));
-    const { role, fieldsecurityprofile, maskingrule } = store.state.tables;
-    return [
-      role[0].description ?? null,
-      role[0].isinherited,
-      fieldsecurityprofile[0].description,
-      maskingrule[0].description,
-    ];
-  };
-  assert.deepEqual(await older(), ['New', 1, 'New', 'New']);
-  assert.deepEqual(await older(({ role }) => Object.assign(role[0], { isinherited: 0 })), [null, 0, 'New', 'New']);
 });
 
 // @test-kind contract: an export writes the present labels of a rule, so that its import into another organization gives the same rule

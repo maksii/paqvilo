@@ -42,8 +42,6 @@ test('malformed percent escapes cannot replace authentication failures in either
   for (const observed of [
     {},
     {
-      webApiErrorDetails: 'odata-wrapper',
-      webApiReadResponse: 'jsonnet-indented',
       webApiWriteResponse: 'portal-classic',
     },
   ])
@@ -124,43 +122,37 @@ function fixture(observed, events = []) {
   };
 }
 
-test('default and observed reads hydrate storage attachments after commit and before final serialization', async () => {
-  for (const observed of [{ webApiReadResponse: 'local' }, {}]) {
-    const indented = !observed.webApiReadResponse;
-    const events = [],
-      deps = fixture(observed, events),
-      out = response();
-    await handleWebApi(
-      { method: 'GET', headers: {} },
-      out,
-      new URL('/_api/annotations?$select=subject,documentbody', origin),
-      deps,
-    );
-    assert.equal(out.statusCode, 200);
-    assert.deepEqual(events, ['begin', 'commit', 'attachment']);
-    const body = JSON.parse(out.body);
-    assert.equal(body.value[0].documentbody, 'U3RvcmVkIGJ5dGVz');
-    assert.equal(
-      out.body,
-      JSON.stringify(body, null, indented ? 2 : undefined).replaceAll('\n', indented ? '\r\n' : '\n'),
-    );
-    assert.equal(out.sends, 1);
-    const failed = fixture(observed),
-      rejected = response();
-    failed.store.readOperation = async (fn) => {
-      await fn();
-      throw Error('commit rejected');
-    };
-    failed.attachmentBody = () => assert.fail('Hydration must not run after a failed commit');
-    await handleWebApi(
-      { method: 'GET', headers: {} },
-      rejected,
-      new URL('/_api/annotations?$select=subject,documentbody', origin),
-      failed,
-    );
-    assert.equal(rejected.statusCode, 500);
-    assert.equal(rejected.sends, 1);
-  }
+test('reads hydrate storage attachments after commit and before final serialization', async () => {
+  const events = [],
+    deps = fixture({}, events),
+    out = response();
+  await handleWebApi(
+    { method: 'GET', headers: {} },
+    out,
+    new URL('/_api/annotations?$select=subject,documentbody', origin),
+    deps,
+  );
+  assert.equal(out.statusCode, 200);
+  assert.deepEqual(events, ['begin', 'commit', 'attachment']);
+  const body = JSON.parse(out.body);
+  assert.equal(body.value[0].documentbody, 'U3RvcmVkIGJ5dGVz');
+  assert.equal(out.body, JSON.stringify(body, null, 2).replaceAll('\n', '\r\n'));
+  assert.equal(out.sends, 1);
+  const failed = fixture({}),
+    rejected = response();
+  failed.store.readOperation = async (fn) => {
+    await fn();
+    throw Error('commit rejected');
+  };
+  failed.attachmentBody = () => assert.fail('Hydration must not run after a failed commit');
+  await handleWebApi(
+    { method: 'GET', headers: {} },
+    rejected,
+    new URL('/_api/annotations?$select=subject,documentbody', origin),
+    failed,
+  );
+  assert.equal(rejected.statusCode, 500);
+  assert.equal(rejected.sends, 1);
 });
 
 // @test-kind contract: Mirage resolves each lookup label from its target or the referring row, independent of request order.
@@ -283,7 +275,7 @@ test('authored FetchXML preserves date-shaped lookup display names and their ali
 });
 
 test('observed raw response profiles retain collection and created-record trace outputs', async () => {
-  const deps = fixture({ webApiReadResponse: 'jsonnet-indented', webApiWriteResponse: 'portal-classic' });
+  const deps = fixture({ webApiWriteResponse: 'portal-classic' });
   deps.store.traces = createTraceStore({ settings: { level: 'full' } });
   const read = response();
   await handleWebApi({ method: 'GET', headers: {} }, read, new URL('/_api/annotations?$select=subject', origin), deps);
@@ -314,77 +306,74 @@ test('observed raw response profiles retain collection and created-record trace 
   assert.equal(deps.store.get('annotation', createdId).subject, 'Created');
 });
 
-test('real server response observation retains audit counts, trace identity and hydrated wire bytes in both profiles', async (t) => {
-  for (const observed of [{ webApiReadResponse: 'local', webApiWriteResponse: 'local' }, {}]) {
-    const indented = !observed.webApiReadResponse;
-    const source = await makeTemporaryDirectory(path.join(os.tmpdir(), 'webapi-response-integration-'));
-    ownedFixture(t).remove(() => fs.rm(source, { recursive: true, force: true }));
-    await fs.writeFile(
-      path.join(source, 'website.yml'),
-      'adx_websiteid: invented-response-site\nadx_name: Invented response integration\n',
-    );
-    await fs.writeFile(
-      path.join(source, 'sitesetting.yml'),
-      '- adx_name: Webapi/annotation/enabled\n  adx_value: "true"\n- adx_name: Webapi/annotation/fields\n  adx_value: "annotationid,subject,documentbody"\n',
-    );
-    const deps = fixture(observed),
-      bytes = 'U3RvcmVkIGJ5dGVz';
-    deps.store.state.tables.annotation[0].documentbody = bytes;
-    const app = await createSimulator({
-      sourceDir: source,
-      watch: false,
-      trace: { level: 'full' },
-      observed: { ...observed, evidence: 'Invented response integration fixture' },
-      initial: deps.store.state,
-    });
-    ownedFixture(t).add(() => app.close());
-    const stored = app.store.state.tables.annotation[0];
-    assert.equal(stored.documentbody, null);
-    assert.match(stored.__blobkey, /^annotations\//);
-    const events = [],
-      originalRead = app.store.readOperation.bind(app.store);
-    app.store.readOperation = async (fn) => {
-      events.push('begin');
-      const result = await originalRead(fn);
-      events.push('commit');
-      return result;
-    };
-    const read = await fetch(app.url + '/_api/annotations?$select=subject,documentbody');
-    assert.equal(read.status, 200);
-    const raw = await read.text(),
-      body = JSON.parse(raw);
-    assert.equal(body.value[0].documentbody, bytes);
-    assert.deepEqual(events, ['begin', 'commit']);
-    assert.equal(raw, JSON.stringify(body, null, indented ? 2 : undefined).replaceAll('\n', indented ? '\r\n' : '\n'));
-    const readTree = await endedTree(app.trace, read.headers.get('x-trace-id'));
-    assert.deepEqual(readTree.spans.find((span) => span.kind === 'webapi').output, { status: 200, rowCount: 1 });
-    const auditPage = await (
-      await fetch(app.url + '/_sim/api/audit?pageSize=100', { headers: { 'x-sim-csrf': app.csrf } })
-    ).json();
-    const audit = auditPage.items.find((entry) => entry.id === read.headers.get('x-sim-trace-id'));
-    assert.equal(audit.rowCount, 1);
-    const createdId = '10000000-0000-4000-8000-000000000002';
-    const created = await fetch(app.url + '/_api/annotations', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', __requestverificationtoken: app.csrf },
-      body: JSON.stringify({ annotationid: createdId, subject: 'Created response' }),
-    });
-    assert.equal(created.status, 204, await created.text());
-    assert.equal(created.headers.get('content-type'), indented ? null : 'application/json; charset=utf-8');
-    const createTree = await endedTree(app.trace, created.headers.get('x-trace-id'));
-    const span = createTree.spans.find((row) => row.kind === 'webapi');
-    assert.equal(span.recordId, createdId);
-    assert.deepEqual(span.output, { status: 204, id: createdId });
-    assert.equal(
-      app.store.state.tables.annotation.find((row) => row.annotationid === createdId).subject,
-      'Created response',
-    );
-  }
+test('real server response observation retains audit counts, trace identity and hydrated wire bytes', async (t) => {
+  const source = await makeTemporaryDirectory(path.join(os.tmpdir(), 'webapi-response-integration-'));
+  ownedFixture(t).remove(() => fs.rm(source, { recursive: true, force: true }));
+  await fs.writeFile(
+    path.join(source, 'website.yml'),
+    'adx_websiteid: invented-response-site\nadx_name: Invented response integration\n',
+  );
+  await fs.writeFile(
+    path.join(source, 'sitesetting.yml'),
+    '- adx_name: Webapi/annotation/enabled\n  adx_value: "true"\n- adx_name: Webapi/annotation/fields\n  adx_value: "annotationid,subject,documentbody"\n',
+  );
+  const deps = fixture({}),
+    bytes = 'U3RvcmVkIGJ5dGVz';
+  deps.store.state.tables.annotation[0].documentbody = bytes;
+  const app = await createSimulator({
+    sourceDir: source,
+    watch: false,
+    trace: { level: 'full' },
+    observed: { evidence: 'Invented response integration fixture' },
+    initial: deps.store.state,
+  });
+  ownedFixture(t).add(() => app.close());
+  const stored = app.store.state.tables.annotation[0];
+  assert.equal(stored.documentbody, null);
+  assert.match(stored.__blobkey, /^annotations\//);
+  const events = [],
+    originalRead = app.store.readOperation.bind(app.store);
+  app.store.readOperation = async (fn) => {
+    events.push('begin');
+    const result = await originalRead(fn);
+    events.push('commit');
+    return result;
+  };
+  const read = await fetch(app.url + '/_api/annotations?$select=subject,documentbody');
+  assert.equal(read.status, 200);
+  const raw = await read.text(),
+    body = JSON.parse(raw);
+  assert.equal(body.value[0].documentbody, bytes);
+  assert.deepEqual(events, ['begin', 'commit']);
+  assert.equal(raw, JSON.stringify(body, null, 2).replaceAll('\n', '\r\n'));
+  const readTree = await endedTree(app.trace, read.headers.get('x-trace-id'));
+  assert.deepEqual(readTree.spans.find((span) => span.kind === 'webapi').output, { status: 200, rowCount: 1 });
+  const auditPage = await (
+    await fetch(app.url + '/_sim/api/audit?pageSize=100', { headers: { 'x-sim-csrf': app.csrf } })
+  ).json();
+  const audit = auditPage.items.find((entry) => entry.id === read.headers.get('x-sim-trace-id'));
+  assert.equal(audit.rowCount, 1);
+  const createdId = '10000000-0000-4000-8000-000000000002';
+  const created = await fetch(app.url + '/_api/annotations', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', __requestverificationtoken: app.csrf },
+    body: JSON.stringify({ annotationid: createdId, subject: 'Created response' }),
+  });
+  assert.equal(created.status, 204, await created.text());
+  assert.equal(created.headers.get('content-type'), null);
+  const createTree = await endedTree(app.trace, created.headers.get('x-trace-id'));
+  const span = createTree.spans.find((row) => row.kind === 'webapi');
+  assert.equal(span.recordId, createdId);
+  assert.deepEqual(span.output, { status: 204, id: createdId });
+  assert.equal(
+    app.store.state.tables.annotation.find((row) => row.annotationid === createdId).subject,
+    'Created response',
+  );
 });
 
 // @test-kind observation: Portal record reads follow the structural property order in independently captured CSDL.
 test('observed record reads order only selected properties by mapping metadata', async () => {
-  const deps = fixture({ webApiReadResponse: 'jsonnet-indented' });
+  const deps = fixture({});
   deps.store.state.mappings.annotation.odataPropertyOrder = ['subject', 'annotationid', 'documentbody'];
   for (const suffix of ['', '(' + id + ')']) {
     const out = response();

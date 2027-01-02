@@ -194,6 +194,8 @@ test('both inspect commands list and accept the same options', async (t) => {
     'apply-configuration',
     'solution-order',
     'data-model',
+    'authorization-model',
+    'bootstrap-version',
   ])
     assert.ok(options.includes(name), name);
 });
@@ -248,6 +250,7 @@ test('both inspect commands refuse the same wrong input with the same exit code,
     ['invalid_argument', ...site, '--runtime', 'odd'],
     ['invalid_argument', ...site, '--simulation', 'odd'],
     ['invalid_argument', ...site, '--data-model', 'odd'],
+    ['invalid_argument', ...site, '--bootstrap-version', '4'],
     ['invalid_argument', ...site, '--solution-order', 'odd'],
     ['invalid_argument', ...site, '--preset', ''],
     ['invalid_argument', ...site, '--preset'],
@@ -275,6 +278,7 @@ test('both inspect commands refuse the same wrong input with the same exit code,
     ['configuration_error', ...project, '--runtime', 'dataverse-api', '--portal', 'other'],
     ['configuration_error', ...project, '--solution-root', 'portal'],
     ['configuration_error', ...project, '--data-model', 'standard'],
+    ['configuration_error', ...project, '--authorization-model', 'enhanced'],
     ['source_not_portal_extract', ...site, '--config', 'sourceless.yml'],
     ['command_failed', ...site, '--preset', 'other'],
     ['command_failed', ...project, '--preset', 'other'],
@@ -295,7 +299,9 @@ test('both inspect commands refuse the same wrong input with the same exit code,
 // @test-kind contract: the Solution folders of a catalogue reach both forms the same way, also one that is missing
 test('both inspect commands report a missing Solution folder of the catalogue as a finding', async (t) => {
   const { hosted: run } = smallPortal(t, { catalogue: contosoCatalogue({ solutionRoots: ['absent'] }) });
-  const results = await Promise.all(INSPECT_FORMS.map((form) => run(...form, ...TARGET, '--json')));
+  // A declared data model, so that the finding about an undeclared one stays out.
+  const declared = ['--data-model', 'standard'];
+  const results = await Promise.all(INSPECT_FORMS.map((form) => run(...form, ...TARGET, ...declared, '--json')));
   const [direct, lense] = results.map((result) => documentOf(result, 'missing Solution folder').diagnostics);
   assert.deepEqual(
     direct.map((item) => item.code),

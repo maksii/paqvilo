@@ -462,7 +462,7 @@ test('init --check reports a local file that Git does not ignore', async (t) => 
 test('the port of a site that links a project wins over the one the project inherits', async (t) => {
   const host = runtimeHost(t);
   const port = await host.reservePair();
-  const { directory, file, write } = await folder(t, { version: 2, catalogue: './paqvilo.config.yml', site: 'base' });
+  const { directory, file, write } = await folder(t, { version: 2, extends: './paqvilo.config.yml', site: 'base' });
   const standalone = (more) => ({ mirage: { runtime: { kind: 'dataverse-api' }, ...more } });
   const config = await write('paqvilo.config.yml', {
     defaultSite: 'base',
@@ -504,7 +504,7 @@ test('the port of a site that links a project wins over the one the project inhe
 test('--portals all starts a site and the site that inherits from it on their own ports', async (t) => {
   const host = runtimeHost(t);
   const port = await host.reservePair();
-  const { directory, write } = await folder(t, { version: 2, catalogue: './paqvilo.config.yml', site: 'base' });
+  const { directory, write } = await folder(t, { version: 2, extends: './paqvilo.config.yml', site: 'base' });
   const standalone = (more) => ({ mirage: { runtime: { kind: 'dataverse-api' }, ...more } });
   const config = await write('paqvilo.config.yml', {
     sites: { base: standalone({ port }), variant: standalone({ project: 'api.yml', port: port + 1 }) },

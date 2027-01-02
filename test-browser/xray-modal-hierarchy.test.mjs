@@ -19,8 +19,18 @@ before(async () => {
 });
 after(() => browser?.close());
 
-test('opening, replacing and reopening an actual modal form keeps field context and highlights inside its own frame', async (t) => {
+test('opening, replacing and reopening an actual modal form keeps field context and highlights inside its own frame', (t) =>
+  modalHierarchy(t, { bootstrap5: false }));
+
+test('a modal form of a Bootstrap 5 page is identified like one of a Bootstrap 3 page', (t) =>
+  modalHierarchy(t, { bootstrap5: true }));
+
+async function modalHierarchy(t, { bootstrap5 }) {
   const fx = inspectionFixture();
+  fs.writeFileSync(
+    path.join(fx.portal, 'sitesetting.yml'),
+    `- adx_sitesettingid: bootstrap\n  adx_name: Site/BootstrapV5Enabled\n  adx_value: "${bootstrap5}"\n`,
+  );
   let app, context, panel, detach, openGate, openEntered;
   const opened = [];
   t.after(async () => {
@@ -126,6 +136,11 @@ test('opening, replacing and reopening an actual modal form keeps field context 
       cause: error,
     });
   }
+  const formRecord = await page
+    .frameLocator('iframe[title=Editor]')
+    .locator('script[data-paqvilo-mirage-form-config]')
+    .textContent();
+  assert.equal(formRecord.includes('data-bs-dismiss'), bootstrap5, 'the form is rendered for the version under test');
   const pill = page.locator('#paqvilo-panel .pill');
   // Decide on a drawn state (collapsed pill or open panel), not on a panel still being drawn.
   await page.locator('#paqvilo-panel').locator('.pill:visible, .wrap.open').first().waitFor();
@@ -235,9 +250,8 @@ test('opening, replacing and reopening an actual modal form keeps field context 
   await page.waitForFunction(() =>
     document
       .querySelector('iframe')
-      .contentDocument?.querySelector('[data-form-layout]')
-      ?.getAttribute('data-form-layout')
-      ?.includes('other-editor'),
+      .contentDocument?.querySelector('script[data-paqvilo-mirage-form-config]')
+      ?.textContent.includes('"formId":"other-editor"'),
   );
   await input.waitFor();
   await select();
@@ -321,4 +335,4 @@ test('opening, replacing and reopening an actual modal form keeps field context 
     }),
     '',
   );
-});
+}

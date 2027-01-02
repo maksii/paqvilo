@@ -1,3 +1,14 @@
+/* The platform lays out the children of the control's view in a row (.flexbox): the badge keeps a line of its own, and the
+   editor has the full width, whatever its toolbar holds. */
+[data-sim-editor-mode='compatibility'] .flexbox > .flexbox {
+  flex-wrap: wrap;
+}
+
+[data-sim-editor-mode='compatibility'] .flexbox > :is(.sim-compatibility-badge, #RichTextEditorControlV2) {
+  flex: 0 0 100%;
+  min-width: 0;
+}
+
 [data-sim-editor-mode='compatibility'] .sim-richtext-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -22,6 +33,21 @@
   font: inherit;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+[data-sim-editor-mode='compatibility'] .sim-richtext-toolbar > button[hidden] {
+  display: none;
+}
+
+/* Folded to one row: a button that does not fit is hidden, not squeezed. */
+[data-sim-editor-mode='compatibility'] .sim-richtext-toolbar.sim-richtext-folded {
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+
+[data-sim-editor-mode='compatibility'] .sim-richtext-folded > button {
+  flex: none;
+  white-space: nowrap;
 }
 
 [data-sim-editor-mode='compatibility'] .sim-richtext-toolbar > button:enabled:hover {

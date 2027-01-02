@@ -568,6 +568,24 @@ export async function gitHead(sourceDir, profiled = false) {
   return { commit, branch, detached: branch === null };
 }
 
+const REFS_AT_HEAD = [
+  'for-each-ref',
+  '--points-at=HEAD',
+  '--format=%(refname)',
+  'refs/heads',
+  'refs/remotes',
+  'refs/tags',
+];
+/**
+ * The names of the local branches, remote branches (without the remote's name) and tags of the checkout that point at its
+ * commit. Read-only; nothing is fetched, so remote branches are as the last fetch left them.
+ */
+export async function refsAtHead(sourceDir) {
+  const output = await gitAsync(location(path.resolve(sourceDir), true), REFS_AT_HEAD);
+  const names = output.split(/\r?\n/).map((name) => name.replace(/^refs\/(?:heads|tags|remotes\/[^/]+)\//, ''));
+  return [...new Set(names.filter((name) => name && name !== 'HEAD'))];
+}
+
 /**
  * The nearest `.git` entry of the folder or of one of its parents, or null. Git finds a working tree's repository
  * only through that entry (the variables that would name a repository elsewhere are removed from Git's environment

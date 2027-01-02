@@ -1,12 +1,12 @@
 import { emptyState } from './state-import.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
-import { portalField as field } from './portal-field.mjs';
+import { activePermissions, portalField as field, portalRecordName, webRoleParent } from './portal-field.mjs';
 import { applyPlatformConfig } from './platform-config.mjs';
 import { bootstrapPresetLibrary } from './presets.mjs';
-import { TABLE_NAME, activePermissions, addReferencedTables } from './referenced-tables.mjs';
+import { TABLE_NAME, addReferencedTables } from './referenced-tables.mjs';
 
-function addImportedPermission(record, { roles, permissions, importDiagnostics }) {
+function addImportedPermission(record, { active, roles, permissions, importDiagnostics }) {
   const entity = field(record, 'entitylogicalname');
   if (!entity || !TABLE_NAME.test(entity)) {
     importDiagnostics.push({
@@ -35,16 +35,23 @@ function addImportedPermission(record, { roles, permissions, importDiagnostics }
     .filter(Boolean)
     .map((id) => roles.get(String(id).replace(/[{}]/g, '').toLowerCase()) || id);
   const unresolved = !scope || ['contact', 'account', 'parent'].includes(scope) || !resolvedRoles.length;
-  let disabledReason = null;
+  let disabledReason = null,
+    resolvedAtStart = false;
   if (!scope) disabledReason = 'The exported permission scope is unknown.';
   else if (['contact', 'account', 'parent'].includes(scope))
     disabledReason =
       'The export contains a relationship schema name but does not contain its Dataverse from/to column mapping. Configure field or relationship before enabling.';
-  else if (!resolvedRoles.length)
-    disabledReason = 'No associated web role was exported; granting all users would broaden access.';
+  else if (!resolvedRoles.length) {
+    // The permission model gives it the web roles of its parent permission (permissions.mjs takeParentRoles).
+    const parent = webRoleParent(record, active);
+    resolvedAtStart = parent !== null;
+    disabledReason = parent
+      ? `It has no web role of its own and takes those of its parent permission '${portalRecordName(parent) ?? parent.id}' once that one is open.`
+      : 'No associated web role was exported; granting all users would broaden access.';
+  }
   const permission = {
     id: record.id || field(record, 'entitypermissionid'),
-    name: field(record, 'entityname', record.name),
+    name: portalRecordName(record) ?? '',
     entity,
     roles: resolvedRoles,
     operations: [
@@ -65,7 +72,7 @@ function addImportedPermission(record, { roles, permissions, importDiagnostics }
     ...(disabledReason ? { disabledReason } : {}),
   };
   permissions.push(permission);
-  if (unresolved)
+  if (unresolved && !resolvedAtStart)
     importDiagnostics.push({
       code: 'PERMISSION_MAPPING_REQUIRED',
       id: permission.id,
@@ -79,8 +86,9 @@ const roleNames = (portal) => new Map(portal.records.filter((r) => r.kind === 'w
 /** The local copies of the exported table permissions, as a new state gets them. */
 export function importedPermissions(portal) {
   const permissions = [];
-  const context = { roles: roleNames(portal), permissions, importDiagnostics: [] };
-  for (const record of activePermissions(portal)) addImportedPermission(record, context);
+  const active = activePermissions(portal);
+  const context = { active, roles: roleNames(portal), permissions, importDiagnostics: [] };
+  for (const record of active) addImportedPermission(record, context);
   return permissions;
 }
 
@@ -98,8 +106,8 @@ export function initialState(
   const { mappings, tables, permissions } = state;
   const importDiagnostics = [];
   const roles = roleNames(portal);
-  for (const record of activePermissions(portal))
-    addImportedPermission(record, { roles, permissions, importDiagnostics });
+  const active = activePermissions(portal);
+  for (const record of active) addImportedPermission(record, { active, roles, permissions, importDiagnostics });
   importDiagnostics.push(...addReferencedTables({ mappings, tables }, [portal], metadata));
   const anonymous = portal.records
     .filter((r) => r.kind === 'webrole' && field(r, 'anonymoususersrole', false))

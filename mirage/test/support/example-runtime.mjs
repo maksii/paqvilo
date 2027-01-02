@@ -11,7 +11,7 @@ import { renderComponent } from '../../lib/platform.mjs';
 import { createPortalRenderer } from '../../lib/liquid.mjs';
 import { DataStore } from '../../lib/data.mjs';
 import { createWebFormSessions } from '../../lib/form-service.mjs';
-import { applyObserved } from '../../lib/redirects.mjs';
+import { applyObserved } from '../../lib/observed-export-findings.mjs';
 import { componentRenderResult } from '../../lib/component-provenance.mjs';
 
 const project = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../examples/project');

@@ -366,7 +366,6 @@ test('a bind of a polymorphic target navigation needs its own name in the list, 
   const byName = await startPortalSite(t, {
     settings,
     initial: initial(),
-    observed: { webApiNavigationListing: 'by-name', evidence: 'invented site' },
     name: 'navigation-by-name',
   });
   const refused = await byName('/_api/x_cards', { method: 'POST', body });

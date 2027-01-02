@@ -28,6 +28,7 @@ const DOCS = Object.freeze({
   serviceFixtures: 'mirage/docs/service-fixtures.md',
   operations: 'mirage/docs/operations.md',
   deploymentProfiles: 'mirage/docs/deployment-profiles.md',
+  corrections: 'mirage/docs/corrections.md',
   configurationExperiments: 'mirage/docs/configuration-experiments.md',
   runtimeEvidence: 'mirage/docs/runtime-evidence.md',
   modelDrivenApps: 'mirage/docs/model-driven-apps.md',

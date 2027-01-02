@@ -733,7 +733,7 @@ function runtimeEditor(settings, site) {
   let portalSource = '';
   if (state.kind === 'project' && !state.sites.length) {
     const visibility = parts.website ? '' : 'hidden';
-    portalSource = `<div class="inline-fields" data-portal-source ${visibility}>${field('Website name', 'portal-id', 'portal', 'A short name for the website in this project file: letters, numbers and hyphens.')}${withPick(field('Website export folder', 'portal-path', '', 'The folder your website was downloaded into, relative to this project file.', 'text', { id: 'runtime-' + key + '-portal-path' }), 'website', 'runtime-' + key + '-portal-path')}</div>`;
+    portalSource = `<div class="inline-fields" data-portal-source ${visibility}>${field('Website name', 'portal-id', 'portal', 'A short name for the website in this project file: letters, numbers and hyphens.')}${withPick(field('Website export folder', 'portal-path', '', 'The folder your website was downloaded into, relative to this project file.', 'text', { id: 'runtime-' + key + '-portal-path' }), 'website', 'runtime-' + key + '-portal-path')}${quickUi.dataModelField(esc, 'runtime-' + key + '-model')}</div>`;
   }
   return `<form class="form-grid" data-form="runtime" id="runtime-${key}" ${site ? 'data-site="' + esc(site.id) + '"' : ''}>${quickUi.partsFieldset(esc, parts)}${inherited('runtime')}${portalSource}
     <div class="inline-fields">${site ? field('Local port', 'port', site.mirage.port ?? '', PORT_HELP, 'number', { id: 'runtime-' + key + '-port' }) : ''}<div data-api-port ${parts.api ? '' : 'hidden'}>${field('Web API port', 'api-port', settings.dataverse?.port ?? 0, 'Scripts and tests call the Web API at http://127.0.0.1:<port>/api/data/v9.2/. Keep a fixed number so the address never changes; 0 picks a free port at every start.', 'number', { id: 'runtime-' + key + '-api-port' })}</div><div data-app-choice ${parts.modelDriven ? '' : 'hidden'}>${appField}</div></div>
@@ -825,11 +825,17 @@ function refreshProfileHint(form) {
   );
   holder.innerHTML = profileHint(JSON.parse(holder.dataset.profileOffer), used);
 }
+// Why the form shows a profile without fields: what it holds is written in the Settings file only.
+function profileInFileOnly(sources) {
+  if (sources.extends) return `extends ${sources.extends}`;
+  return Object.values(sources).some(Array.isArray) ? 'uses a list of files' : '';
+}
 function profileRow(key, id = '', sources = {}, isDefault = false) {
   const row = 'profile-' + key + '-' + ++newRows;
   const radio = `<label class="checkbox-line"><input type="radio" name="profile-default" value="${esc(id)}" ${isDefault ? 'checked' : ''} data-profile-default>Use by default</label>`;
-  if (Object.values(sources).some(Array.isArray))
-    return `<div class="profile-editor" data-profile-locked="${esc(id)}"><p><strong>${esc(id)}</strong> <span class="muted small">uses a list of files; change it in the Settings file.</span></p><input type="hidden" name="profile-keep" value="${esc(id)}">${radio}</div>`;
+  const inFileOnly = profileInFileOnly(sources);
+  if (inFileOnly)
+    return `<div class="profile-editor" data-profile-locked="${esc(id)}"><p><strong>${esc(id)}</strong> <span class="muted small">${esc(inFileOnly)}; change it in the Settings file.</span></p><input type="hidden" name="profile-keep" value="${esc(id)}">${radio}</div>`;
   return (
     `<div class="profile-editor"><div class="inline-fields">${field('Profile name', 'profile-id', id, 'A short name, for example dev or test.', 'text', { id: row + '-id' })}<div>${radio}</div><div class="row"><button class="button" type="button" data-remove-profile>Remove</button></div></div>` +
     `<div class="inline-fields">${PROFILE_SECTIONS.map(([section, label, help]) => {
@@ -937,10 +943,14 @@ function siteEditor(site) {
     else
       sourceHelp =
         'The folder your website was downloaded into from Power Pages, relative to the export root (the project folder unless Project settings says otherwise).';
-    return withPick(
-      field('Website export folder', 'source', site.source, sourceHelp, 'text', { id: 'files-' + key + '-source' }),
-      'website',
-      'files-' + key + '-source',
+    return (
+      withPick(
+        field('Website export folder', 'source', site.source, sourceHelp, 'text', { id: 'files-' + key + '-source' }),
+        'website',
+        'files-' + key + '-source',
+      ) +
+      quickUi.dataModelField(esc, 'files-' + key + '-model', { current: site.dataModel, layer }) +
+      quickUi.siteFactsNote(esc, site)
     );
   };
   return (
@@ -982,7 +992,7 @@ function siteEditor(site) {
       `files-${key}-client`,
       'folder',
     ) +
-    `<div class="title-row"><h3>Deployment profiles (optional)</h3>${note('A deployment profile is a set of files that adjust your project for one environment (dev, test…): website record changes, environment variable values and connection references. The preview applies the default profile; choose another in the simulator (Environment).', 'About deployment profiles')}</div>` +
+    `<div class="title-row"><h3>Deployment profiles (optional)</h3>${note('A deployment profile is a set of files that adjust your project for one environment (dev, test…): website record changes, environment variable values and connection references. A profile without a file keeps only the observed values of its environment (observed.profiles). The preview applies the default profile; choose another in the simulator (Environment).', 'About deployment profiles')}</div>` +
     (profileOffer.length
       ? `<div data-profile-offer="${esc(JSON.stringify(profileOffer))}">${profileHint(profileOffer, new Set(profiles.map(([id]) => id)))}</div>`
       : '') +
@@ -1459,6 +1469,32 @@ function settingInfo(row) {
     `<div class="setting-badges">${kit.badge(scope, String(target.layer).startsWith('project:') ? 'info' : 'neutral')}${item.pending ? ' ' + kit.badge('parser pending', 'warn') : ''}${item.redact ? ' ' + kit.badge('references only', 'warn') : ''}</div>`
   );
 }
+// Some observed defaults follow the data model of the site, so the page names the defaults of this site.
+function selectedDefaultsNote(item, target) {
+  const model = target.site?.dataModel;
+  if (!model || !['observed', 'dataModel'].includes(item.key)) return '';
+  const known = model.source !== 'default';
+  const defaults = Object.entries(known ? model.selects : model.defaults).map(([setting, { value, observed }]) => {
+    const replaced = observed === null || observed === value ? '' : `, replaced by ${esc(observed)}`;
+    return `<code>${esc(setting)}</code> ${esc(value)}${replaced}`;
+  });
+  if (!known)
+    return `<p class="muted small" data-selected-defaults>The data model of this site is not declared, so the general defaults apply: ${defaults.join('; ')}.</p>`;
+  const origin = { export: 'from the export', configured: 'declared' }[model.source];
+  return `<p class="muted small" data-selected-defaults>Defaults of this site from its ${esc(model.value)} data model (${origin}): ${defaults.join('; ')}.</p>`;
+}
+// The page has the values of every deployment profile, and says which of them a start uses.
+function observedProfilesNote(item, target) {
+  const report = target.site?.observedProfiles;
+  if (!report || item.key !== 'observed') return '';
+  const active = report.profile === null ? 'no deployment profile' : `deployment profile ${report.profile}`;
+  const count = report.changes.length;
+  const verb = count > 1 ? 'change' : 'changes';
+  const summary = count
+    ? `Values per deployment profile: ${report.changes.join(', ')} ${verb} how the site answers`
+    : 'Values per deployment profile: none changes how the site answers';
+  return `<details class="muted small" data-observed-profiles${count ? ' open' : ''}><summary>${esc(summary)}</summary>${esc(report.text)}. A start uses ${esc(active)}.</details>`;
+}
 const otherNote = (target) => (target.other ? `<p class="muted small" data-other-layer>${esc(target.other)}</p>` : '');
 function settingControl(row) {
   const { item, target } = row,
@@ -1477,7 +1513,10 @@ function settingControl(row) {
   if (target.inherited !== undefined)
     inherited =
       typeof target.inherited === 'object' ? JSON.stringify(target.inherited, null, 2) : String(target.inherited);
-  const control = settingControlMarkup(item, id, value, inherited, described);
+  const control =
+    settingControlMarkup(item, id, value, inherited, described) +
+    selectedDefaultsNote(item, target) +
+    observedProfilesNote(item, target);
   return (
     `<form data-form="setting" data-key="${esc(item.key)}" data-site="${esc(target.site?.id ?? '')}" data-spec="${esc(id)}" class="setting-form"><label class="ui-sr-only" for="${esc(id)}">${esc(item.key)} value${target.site ? ' for ' + esc(target.site.id) : ''}</label>${control}${otherNote(target)}` +
     `<div class="toolbar"><button type="submit" class="button">Save setting ${esc(item.key)}</button>${['list', 'object'].includes(item.kind) ? yamlSettingHelp(target) : ''}</div></form>`
@@ -1772,6 +1811,7 @@ function quickHtml() {
     session,
     quick,
     editing: quickEditing,
+    layer,
     operation,
     apps: runtimeApps(),
     presets: runtimePresets(),
@@ -2374,6 +2414,9 @@ function createFlow() {
     `<form class="form-grid" data-form="create">${quickUi.partsFieldset(esc, quickUi.foundParts(found))}${quickUi.websitesFieldset(esc, found.portals, project)}<div class="inline-fields">${field('Project name', 'id', quickUi.slugName(folder), project ? 'Use letters, numbers and hyphens. For multiple websites the folder names identify each portal.' : 'The name of this setup in the settings file and in the simulator: letters, numbers and hyphens. Keep the suggestion if unsure. With several websites, each project is named after its website instead.', 'text', { id: 'create-name' })}</div>` +
     `${seen.length ? check('Use the exports found in this folder: ' + seen.join(', '), 'use-found', true, 'create-use-found', 'Clear this option to choose your website and Solution folders under Exported files.') : ''}` +
     (project ? quickUi.websitePath('create-project-source') : '') +
+    (found.portals.length < 2
+      ? quickUi.dataModelField(esc, 'create-model', { shown: quickUi.foundParts(found).website })
+      : '') +
     quickUi.packFieldset(esc, found.packs) +
     `<div class="toolbar"><button type="submit" class="button primary">Create ${project ? 'project file' : 'settings file'}</button></div></form>` +
     (templates.length
@@ -2449,8 +2492,13 @@ function layerControl(personal) {
 function overviewBody(personal) {
   const expected = new Set((state.templates ?? []).flatMap((item) => item.expectedFindings ?? []));
   const anchor = (section) => (/^#[a-z0-9-]+$/i.test(section ?? '') ? section : '#overview');
+  const levelOf = (item) => {
+    if (quickUi.isWarning(item)) return kit.badge('warning', 'neutral');
+    return expected.has(item.code) ? kit.badge('next step', 'info') : kit.badge('needs attention', 'warn');
+  };
   const stages = stagesNow(),
-    count = state.findings.length,
+    warnings = state.findings.filter(quickUi.isWarning).length,
+    count = state.findings.length - warnings,
     created = state.layers.shared.exists;
   let readyLabel = 'Configuration ready';
   let readyTone = 'ok';
@@ -2459,7 +2507,9 @@ function overviewBody(personal) {
     if (count !== 1) readyLabel += 's';
     readyTone = 'warn';
   }
-  const ready = kit.badge(readyLabel, readyTone);
+  const warningsLabel = warnings + (warnings === 1 ? ' warning' : ' warnings');
+  const warned = warnings ? kit.badge(warningsLabel, 'neutral') : '';
+  const ready = kit.badge(readyLabel, readyTone) + warned;
   let projectLabel;
   if (created) projectLabel = 'Project';
   else if (state.kind === 'project') projectLabel = 'Create your project file';
@@ -2476,8 +2526,8 @@ function overviewBody(personal) {
       ? '<p class="muted small">Items marked “next step” are expected after creating a project: they name the folders and addresses you still choose. They are not errors.</p>'
       : '') +
     // A linked-project finding opens its document in the YAML editor.
-    (count
-      ? `<ul class="detail-list findings">${state.findings.map((item) => '<li class="row"><span>' + (item.site ? '<strong>' + esc(item.site) + '</strong> · ' : '') + esc(item.message) + ' ' + (expected.has(item.code) ? kit.badge('next step', 'info') : kit.badge('needs attention', 'warn')) + '</span><a href="' + esc(anchor(item.section)) + '"' + (item.layer && state.layers[item.layer] ? ' data-yaml-layer="' + esc(item.layer) + '"' : '') + '>Review</a></li>').join('')}</ul>`
+    (state.findings.length
+      ? `<ul class="detail-list findings">${state.findings.map((item) => '<li class="row"><span>' + (item.site ? '<strong>' + esc(item.site) + '</strong> · ' : '') + esc(item.message) + ' ' + levelOf(item) + '</span><a href="' + esc(anchor(item.section)) + '"' + (item.layer && state.layers[item.layer] ? ' data-yaml-layer="' + esc(item.layer) + '"' : '') + '>Review</a></li>').join('')}</ul>`
       : '')
   );
 }
@@ -2526,7 +2576,7 @@ function addWebsiteMarkup(unused) {
     available = `<fieldset class="quick-group"><legend>Website exports found here and not used yet</legend>${options}<label class="checkbox-line"><input type="radio" name="found-website" value=""${unused.length ? '' : ' checked'}>Another folder</label></fieldset>`;
   }
   const name = unused.length ? quickUi.slugName(unused[0].name ?? unused[0].value.split('/').pop()) : '';
-  return `<details class="disclosure" data-section-key="add-target"${unused.length ? ' open' : ''}><summary>Add a project</summary><form class="form-grid" data-form="add">${quickUi.partsFieldset(esc, { website: true })}<div data-add-website>${available}${withPick(field('Website export folder', 'source', '', 'For a folder that is not listed above. Paths are relative to the export root.', 'text', { id: 'add-target-source' }), 'website', 'add-target-source')}</div><div class="inline-fields">${field('Project name', 'id', name, 'Start with a letter or number. Use letters, numbers, hyphens and underscores.', 'text', { id: 'add-target-name' })}</div><div class="toolbar"><button type="submit" class="button primary">Add project</button><span class="muted">Each project has its own local port. Run it under Start &amp; check.</span></div></form></details>`;
+  return `<details class="disclosure" data-section-key="add-target"${unused.length ? ' open' : ''}><summary>Add a project</summary><form class="form-grid" data-form="add">${quickUi.partsFieldset(esc, { website: true })}<div data-add-website>${available}${withPick(field('Website export folder', 'source', '', 'For a folder that is not listed above. Paths are relative to the export root.', 'text', { id: 'add-target-source' }), 'website', 'add-target-source')}${quickUi.dataModelField(esc, 'add-target-model')}</div><div class="inline-fields">${field('Project name', 'id', name, 'Start with a letter or number. Use letters, numbers, hyphens and underscores.', 'text', { id: 'add-target-name' })}</div><div class="toolbar"><button type="submit" class="button primary">Add project</button><span class="muted">Each project has its own local port. Run it under Start &amp; check.</span></div></form></details>`;
 }
 // Optional next-launch choices. No editable paths or branch names: the catalogue supplies the profiles.
 function profileWorktree(selection) {
@@ -3451,6 +3501,7 @@ function handleRuntimePartChange(target) {
   const usingFound = form.querySelector('[name="use-found"]:checked') && quick?.candidates?.portals?.length;
   show('[data-portal-source]', ticked('website') && !usingFound);
   show('[data-add-website]', ticked('website'));
+  show('[data-website-model]', ticked('website'));
 }
 /* NOSONAR */ function handleLayerChange(target, yaml = false) {
   if (target.id !== (yaml ? 'yaml-layer' : 'layer')) return;
@@ -3807,6 +3858,7 @@ const SUBMIT = {
       ports: quick?.ports ?? [],
       websites: quickUi.chosenWebsites(data, quick?.candidates),
       websitePath: value('portal-path'),
+      dataModelOf: quickUi.chosenDataModel(data),
       packPaths: data.getAll('pack').map(String),
       apiPort: quick?.apiPort ?? null,
     });
@@ -3822,9 +3874,10 @@ const SUBMIT = {
     return quickSave(context.edits, context.save);
   },
   'quick-files'(context) {
-    const { data, value, save, edits, set } = context;
+    const { data, value, save, edits } = context;
     const target = quickTarget(),
       website = value('website') || value('website-other'),
+      dataModel = data.has('data-model') ? value('data-model') : undefined,
       solutions = data.getAll('solution').map(String);
     if (target.parts.website && !website) throw new Error('Choose the folder of your website export.');
     if (quickUi.needsSolutions(target.parts) && !solutions.length)
@@ -3834,12 +3887,12 @@ const SUBMIT = {
         setPortalSource(
           state.sites.find((site) => site.id === target.id),
           website,
-          set,
+          context,
         );
       projectSolutionEdits(context, quickUi.selectedSolutions(target.solutionRoots, solutions));
       return quickSave(edits, save);
     }
-    return quickSave(quickUi.filesEdits(target, { website, solutions }), save);
+    return quickSave(quickUi.filesEdits(target, { website, solutions, dataModel, layer }), save);
   },
   'quick-data': (context) => {
     const { data, value } = context;
@@ -3950,6 +4003,7 @@ const SUBMIT = {
       apiPort: quick?.apiPort ?? null,
       websites: quickUi.chosenWebsites(data, quick?.candidates),
       websitePath: value('portal-path'),
+      dataModelOf: quickUi.chosenDataModel(data),
       packPaths: data.getAll('pack').map(String),
     });
     layer = 'shared';
@@ -4029,6 +4083,7 @@ const SUBMIT = {
           runtime: { kind },
           simulation: { level: 'dry-run' },
           ...quickUi.switchesFor(parts),
+          ...(kind === 'power-pages' && value('data-model') ? { dataModel: value('data-model') } : {}),
           ...profiles,
         },
       });
@@ -4107,20 +4162,18 @@ const SUBMIT = {
     const text = [...lines(value('packs')), ...data.getAll('pack-found').map(String)].join('\n');
     // Compared as the lines shown, so a module registered by its path alone stays a path.
     if (lines(text).join('\n') !== lines(packText(before.dataPacks)).join('\n')) {
-      const packs = packLines(text);
-      update(
-        edits,
-        [...prefix, 'dataPacks'],
-        packs.length
-          ? packs.map((pack) => {
-              if (typeof pack === 'string' || !project) return pack;
-              const index = (state.settings.dataPacks ?? []).findIndex((item) => item.id === pack.id),
-                original = state.settings.dataPackEntries?.[index];
-              return original && typeof original === 'object' ? { ...original, module: pack.module } : pack;
-            })
-          : undefined,
-        before.dataPacks,
-      );
+      // Keep an explicit empty list when the last module is cleared. Deleting
+      // the key would expose the list inherited from the catalogue again.
+      const authored = state.layers[layer]?.values;
+      const key =
+        project && authored?.presets !== undefined && authored.dataPacks === undefined ? 'presets' : 'dataPacks';
+      const packs = packLines(text).map((pack) => {
+        if (typeof pack === 'string' || !project) return pack;
+        const index = (before.dataPacks ?? []).findIndex((item) => item.id === pack.id),
+          original = before.dataPackEntries?.[index];
+        return original && typeof original === 'object' ? { ...original, module: pack.module } : pack;
+      });
+      update(edits, [...prefix, key], packs, before.dataPacks);
     }
     edits.push(...quickUi.dataEdits(quickUi.targetOf(state, site?.id), startupFields(context)));
     if (!edits.length) return notice('Nothing to save: sample data unchanged.');
@@ -4168,6 +4221,7 @@ function environmentFromRow(row, site, name) {
   return {
     deploymentProfile: original.deploymentProfile,
     sourceProfile: original.sourceProfile,
+    expectedBranch: original.expectedBranch,
     url: address.value === original.url ? original.url : origin.origin,
     caution: row.querySelector('[name=env-caution]').checked,
     baseline: optional('[name=env-baseline]', original.baseline),
@@ -4190,7 +4244,7 @@ function writeEnvironments(prefix, environments, edits, set) {
   for (const [name, setting] of Object.entries(environments)) {
     set([...prefix, 'environments', name, 'url'], setting.url);
     set([...prefix, 'environments', name, 'caution'], setting.caution);
-    for (const key of ['baseline', 'startPath', 'scope', 'deploymentProfile', 'sourceProfile'])
+    for (const key of ['baseline', 'startPath', 'scope', 'deploymentProfile', 'sourceProfile', 'expectedBranch'])
       setting[key] === undefined
         ? edits.push({ op: 'delete', path: [...prefix, 'environments', name, key] })
         : set([...prefix, 'environments', name, key], setting[key]);
@@ -4201,20 +4255,35 @@ function deleteRemovedEnvironments(prefix, environments, site, edits) {
     if (!Object.hasOwn(environments, name)) edits.push({ op: 'delete', path: [...prefix, 'environments', name] });
 }
 const listFormValues = (value, name) => [...new Set(lines(value(name)))];
-function setPortalSource(site, source, set) {
+function setPortalSource(site, source, { data, value, edits, set }) {
   const index = state.sites.indexOf(site);
-  if (index < 0 || source === site.source) return;
+  if (index < 0) return;
   const original = state.settings.portals[index];
+  const model = data.has('data-model')
+    ? quickUi.dataModelEdits(['portals', index, 'dataModel'], site.dataModel, value('data-model'))
+    : [];
+  // A portal written as a path alone has no place for its data model.
+  if (typeof original === 'string' && model.length)
+    return set(['portals', index], { id: site.id, path: source, dataModel: value('data-model') });
+  edits.push(...model);
+  if (source === site.source) return;
   if (typeof original === 'string') return set(['portals', index], source);
   const fieldName = ['path', 'source', 'sourceDir'].find((key) => Object.hasOwn(original, key));
   set(['portals', index, fieldName], source);
 }
-function updateFileSource({ form, value, site, set }, project) {
+function updateFileSource(context, project) {
+  const { form, data, value, site, edits, set } = context;
   if (!form.querySelector('[name=source]')) return;
   if (!value('source')) throw new Error('Choose the folder of your website export.');
   if (project) {
-    setPortalSource(site, value('source'), set);
-  } else if (value('source') !== site.source) set(['sites', site.id, 'source'], value('source'));
+    setPortalSource(site, value('source'), context);
+    return;
+  }
+  if (value('source') !== site.source) set(['sites', site.id, 'source'], value('source'));
+  if (data.has('data-model'))
+    edits.push(
+      ...quickUi.dataModelEdits(['sites', site.id, 'mirage', 'dataModel'], site.dataModel, value('data-model'), layer),
+    );
 }
 function updateSolutionRoots({ value, edits }, prefix, before) {
   const selected = listFormValues(value, 'solutions');
@@ -4314,28 +4383,30 @@ function makeSettingEdit(item, target, raw, text) {
   let nextValue;
   if (item.kind === 'number') nextValue = number(text, item.key);
   else if (item.kind === 'boolean') nextValue = text === 'true';
+  else if (item.kind === 'choice') nextValue = quickUi.choiceValue(item.choices, text);
   else nextValue = text;
   return { op: 'set', path: target.path, value: nextValue };
 }
 // Deployment profiles of the Exported files form: rows of name, three files with their base, and the default. Rows that use a
-// list of files are kept as they are; other keys (required, enabled) are kept.
-/* NOSONAR: single-pass routine, splitting it would change shared state */ function addProfileRows(form, profiles) {
+// list of files or extend another profile are kept as they are; other keys (required, enabled) are kept.
+/* NOSONAR: single-pass routine, splitting it would change shared state */ function addProfileRows(
+  form,
+  profiles,
+  before,
+) {
   for (const row of form.querySelectorAll('[data-profiles] .profile-editor:not([data-profile-locked])')) {
     const input = row.querySelector('[name=profile-id]'),
       id = input.value.trim();
     if (!identifier(id) || Object.hasOwn(profiles, id))
       invalidField(input, 'Deployment profile names must be valid and unique.');
-    const sources = {};
+    // The branch rule belongs to the original row, even when its name changes.
+    const expectedBranch = before?.profiles?.[input.defaultValue]?.expectedBranch;
+    const sources = expectedBranch === undefined ? {} : { expectedBranch };
     for (const [section] of PROFILE_SECTIONS) {
       const file = row.querySelector(`[name="profile-${section}"]`).value.trim(),
         base = row.querySelector(`[name="profile-${section}-base"]`).value;
       if (file) sources[section] = base ? { [base]: file } : file;
     }
-    if (!Object.keys(sources).length)
-      invalidField(
-        row.querySelector('[name=profile-pages]'),
-        `Choose at least one file for the deployment profile ${id}.`,
-      );
     profiles[id] = sources;
   }
 }
@@ -4343,7 +4414,7 @@ function profilesOf(form, before) {
   const profiles = {},
     kept = new Set([...form.querySelectorAll('[name=profile-keep]')].map((input) => input.value));
   for (const id of kept) profiles[id] = before?.profiles?.[id];
-  addProfileRows(form, profiles);
+  addProfileRows(form, profiles, before);
   const chosen = form.querySelector('[name=profile-default]:checked')?.value || undefined;
   if (!chosen && before?.required?.length)
     invalidField(
@@ -4360,7 +4431,8 @@ function projectPortalEdits({ data, value, set }, kind) {
     const id = data.has('portal-id') ? value('portal-id') : 'portal';
     if (!identifier(id) || !value('portal-path'))
       throw new Error('Choose a website name and the folder of its export.');
-    set(['portals'], [{ id, path: value('portal-path') }]);
+    const dataModel = value('data-model');
+    set(['portals'], [{ id, path: value('portal-path'), ...(dataModel ? { dataModel } : {}) }]);
     set(['defaultPortal'], id);
   }
 }

@@ -16,6 +16,16 @@ const listOf = (value) => (Array.isArray(value) ? value : []);
  */
 export const OWN_ORIGIN = Symbol('ownOrigin');
 
+/** The origin of an HTTPS address without credentials, which alone can be a reference origin; null for any other value. */
+export const httpsOrigin = (value) => {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password ? url.origin : null;
+  } catch {
+    return null;
+  }
+};
+
 const listenerOrigin = (host, port) => `http://${host === '::1' ? '[::1]' : host}:${port}`;
 
 /** A rewrite destination with a leading `${origin}/` replaced. Any other use stays, and fails the URL check. */

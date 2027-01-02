@@ -25,7 +25,8 @@ test('native row actions fit the viewport, open Edit naturally, and remain keybo
     content: `
     .dropdown-menu { display:none; padding:4px 0; margin:2px 0; min-width:180px; list-style:none; }
     .open > .dropdown-menu { display:block; }
-    .dropdown-menu a { display:block; padding:18px 12px; }
+    /* An entry keeps its size under the pointer: the platform's Bootstrap 3 stylesheet gives it another there. */
+    .dropdown-menu > li > a:any-link { display:block; padding:18px 12px; border:0; }
     #Children tr[data-id="${pendingId}"] .dropdown.action { position:fixed; bottom:12px; right:6px; width:32px; height:32px; }
   `,
   });
@@ -100,7 +101,7 @@ test('a deep authored grid menu survives queued scroll and one-pixel completion 
   const row = page.locator(`#Children tr[data-id="${pendingId}"]`);
   await row.waitFor();
   await page.addStyleTag({
-    content: `#Children { margin-top:1500px; } .dropdown-menu{display:none;list-style:none;margin:2px 0;padding:4px 0;min-width:180px}.open>.dropdown-menu{display:block}.dropdown-menu a{display:block;padding:18px 12px}`,
+    content: `#Children { margin-top:1500px; } .dropdown-menu{display:none;list-style:none;margin:2px 0;padding:4px 0;min-width:180px}.open>.dropdown-menu{display:block}.dropdown-menu>li>a:any-link{display:block;padding:18px 12px;border:0}`,
   });
   const toggle = row.locator('.dropdown.action > button');
   await toggle.click(); // Playwright naturally scrolls the real deep toggle into view.

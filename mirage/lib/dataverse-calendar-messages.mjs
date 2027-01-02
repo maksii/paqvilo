@@ -18,6 +18,7 @@ import {
 // ponytail: calendar rules repeat by RRULE FREQ=DAILY or WEEKLY only (other frequencies are refused), a lower rank trims a higher
 // one on the same span, and Book on a series validates attendees against the first occurrence only.
 import { DataError } from './data-error.mjs';
+import { withStoredVersions } from './dataverse-changes.mjs';
 import { parseEntityReference } from './entity-reference.mjs';
 import { belongsToActivity, callerParties, stampActivityAddresses } from './dataverse-activity-parties.mjs';
 import { fixedScaleNumeric } from './exact-numeric.mjs';
@@ -201,8 +202,8 @@ function seedTimeZones(store) {
   // lacks is kept (live operations-functions GetAllTimeZonesWithDisplayName.timezonedefinition.success answers the
   // organization's rows).
   const supplied = new Map(definitions.map((row) => [Number(row.timezonecode), row]));
+  const names = [];
   definitions.length = 0;
-  localized.length = 0;
   const known = new Set(ZONES.map((zone) => zone.code));
   const extra = [...supplied.values()]
     .filter((row) => !known.has(Number(row.timezonecode)) && row.standardname)
@@ -225,7 +226,7 @@ function seedTimeZones(store) {
       retiredorder: Number(own?.retiredorder) || 0,
       ...(own?.versionnumber == null ? {} : { versionnumber: Number(own.versionnumber) }),
     });
-    localized.push({
+    names.push({
       timezonelocalizednameid: uuidV5(organizationId, `timezonelocalizedname:${zone.code}:${LOCALE_EN_US}`),
       timezonedefinitionid,
       cultureid: LOCALE_EN_US,
@@ -233,6 +234,7 @@ function seedTimeZones(store) {
       userinterfacename: displayName,
     });
   }
+  localized.splice(0, localized.length, ...withStoredVersions(names, localized, 'timezonelocalizednameid'));
 }
 
 // ---- recurrence ----
@@ -326,19 +328,11 @@ function fromDayNumber(n) {
 }
 
 // The starts of a series' deleted occurrences (deletedexceptionslist), as the platform writes them (recorded 2026-12-23, two
-// runs). States of earlier versions hold a JSON list of dates. Any text can be stored, so an unreadable date is left out.
+// runs). Any text can be stored, so an unreadable date is left out.
 const DELETED_START = /<originalstartdate>([^<]*)<\/originalstartdate>/g;
 function deletedOccurrences(master) {
-  const text = String(master.deletedexceptionslist ?? '');
-  const starts = text.startsWith('[') ? jsonList(text) : [...text.matchAll(DELETED_START)].map(([, start]) => start);
-  return new Set(starts.map((start) => Date.parse(start)).filter(Number.isFinite));
-}
-function jsonList(text) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return [];
-  }
+  const starts = String(master.deletedexceptionslist ?? '').matchAll(DELETED_START);
+  return new Set([...starts].map(([, start]) => Date.parse(start)).filter(Number.isFinite));
 }
 function deletedList(starts) {
   const entries = [...starts].map(

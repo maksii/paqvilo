@@ -20,6 +20,7 @@ import { panelUi } from '../lense/panel-ui.mjs';
 import { parseAppActionCommand } from '../mirage/lib/model-driven/solution.mjs';
 import { createHash } from 'node:crypto';
 import { inspectModelDrivenContext } from '../lense/model-driven-inspection.mjs';
+import { modelDrivenActionsUi } from '../lense/model-driven-actions-ui.mjs';
 
 const formId = '11111111-1111-4111-8111-111111111111';
 const userId = '22222222-2222-4222-8222-222222222222';
@@ -559,6 +560,18 @@ test('retiring a session disposes its panel and X-ray after the page removed the
   });
   ownContextServerRoot(t, context, server, root);
   await page.goto(origin + '/main.aspx?etn=inv_item');
+  // An update draws the panel before and after its context read, and the second draw adds a host that the page removed in
+  // between. The actions are the last page call of a draw, so their answer with no update left says that none follows.
+  const evaluate = page.evaluate.bind(page);
+  let inspected = false;
+  const idle = new Promise((resolve) => {
+    page.evaluate = async (fn, argument) => {
+      if (fn === inspectModelDrivenContext) inspected = true;
+      const answer = await evaluate(fn, argument);
+      if (fn === modelDrivenActionsUi && inspected && inspector?.snapshot().pendingInspection === false) resolve();
+      return answer;
+    };
+  });
   const sources = imported();
   inspector = await startModelDrivenInspector({
     context,
@@ -574,7 +587,8 @@ test('retiring a session disposes its panel and X-ray after the page removed the
       xray: Boolean(globalThis.__paqviloXrayUi),
       hosts: document.querySelectorAll('#paqvilo-panel, #paqvilo-xray').length,
     }));
-  await page.waitForFunction(() => Boolean(globalThis.__paqviloPanelUi) && Boolean(globalThis.__paqviloXrayUi));
+  await idle;
+  assert.deepEqual(await live(), { panel: true, xray: true, hosts: 2 });
   // A single-page app that replaces its body takes both hosts out of the document without ending the session.
   await page.evaluate(() => {
     for (const id of ['paqvilo-panel', 'paqvilo-xray']) document.getElementById(id)?.remove();

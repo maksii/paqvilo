@@ -1605,3 +1605,28 @@ export function evaluateApply(steps, rows, context) {
   }
   return { rows: current, grouped };
 }
+
+// Plugin predicates evaluate a single in-memory record: "/" reads nested
+// object members, not relationships, and the extended dialect keeps the
+// simulator's convenience functions (tolower, length, in, ...).
+const pluginMapping = { logicalName: 'record', idColumn: 'id', relationships: {} };
+const pluginContext = {
+  dialect: 'extended',
+  navigate: (_mapping, row, name) =>
+    row && typeof row === 'object' && Object.hasOwn(row, name)
+      ? { mapping: pluginMapping, value: row[name], many: false }
+      : { mapping: pluginMapping, value: undefined, many: false },
+  definition: () => undefined,
+  settings: {},
+  identity: {},
+};
+
+/** Compile rather than eval OData expressions. Unknown syntax always fails visibly. */
+export function compileFilter(source, now = Date.now()) {
+  if (!source) return () => true;
+  const predicate = compileODataPredicate(parseODataExpression(source, { dialect: 'extended' }), pluginMapping, {
+    ...pluginContext,
+    now,
+  });
+  return (row) => predicate(row);
+}

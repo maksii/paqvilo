@@ -6,6 +6,7 @@ import { seedPresetBody } from './preset-defaults.mjs';
 import { validatePersonaCatalog } from './persona-catalog.mjs';
 import { cloneStateData } from './state-clone.mjs';
 import { nameChoices } from './close-matches.mjs';
+import { assertSameIdentity, keySource, presetStatements, takeStatements } from './mapping-statements.mjs';
 import { declaredColumns } from './model-driven-storage.mjs';
 import { pagedRecordsOf } from './record-tables.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
@@ -101,21 +102,45 @@ export function resolvePreset(
     !library ||
     (saved && saved.builtin !== true && !isDeepStrictEqual(saved, library[name]))
   ) {
-    if (saved) return !library && isCompactDescriptor(saved) ? null : copySaved(saved);
+    if (saved) {
+      if (!library && isCompactDescriptor(saved)) return null;
+      assertSavedMappings(saved, state, name);
+      return copySaved(saved);
+    }
     return generatedHas ? instantiatePreset(generatedPresets, name, context) : null;
   }
   const result = instantiatePreset(generatedHas ? generatedPresets : library, name, context);
   if (!result) return saved ? copySaved(saved) : null;
-  applyExistingMappings(result, state);
+  applyExistingMappings(result, state, name);
   return result;
 }
 
-function applyExistingMappings(result, state) {
+function assertPresetIdentity(state, name, entity, mapping) {
+  assertSameIdentity(
+    entity,
+    { mapping: state.mappings[entity], source: (property) => keySource(state, entity, property) },
+    { mapping, source: () => `the preset '${name}'` },
+  );
+}
+
+// A saved preset is compared with the Solutions as one of a pack is, but for the mappings that were edited in /_sim/.
+function assertSavedMappings(saved, state, name) {
+  for (const [entity, mapping] of Object.entries(saved.mappings ?? {})) {
+    const existing = state.mappings?.[entity];
+    if (!existing?.metadataSources?.length || existing.userConfigured === true || mapping?.userConfigured === true)
+      continue;
+    assertPresetIdentity(state, name, entity, presetStatements(mapping));
+  }
+}
+
+function applyExistingMappings(result, state, name) {
   for (const [entity, mapping] of Object.entries(result.mappings ?? {})) {
     const existing = state.mappings?.[entity];
     if (existing?.userConfigured === true) result.mappings[entity] = clone(existing);
     else if (existing?.metadataSources?.length && !mapping.metadataSources?.length) {
+      assertPresetIdentity(state, name, entity, mapping);
       const { fields, ...imported } = clone(existing);
+      takeStatements(imported, mapping);
       const declared = declaredColumns(fields);
       result.mappings[entity] = {
         ...mapping,

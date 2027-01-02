@@ -25,7 +25,7 @@ export function processesOf(layer) {
  * the name that its own file would have and that document as `source`. Throws for a layer that cannot be read.
  */
 export function processFiles(layer) {
-  return [
+  const files = [
     ...(processesOf(layer) ?? []).map(({ file, source, xml }) => ({
       name: `Workflows/${file}.data.xml`,
       source,
@@ -33,4 +33,13 @@ export function processFiles(layer) {
     })),
     ...solutionLayerFiles(layer, /^workflows$/i).filter((file) => /^[^/]+\/[^/]+$/.test(file.name)),
   ];
+  return layer.correctedFlows ? files.map((file) => correctedFile(layer, file)) : files;
+}
+
+const baseName = (file) => String(file).split(/[\\/]/).pop().toLowerCase();
+
+/** A flow definition with the text that a correction gave it (corrections-solution.mjs); the file stays as it is. */
+function correctedFile(layer, file) {
+  const corrected = Object.values(layer.correctedFlows).find((flow) => baseName(flow.file) === baseName(file.name));
+  return corrected ? { ...file, read: () => Buffer.from(corrected.text) } : file;
 }

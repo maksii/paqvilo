@@ -16,7 +16,7 @@ function stateFolder(t) {
   fs.mkdirSync(parent);
   return { base, parent };
 }
-/** A work folder as a run leaves it, with the owner record it wrote (none for a folder of an earlier version). */
+/** A work folder as a run leaves it, with the owner record it wrote (none when it was killed before). */
 function leftover(parent, name, record) {
   const folder = path.join(parent, name);
   fs.mkdirSync(path.join(folder, 'project', 'node_modules'), { recursive: true });
@@ -35,8 +35,6 @@ function processEvents() {
   return events;
 }
 const quiet = { report: () => {} };
-// A process listing without any other process of the tool: what a machine shows when no smoke runs.
-const idle = { processes: async () => [{ pid: process.pid, startedAt: 0, text: 'node scripts/package-smoke.mjs' }] };
 
 test('a smoke run removes the work directory a dead owner left and keeps the one a live process owns', async (t) => {
   const { parent } = stateFolder(t);
@@ -80,33 +78,19 @@ test('a PID that now names another process does not keep the directory of the pr
   assert.equal(fs.existsSync(reused), false);
 });
 
-test('a directory without an owner record goes only when no other process runs the smoke or names it', async (t) => {
+test('a directory without an owner record goes once the process in its name has ended', async (t) => {
   const { parent } = stateFolder(t);
-  const name = 'smoke-AbC123';
-  const folder = leftover(parent, name);
-  const listings = [
-    [null, 'the listing failed'],
-    [[{ pid: 4, startedAt: 0, text: 'node D:\\checkout\\scripts\\package-smoke.mjs' }], 'another smoke runs'],
-    [[{ pid: 4, startedAt: 0, text: `node npm-cli.js install --prefix ${name}\\project` }], 'a process names it'],
-  ];
-  for (const [listed, reason] of listings) {
-    await withWorkDirectory(parent, async () => {}, { ...quiet, processes: async () => listed });
-    assert.equal(fs.existsSync(path.join(folder, 'project', 'node_modules', 'bulk.bin')), true, reason);
-  }
-  // A name that carries the PID of an ended process needs no listing.
   const ended = leftover(parent, `smoke-${ENDED_PID}-AbCdEf`);
+  const live = leftover(parent, `smoke-${process.pid}-GhIjKl`);
+  // A name without a PID is none the smoke creates.
+  const unnamed = leftover(parent, 'smoke-AbC123');
   const reports = [];
-  await withWorkDirectory(parent, async () => {}, {
-    report: (text) => reports.push(text),
-    processes: async () => {
-      throw new Error('Invented listing failure');
-    },
-  });
+  await withWorkDirectory(parent, async () => {}, { report: (text) => reports.push(text) });
   assert.equal(fs.existsSync(ended), false);
-  assert.equal(fs.existsSync(folder), true, 'a listing that fails keeps the folder without a record');
-  await withWorkDirectory(parent, async () => {}, { ...quiet, ...idle });
-  assert.deepEqual(fs.readdirSync(parent), [], 'removed once the listing shows no process of the tool');
+  assert.deepEqual(fs.readdirSync(parent).sort(), [path.basename(live), path.basename(unnamed)].sort());
   assert.match(reports.join('\n'), /Removed 1 leftover smoke-\* folder/);
+  await withWorkDirectory(parent, async () => {}, { ...quiet, running: () => false });
+  assert.deepEqual(fs.readdirSync(parent), [path.basename(unnamed)]);
 });
 
 test('a link is removed as a link: neither a linked name nor a link inside a leftover reaches its target', async (t) => {
@@ -134,7 +118,7 @@ test('a state folder that is a link is swept only inside its real path', async (
   const linked = path.join(base, 'linked-state');
   fs.symlinkSync(real, linked, linkType);
   const { leftoverWorkFolders } = await import('../scripts/work-folders.mjs');
-  const found = await leftoverWorkFolders(linked, { prefix: 'smoke-', scripts: ['package-smoke.mjs'] });
+  const found = leftoverWorkFolders(linked, { prefix: 'smoke-' });
   assert.equal(found.parent, fs.realpathSync(real));
   assert.deepEqual(
     found.leftovers.map((entry) => path.join(found.parent, entry.name)),
@@ -190,7 +174,7 @@ test('a failed smoke run removes its directory, and a kept one stays until the u
   await withWorkDirectory(parent, async (work) => (kept = work), { keep: true, report: (text) => reports.push(text) });
   assert.deepEqual(reports, [`Kept smoke work directory: ${kept}`]);
   // Later runs, also once this process has ended, leave what the user asked to keep.
-  await withWorkDirectory(parent, async () => {}, { ...quiet, ...idle, alive: () => false, running: () => false });
+  await withWorkDirectory(parent, async () => {}, { ...quiet, alive: () => false, running: () => false });
   assert.deepEqual(fs.readdirSync(parent), [path.basename(kept)]);
 });
 
@@ -199,7 +183,6 @@ test('the cache primer sweeps and removes its own directories by the same rule, 
   const { parent } = stateFolder(t);
   const dead = ENDED_PID;
   const killed = leftover(parent, `cache-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });
-  const legacy = leftover(parent, 'cache-AbC123');
   const smoke = leftover(parent, `smoke-${dead}-AbCdEf`, { pid: dead, identity: 'started long ago' });
   const events = processEvents();
   await withPreparation(
@@ -208,12 +191,11 @@ test('the cache primer sweeps and removes its own directories by the same rule, 
       assert.equal(path.dirname(preparation), parent);
       assert.match(path.basename(preparation), new RegExp(`^cache-${process.pid}-[A-Za-z0-9]{6}$`));
       assert.equal(fs.existsSync(killed), false);
-      assert.equal(fs.existsSync(legacy), false);
       events.emit('SIGINT');
       assert.equal(fs.existsSync(preparation), false, 'an interrupted primer leaves nothing');
       assert.deepEqual(events.exited, [130]);
     },
-    { ...quiet, ...idle, keep: false, events },
+    { ...quiet, keep: false, events },
   );
   assert.deepEqual(fs.readdirSync(parent), [path.basename(smoke)]);
 });
@@ -225,18 +207,18 @@ test('an owner record is read only as a file of the folder itself: a link of tha
   const record = JSON.stringify({ kept: true });
   const elsewhere = path.join(base, 'elsewhere.json');
   fs.writeFileSync(elsewhere, record);
-  leftover(parent, 'smoke-AbC123', { kept: true });
-  const linked = leftover(parent, 'smoke-DeF456');
+  const kept = path.basename(leftover(parent, `smoke-${ENDED_PID}-AbC123`, { kept: true }));
+  const linked = leftover(parent, `smoke-${ENDED_PID}-DeF456`);
   try {
     fs.symlinkSync(elsewhere, path.join(linked, 'owner.json'), 'file');
   } catch (error) {
     t.skip(`no file link on this host (${error.code})`);
     return;
   }
-  const found = await leftoverWorkFolders(parent, { prefix: 'smoke-', scripts: ['package-smoke.mjs'] }, idle);
-  assert.deepEqual(found.kept, ['smoke-AbC123'], 'the record of the folder itself keeps it');
+  const found = leftoverWorkFolders(parent, { prefix: 'smoke-' });
+  assert.deepEqual(found.kept, [kept], 'the record of the folder itself keeps it');
   assert.deepEqual(found.leftovers, [
-    { name: 'smoke-DeF456', link: false, reason: 'it has no owner record and no process runs its tool' },
+    { name: path.basename(linked), link: false, reason: `its process ${ENDED_PID} has ended` },
   ]);
   assert.equal(fs.readFileSync(elsewhere, 'utf8'), record, 'what the link names is as it was');
 });

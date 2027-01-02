@@ -4,6 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { codeApps } from '../lib/code-apps-vite.mjs';
+import { PAGE_HEADER, fromPage } from '../lib/request-context.mjs';
 
 const listen = (server) =>
   new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(server.address().port)));
@@ -87,5 +88,25 @@ test('a foreign Origin is answered 403 by the plugin and never reaches the targe
   const port = await devServer(t, target.port);
   const status = await get(port, '/_apps/code/invented-app/context', { origin: 'http://evil.invalid' });
   assert.equal(status, 403);
+  assert.deepEqual(target.received, []);
+});
+
+test('the target can tell a page from a service, and a mark that the client sent is dropped', async (t) => {
+  const target = await stubTarget(t);
+  const port = await devServer(t, target.port);
+  const path = '/_apps/code/invented-app/context';
+  assert.equal(await get(port, path, { 'sec-fetch-site': 'same-origin' }), 200);
+  assert.equal(await get(port, path, { origin: `http://127.0.0.1:${port}` }), 200);
+  assert.equal(await get(port, path, {}), 200);
+  assert.equal(await get(port, path, { [PAGE_HEADER]: '1' }), 200);
+  assert.deepEqual(target.received.map(fromPage), [true, true, false, false]);
+  assert.equal(target.received[3][PAGE_HEADER], undefined);
+});
+
+test('a mark of a page does not let a foreign page through', async (t) => {
+  const target = await stubTarget(t);
+  const port = await devServer(t, target.port);
+  const headers = { [PAGE_HEADER]: '1', origin: 'http://evil.invalid', 'sec-fetch-site': 'cross-site' };
+  assert.equal(await get(port, '/_apps/code/invented-app/context', headers), 403);
   assert.deepEqual(target.received, []);
 });

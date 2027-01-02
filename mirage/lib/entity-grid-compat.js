@@ -633,6 +633,8 @@
       box.className = 'notifications';
       host.prepend(box);
     }
+    // The platform stylesheet hides the box until a message shows it.
+    box.style.display = 'block';
     const alert = document.createElement('div');
     alert.className =
       kind === 'error'
@@ -920,10 +922,11 @@
       const group = document.createElement('div');
       group.className = `input-group ${this.bs5 ? 'float-start' : 'pull-left'} view-search entitylist-search`;
       group.setAttribute('role', 'none');
+      // The button's text is fixed: the label of the view's search action is not used.
       const results = resource('Search_Results', 'Search Results');
       group.innerHTML = this.bs5
         ? `<input placeholder="${esc(search.PlaceholderText || 'Search')}" title="${esc(search.TooltipText || '')}" aria-label="${esc(search.TooltipText || search.PlaceholderText || 'Search')}" class="query form-control" style="display: table-cell; width: 100%; font-size: 14px;"><div class="input-group-btn align-top" role="presentation" style="display: table-cell;"><button type="button" aria-label="${esc(results)}" title="${esc(results)}" class="btn btn-default" style="border-radius: 0px;"><span class="visually-hidden">${esc(results)}</span><span class="fa fa-search"></span></button></div>`
-        : `<input placeholder="${esc(search.PlaceholderText || 'Search')}" title="${esc(search.TooltipText || '')}" aria-label="${esc(search.TooltipText || search.PlaceholderText || 'Search')}" class="query form-control"><div class="input-group-btn" role="presentation"><button type="button" aria-label="${esc(results)}" title="${esc(results)}" class="btn btn-default btn-hg">${search.ButtonLabel || "<span class='sr-only'>Search Results</span><span class='fa fa-search'></span>"}</button></div>`;
+        : `<input placeholder="${esc(search.PlaceholderText || 'Search')}" title="${esc(search.TooltipText || '')}" aria-label="${esc(search.TooltipText || search.PlaceholderText || 'Search')}" class="query form-control"><div class="input-group-btn" role="presentation"><button type="button" aria-label="${esc(results)}" title="${esc(results)}" class="btn btn-default btn-hg"><span class="sr-only">${esc(results)}</span><span class="fa fa-search"></span></button></div>`;
       if (this.bs5) group.style.display = 'table';
       const input = group.querySelector('input');
       const searchValue = new URLSearchParams(location.search).get(search.SearchQueryStringParameterName || 'query');
@@ -1007,7 +1010,7 @@
           ['aria-atomic', 'true'],
           ['aria-relevant', 'additions text'],
           ['id', `SearchCountText${suffix}`],
-          ['class', 'visually-hidden'],
+          ['class', this.bs5 ? 'visually-hidden' : 'sr-only'],
         ])
           announcer.setAttribute(name, value);
       }
@@ -1156,7 +1159,9 @@
       const table = document.createElement('table');
       table.setAttribute('aria-relevant', 'additions');
       table.className = 'table';
-      for (const token of `${this.gridClass}${this.bs5 ? '' : ' table-fluid'}${this.selectMode !== 'None' ? ' table-hover' : ''}`.split(
+      // The grid's flag decides which of the two fits a narrow window, on both versions.
+      const fluid = this.element.dataset.mobileViewEnabled === 'true';
+      for (const token of `${this.gridClass}${fluid ? ' table-fluid' : ''}${this.selectMode !== 'None' ? ' table-hover' : ''}`.split(
         /\s+/,
       ))
         if (token) table.classList.add(token);
@@ -1175,7 +1180,7 @@
       for (const column of layout.Columns ?? []) row.append(this.renderColumnHeader(column, row, sortParts, layout));
       head.append(row);
       table.append(head, document.createElement('tbody'));
-      if (this.bs5) container.classList.add('table-responsive');
+      if (!fluid) container.classList.add('table-responsive');
       const hint =
         this.selectMode === 'Single'
           ? resource('Lookup_Modal_Single_Select_Hint', 'Choose one record and click Select to continue')
@@ -1502,7 +1507,6 @@
         else if (!tbody.isConnected) table.append(tbody);
       }
       tbody.setAttribute('style', '');
-      if (this.selectMode === 'Single' && !this.bs5) tbody.setAttribute('role', 'radiogroup');
       const { details, edit, disabled } = this.rowActionData(data);
       for (const record of data.Records ?? []) {
         this.renderRecord(record, tbody, disabled, details, edit);
@@ -1539,7 +1543,7 @@
         if (match) this.toggleRow(match, true);
       }
       // Dialog grids (lookup, associate) announce once loaded.
-      if (this.bs5 && this.dialog && this.config.Search?.Enabled) this.ensureAnnouncer();
+      if ((this.isLookup || (this.bs5 && this.dialog)) && this.config.Search?.Enabled) this.ensureAnnouncer();
       const announcer = this.element.querySelector(
         ":scope > .sr-only[id^='SearchCountText'], :scope > .visually-hidden[id^='SearchCountText']",
       );
@@ -1570,9 +1574,7 @@
     renderSelectCell(td, name) {
       td.dataset.th = 'Select';
       td.setAttribute('aria-label', '');
-      td.innerHTML = this.bs5
-        ? `<span class="fa fa-fw" role="checkbox" aria-label="Select or deselect the row ${esc(name)}" title="Checkbox" tabindex="0" aria-checked="false"></span>`
-        : `<span class="fa fa-fw" role="checkbox" aria-label="${esc(name)}" title="${esc(name)}" tabindex="0" aria-checked="false"></span>`;
+      td.innerHTML = `<span class="fa fa-fw" role="checkbox" aria-label="Select or deselect the row ${esc(name)}" title="Checkbox" tabindex="0" aria-checked="false"></span>`;
       return td;
     }
 
@@ -1935,7 +1937,10 @@
       // Markup in the Confirmation of a workflow is markup in the dialog (recorded 2026-12-24, two runs). A script in it
       // is not recorded and never runs. Without a Confirmation the body stays as the last action left it (recorded for a
       // list with a WorkflowDialog, two runs).
-      if (body && action.Confirmation)
+      // The Delete dialog of a list whose settings give no question has an empty body, also when it opens (recorded
+      // 2027-01-01 and 02, two runs on each of two hosted sites).
+      const noQuestion = action.Type === ACTION.Delete && !body?.textContent.trim();
+      if (body && action.Confirmation && !noQuestion)
         body.innerHTML = action.Type === ACTION.Workflow ? richNoteHtml(action.Confirmation) : action.Confirmation;
       const shown = shownDialogTexts(action);
       if (shown) drawDialogTexts(modal, shown);
@@ -1957,11 +1962,7 @@
     }
 
     bindSelection(tr) {
-      if (!this.bs5) {
-        tr.tabIndex = 0;
-        tr.setAttribute('role', this.selectMode === 'Single' ? 'radio' : 'checkbox');
-        tr.setAttribute('aria-checked', 'false');
-      }
+      // The row itself has no role or state: its check box carries them (Bootstrap 3 recorded 2027-01-01).
       const toggle = (event) => {
         if (event.target.closest('a, button, input')) return;
         this.toggleRow(tr);
@@ -1986,7 +1987,6 @@
     setRowSelected(tr, selected) {
       tr.classList.toggle('selected', selected);
       tr.classList.toggle('info', selected);
-      if (!this.bs5) tr.setAttribute('aria-checked', selected ? 'true' : 'false');
       const box = tr.querySelector('td[data-th="Select"] span[role="checkbox"]');
       if (box) {
         box.classList.toggle('fa-check', selected);
@@ -2244,8 +2244,10 @@
         }
       }
     });
+    // Choosing a row enables Select and Remove value (recorded 2027-01-01); giving it up disables both, as the
+    // platform's script does.
     on(gridElement, 'selected', () => {
-      if (primary) primary.disabled = !grid.selectedRows().length;
+      for (const button of [primary, remove]) if (button) button.disabled = !grid.selectedRows().length;
     });
     on(gridElement, 'loaded', (event) => {
       if (event.target !== gridElement) return;
@@ -2832,7 +2834,8 @@
       // Every successful control posts, empty text boxes and selects included (metaFilter "0=&1=1&8=").
       parameters.append(input.name, input.value);
     }
-    const serialized = parameters.toString();
+    // A space goes out as %20, as recorded; a typed plus sign is %2B already.
+    const serialized = parameters.toString().replaceAll('+', '%20');
     const grid = list?.querySelector('.entity-grid');
     if (grid) {
       trigger(grid, 'metafilter', serialized);
@@ -3100,12 +3103,12 @@
     for (const element of document.querySelectorAll('.entity-grid')) {
       const grid = element.__ppEntityGrid;
       if (!grid?.enableActions) continue;
-      const open = [...element.children].filter(
-        (child) => child.matches('.modal-form') && child.classList.contains('in'),
-      );
+      // Only the sending frame's dialog closes. A late save can still refresh the grid after another dialog opens.
       const frames = [...element.querySelectorAll(':scope > .modal-form iframe')];
-      if (!open.length && !frames.some((frame) => frame.contentWindow === event.source)) continue;
-      for (const modal of open) hideModal(modal);
+      const sender = frames.find((frame) => frame.contentWindow === event.source);
+      if (!sender) continue;
+      const modal = sender.closest('.modal-form');
+      if (modal.matches('.in, .show')) hideModal(modal);
       trigger(element, 'refresh');
     }
   });

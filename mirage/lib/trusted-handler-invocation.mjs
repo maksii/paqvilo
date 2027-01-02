@@ -23,6 +23,7 @@ export async function invokeTrustedHandler(
 ) {
   const store = api.store;
   store?.ensureReadSnapshot?.();
+  store?.noteOutsideEffect?.({ projectCode: true });
   // Registry-only fixtures can invoke a data-only handler without a DataStore.
   const execution = pluginExecutionLifetime(store ?? {}, pluginInvocationDepth(store));
   const context = cloneStateData(information);

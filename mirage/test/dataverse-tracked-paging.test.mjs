@@ -10,7 +10,8 @@ const APP = '10000000-0000-4000-8000-0000000000d7';
 const SECRET = 'PAQVILO_TRACKED_PAGING_TEST_SECRET';
 const id = (n) => `20000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-// `seeded` rows come with the state and have no version, `versioned` ones bring the given version.
+// `seeded` rows have no version, as rows that something writes past the organization (start() takes the one they get there),
+// `versioned` ones bring the given version.
 function fixtureState({ seeded = 0, versioned = [] }) {
   const state = emptyState();
   const table = (name, extra = {}) => ({
@@ -53,6 +54,10 @@ function fixtureState({ seeded = 0, versioned = [] }) {
 
 async function start(t, rows) {
   const { api, store, token } = await signedInDataverse(t, { app: APP, secret: SECRET, state: fixtureState(rows) });
+  await store.transact(() => {
+    for (const table of ['x_item', 'x_part'])
+      for (const row of store.state.tables[table].slice(0, rows.seeded ?? 0)) delete row.versionnumber;
+  });
   const send = jsonRequests({ api, token });
   const written = async (...request) => {
     const answer = await send(...request);

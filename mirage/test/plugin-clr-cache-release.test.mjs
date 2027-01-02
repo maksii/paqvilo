@@ -610,6 +610,48 @@ test('a caller-mapped runtime is used as it is when a descriptor exists for its 
   }
 });
 
+// @test-kind contract: a backend created before its organization prepares described steps at once and judges the others once, when the registrations are known
+test('steps without a descriptor are judged when the registrations are known, and no step twice', async () => {
+  let known = false;
+  const [uploadedId, missingId, lateId] = [SECOND_STEP, 'missing-step', 'late-step'];
+  const clrStep = (id, extra) => ({ id, mode: 'clr', clrAvailable: false, ...extra });
+  const calls = [],
+    notes = [],
+    runtimes = new Map();
+  const backend = await createOrganizationBackend({
+    store: await new DataStore({ state: emptyState() }).init(),
+    // The organization shows the uploaded assembly of one step and the type of another, which its descriptor names.
+    items: () => [
+      clrStep(FIRST_STEP, { clrAvailable: true }),
+      clrStep(uploadedId, known ? { clrAvailable: true, uploadedAssemblyId: 'invented-assembly' } : {}),
+      clrStep(missingId),
+      clrStep(lateId, { clrAvailable: known }),
+    ],
+    runtimes,
+    descriptors: new Map([FIRST_STEP, lateId].map((id) => [id, { id }])),
+    prepareRuntime: async ({ id }) => {
+      calls.push(id);
+      throw new Error(`Invented failure of ${id}`);
+    },
+    registrationsKnown: () => known,
+    diagnostic: (note) => notes.push([note.code, note.stepId, note.message]),
+  });
+  const failed = (id, message) => ['PLUGIN_CLR_PREPARATION_FAILED', id, message];
+  const first = failed(FIRST_STEP, `Invented failure of ${FIRST_STEP}`);
+  assert.deepEqual(notes, [first], 'only the described step is tried before the organization exists');
+  known = true;
+  await backend.prepareSteps();
+  await backend.prepareSteps();
+  assert.deepEqual(notes, [
+    first,
+    failed(missingId, 'No exact trusted descriptor'),
+    failed(lateId, `Invented failure of ${lateId}`),
+  ]);
+  assert.deepEqual(calls, [FIRST_STEP, lateId]);
+  assert.equal(runtimes.size, 0);
+  await backend.close();
+});
+
 test(
   'a runtime still mapped under another id keeps its directory and pooled host until no entry holds it',
   { skip: CLR_SKIP },

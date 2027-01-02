@@ -504,7 +504,7 @@ test('the model and the Solution import keep a permission that a state holds as 
     presets: {},
     simulator: {},
     permissions: [
-      // As a state from an earlier release or a preset holds it, without the mark of the administration.
+      // As a preset holds it, without the mark of the administration.
       {
         ...base,
         id: 'account',
@@ -723,8 +723,8 @@ test('a preset with permissions and a reset replace the decisions behind another
   assert.deepEqual(await runtime.open(), ALL);
 });
 
-// @test-kind compatibility: earlier releases stored only the compiled permissions with the source `exported`
-test('a state of an earlier release without the kept rules opens as before', async (t) => {
+// @test-kind compatibility: a state file may leave a section out (mirage/docs/state-storage.md)
+test('a state without the kept rules opens with the permissions in it', async (t) => {
   const { directory, start } = await fixture(t);
   let runtime = await start({ permissionSource: 'exported' });
   await runtime.app.close();

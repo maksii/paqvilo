@@ -10,12 +10,18 @@ import { parseToolArgs } from './tool-options.mjs';
 import { assertToolOptions, toolArguments } from './tool-registry.mjs';
 import { createCapabilityRegistry } from './lib/capability-registry.mjs';
 import { chromium } from 'playwright-core';
-import { assertAcceptanceStep, validateAcceptanceFlows } from './lib/acceptance-flows.mjs';
+import { assertAcceptanceStep, assertRecordQuery, validateAcceptanceFlows } from './lib/acceptance-flows.mjs';
 import { failureUrl, loopback, LOOPBACK_HOSTS, safeMessage, safeUrl } from './lib/acceptance-evidence.mjs';
 import { BROWSER_HANG_GUARD_MS, windowsLaunchOptions } from './lib/browser-launch.mjs';
 import { editRichText, assertRichText } from './lib/richtext-actions.mjs';
-import { expectationReport, validateExpectedConsole, validateExpectedPageErrors } from './lib/expected-diagnostics.mjs';
+import { correctionsStamp } from './lib/corrections-report.mjs';
+import { correctionSwitch } from './lib/corrections-settings.mjs';
+import { flowExpectations, validateExpectedConsole, validateExpectedPageErrors } from './lib/expected-diagnostics.mjs';
+import { applySourceGuards } from './lib/source-guard.mjs';
 import { assertLocalRuntime } from './lib/local-runtime.mjs';
+import { requestReport, requestsText } from './lib/open-requests.mjs';
+import { coverageBetween } from './lib/page-coverage.mjs';
+import { matchesRecord } from './lib/record-match.mjs';
 import { navigationHolds } from './lib/navigation-holds.mjs';
 import { watchOpenedWindows } from './lib/opened-windows.mjs';
 import { createPageObserver, observedLists } from './lib/page-observer.mjs';
@@ -25,6 +31,53 @@ import { openBrowserWriteNet, connectCdpTransport } from './lib/browser-write-ne
 import { readJsonOption } from './lib/path-options.mjs';
 import { localUnreachable } from './lib/local-state-fetch.mjs';
 import { connectLoopbackBrowser } from './lib/live.mjs';
+
+function rowsMatching(rows, query) {
+  const invalid = 'readRows must return an array of records.';
+  if (!Array.isArray(rows)) throw new TypeError(invalid);
+  const matches = [];
+  // Not filter(), which passes over the holes of a sparse array.
+  for (const row of rows) {
+    if (row === null || typeof row !== 'object' || Array.isArray(row)) throw new TypeError(invalid);
+    if (matchesRecord(row, query)) matches.push(row);
+  }
+  return matches;
+}
+
+// A record or rememberRecord step reads once. A waitRecord step and a programmatic wait share one deadline,
+// including any in-flight read. A reader that honours the signal can also stop fetching further pages.
+async function matchingRecords(readRows, query, timeoutMs, pollMs = 100) {
+  const { entity, count = 1 } = query;
+  const deadline = Date.now() + timeoutMs;
+  const controller = new AbortController();
+  const timedOut = () => new Error(`Timed out reading ${entity} records after ${timeoutMs} ms.`);
+  let observed;
+  do {
+    const reading = Promise.resolve(readRows(entity, controller.signal));
+    const answer = timeoutMs ? await answerBy(reading, deadline) : { value: await reading };
+    if (answer.late || (timeoutMs && Date.now() > deadline)) {
+      controller.abort();
+      throw timedOut();
+    }
+    const matches = rowsMatching(answer.value, query);
+    if (timeoutMs && Date.now() > deadline) throw timedOut();
+    if (matches.length === count) return matches;
+    observed = matches.length;
+    const left = deadline - Date.now();
+    if (left <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(pollMs, left)));
+  } while (Date.now() < deadline);
+  throw new Error(`Expected ${count} matching ${entity} records, observed ${observed}.`);
+}
+
+/** Wait for the same rows as a waitRecord step, using the caller's table reader. */
+export async function waitForRecords(readRows, query) {
+  const call = 'waitForRecords(readRows, query)';
+  if (typeof readRows !== 'function') requiredArgument(call, 'a readRows function');
+  if (query === undefined) requiredArgument(call, 'a query with an entity');
+  assertRecordQuery(query);
+  return matchingRecords(readRows, query, query.timeoutMs ?? 15000, query.pollMs);
+}
 
 // Each run writes into its own folder under the output root; an existing run folder is never reused.
 const createRunDirectory = async (outputRoot, startedAt) => {
@@ -203,11 +256,19 @@ const locate = (page, target) => {
   if (target.text) return page.getByText(target.text, { exact: target.exact !== false });
   throw new Error('A flow action requires selector, role, label, or text.');
 };
-const expectedFields = (record, fields, contains) =>
-  Object.entries(fields ?? {}).every(([name, value]) => JSON.stringify(record[name]) === JSON.stringify(value)) &&
-  Object.entries(contains ?? {}).every(
-    ([name, value]) => typeof record[name] === 'string' && typeof value === 'string' && record[name].includes(value),
-  );
+
+// Rich text actions read the field in its form document. A FrameLocator locates elements but cannot evaluate there.
+async function richTextHost(page, surface) {
+  if (surface === page) return page;
+  const owner = await surface.owner().elementHandle();
+  try {
+    const frame = await owner.contentFrame();
+    if (!frame) throw new Error('The selected rich text form has no content frame.');
+    return frame;
+  } finally {
+    await owner.dispose();
+  }
+}
 
 /**
  * Reads GET /_sim/api/preflight of the local simulator, rebuilds its capability registry from the report's modules and
@@ -225,6 +286,14 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
   const registry = createCapabilityRegistry();
   registry.addAll(report.modules ?? []);
   return registry.assertExecutable(requires);
+}
+
+/** Refuses a runtime that applies other corrections than the run is about. */
+function assertCorrections(active, wanted) {
+  if (wanted === undefined || !active?.configured || active.apply === wanted) return;
+  throw new Error(
+    `The run needs a runtime with corrections: ${wanted}, and this one has ${active.apply}. Start it with --corrections ${wanted}, or select it in /_sim/ under Environment.`,
+  );
 }
 
 /** Run explicit actions against exported portal UI; record failures rather than converting partial flows into passes. */
@@ -251,6 +320,7 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     onNavigationHold = null,
     // Strict acceptance: capability ids or patterns (capability-registry.mjs globs) the flows need; with strict true the run
     // refuses before any browser starts when the simulator's preflight reports one below behaviour (CapabilityUnavailable).
+    // It also fails a run with an expected entry whose sourceGuard no longer holds.
     requires = null,
     strict = false,
     // Console messages the run expects, each { message, evidence, id? }: an exact console text the reference site
@@ -263,6 +333,12 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     // top-level page; and the evidence for the expectation. `flow` limits the entry to the flow of that name. A match
     // is reported under expectedPageErrors instead of failing its flow; an entry no flow matched fails the run.
     expectedPageErrors = [],
+    // The folders of the portal sources under test, where the sourceGuard of an expected entry looks for its defect
+    // (lib/source-guard.mjs). An entry whose defect is gone does not apply and is listed in allowancesNoLongerNeeded.
+    sourceRoots,
+    // The switch of the local corrections (all, faithful or none) that the runtime must have. A runtime without
+    // corrections has every value.
+    corrections,
     ...unknown
   } = requiredArgument('runAcceptance(options)', 'an options object with localUrl, outputDir and flows'),
 ) {
@@ -284,7 +360,10 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     'strict',
     'expectedConsole',
     'expectedPageErrors',
+    'sourceRoots',
+    'corrections',
   ]);
+  if (corrections !== undefined) correctionSwitch(corrections);
   if (!Number.isFinite(timeout) || timeout <= 0) throw new Error('timeout must be a positive finite number.');
   callerBrowser ??= null;
   if (callerBrowser) {
@@ -317,14 +396,15 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
   )
     throw new Error('Live comparison requires a credential-free HTTPS origin.');
   validateAcceptanceFlows(flows);
-  const expectedConsoleEntries = validateExpectedConsole(expectedConsole);
-  const expectedPageErrorEntries = validateExpectedPageErrors(expectedPageErrors);
+  validateExpectedConsole(expectedConsole);
+  validateExpectedPageErrors(expectedPageErrors);
+  const guarded = await applySourceGuards({ expectedConsole, expectedPageErrors }, sourceRoots);
   const startedAt = new Date();
   outputDir = await createRunDirectory(path.resolve(outputDir), startedAt);
   let observedIdentity;
-  const readState = async (full = false) => {
+  const readState = async (full = false, signal) => {
     const response = await fetch(new URL('/__sim/api/state' + (full ? '' : '?summary=1'), local.origin), {
-      signal: AbortSignal.timeout(timeout),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout),
     }).catch((error) => {
       throw localUnreachable(local.origin, error, timeout);
     });
@@ -333,30 +413,70 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     observedIdentity = state.status?.effectiveIdentity ?? state.config?.identity;
     return state;
   };
-  /** The request audit that shows which abandoned read the server completed; null when the runtime refuses it. */
-  const readAudit = async () => {
-    const response = await fetch(new URL('/__sim/api/audit/export', local.origin), {
+  /**
+   * The request audit that shows which abandoned read the server completed; null when the runtime refuses it, or has not
+   * sent it at `deadline`, where the wait that asks for it ends.
+   */
+  const readAudit = async (deadline = Infinity) => {
+    const left = deadline - Date.now();
+    if (left <= 0) return null;
+    try {
+      const response = await fetch(new URL('/__sim/api/audit/export', local.origin), {
+        signal: AbortSignal.timeout(Math.ceil(Math.min(timeout, left))),
+      });
+      return response.ok ? await response.json() : null;
+    } catch (error) {
+      if (left < timeout && error.name === 'TimeoutError') return null;
+      throw error;
+    }
+  };
+  /** What the runtime says of its open and last portal requests, or why it says nothing; null when it has no such list. */
+  const readRequests = async () => {
+    try {
+      const response = await fetch(new URL('/__sim/api/requests', local.origin), {
+        signal: AbortSignal.timeout(Math.min(timeout, REQUESTS_ANSWER_MS)),
+      });
+      return response.ok ? requestReport(await response.json()) : null;
+    } catch (error) {
+      return { error: `The runtime did not name its open requests: ${safeMessage(error.message)}` };
+    }
+  };
+  /** What the runtime has answered so far; null when it has no portal pages: a standalone runtime has no such route (404). */
+  const readCoverage = async () => {
+    const response = await fetch(new URL('/__sim/api/page-coverage', local.origin), {
       signal: AbortSignal.timeout(timeout),
+    }).catch((error) => {
+      throw localUnreachable(local.origin, error, timeout);
     });
-    return response.ok ? response.json() : null;
+    if (response.status === 404) return null;
+    if (!response.ok) throw new Error(`Page coverage returned HTTP ${response.status}`);
+    const report = await response.json().catch((error) => {
+      if (error.name !== 'SyntaxError') throw error;
+      return null;
+    });
+    if (report === null || typeof report !== 'object')
+      throw new Error(`Page coverage of ${local.origin} (/__sim/api/page-coverage) is not a JSON object`);
+    // A host that serves the state only answers every address with it.
+    return report.pages && report.templates ? report : null;
   };
   // The stored rows of one table, page by page. A record step polls only its table: a full state read serializes every
   // table, and polling it starves the runtime whose pages the flow is driving meanwhile. A host that serves the
   // state only (its answer carries no items) is read from its state's data.
-  const stateRows = async (entity) => (await readState(true)).data?.[entity] ?? [];
-  const readTableRows = async (entity) => {
+  const readTableRows = async (entity, signal) => {
     const rows = [];
     for (let page = 1, pageCount = 1; page <= pageCount; page++) {
       const url = new URL(`/__sim/api/records/${encodeURIComponent(entity)}`, local.origin);
       url.search = new URLSearchParams({ page: String(page), pageSize: '100' }).toString();
-      const response = await fetch(url, { signal: AbortSignal.timeout(timeout) }).catch((error) => {
-        throw localUnreachable(local.origin, error, timeout);
-      });
+      const response = await fetch(url, { signal: AbortSignal.any([signal, AbortSignal.timeout(timeout)]) }).catch(
+        (error) => {
+          throw localUnreachable(local.origin, error, timeout);
+        },
+      );
       // A table the runtime does not hold has no rows, as in the state's data.
       if (response.status === 404) return [];
       if (!response.ok) throw new Error(`Simulator records of ${entity} returned HTTP ${response.status}`);
       const body = await response.json().catch(() => null);
-      if (!Array.isArray(body?.items)) return stateRows(entity);
+      if (!Array.isArray(body?.items)) return (await readState(true, signal)).data?.[entity] ?? [];
       rows.push(...body.items);
       pageCount = body.pageCount;
     }
@@ -379,6 +499,9 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
   if (strict && requires?.length) await assertAcceptanceCapabilities({ localUrl: local.origin, requires, timeout });
   const state = await readState();
   requireLocal(state);
+  const applied = state.status?.corrections;
+  assertCorrections(applied, corrections);
+  const expected = flowExpectations(guarded.active, flows, applied?.applied);
   if (!state.status?.sourceFingerprint || !state.status?.implementationFingerprint)
     throw new Error('Acceptance requires the portal source and loaded mirage implementation fingerprints.');
   const result = {
@@ -387,10 +510,12 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
     passed: false,
     sourceFingerprint: state.status?.sourceFingerprint,
     implementationFingerprint: state.status?.implementationFingerprint,
+    ...(applied ? { corrections: correctionsStamp(applied) } : {}),
     activeConfigurationPreset: state.status?.activeConfigurationPreset ?? state.config?.activeExperiment ?? null,
     viewport: { width: 1440, height: 1000 },
     flows: [],
   };
+  const coverageBefore = await readCoverage();
   let ownedBrowser, attachedBrowser, blockingProxy, localContext, downloadsEnded;
   try {
     // Local flows reach only loopback: every other request goes to a local proxy that refuses
@@ -635,15 +760,13 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
           else if (step.action === 'type') {
             await target().fill('');
             await target().pressSequentially(step.value);
-          } else if (step.action === 'richtext')
-            await editRichText(page, step.field, step.value, {
-              mode: step.mode ?? 'native',
-            });
-          else if (step.action === 'richtextText')
-            await assertRichText(page, step.field, step.value, {
-              mode: step.mode ?? 'native',
-            });
-          else if (step.action === 'select') await target().selectOption(step.value);
+          } else if (step.action === 'richtext' || step.action === 'richtextText') {
+            const host = await richTextHost(page, surface);
+            const options = { mode: step.mode ?? 'native' };
+            const text = String(step.value);
+            if (step.action === 'richtext') entry.richTextMode = await editRichText(host, step.field, text, options);
+            else await assertRichText(host, step.field, text, options);
+          } else if (step.action === 'select') await target().selectOption(step.value);
           else if (step.action === 'check') await target().setChecked(step.checked !== false);
           else if (step.action === 'visible')
             await target().waitFor({
@@ -732,21 +855,13 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
             await page.locator('#confirm').getByRole('button', { name: 'Apply preset', exact: true }).click();
             await page.locator('#confirm').waitFor({ state: 'hidden' });
           } else if (['record', 'rememberRecord', 'waitRecord'].includes(step.action)) {
-            let matches;
             const current = await readState();
             requireLocal(current);
-            const deadline = Date.now() + (step.action === 'waitRecord' ? limits.actionTimeout : 0);
-            for (;;) {
-              matches = (await readTableRows(step.entity)).filter((record) =>
-                expectedFields(record, step.fields, step.contains),
-              );
-              if (matches.length === (step.count ?? 1) || Date.now() >= deadline) break;
-              await new Promise((resolve) => setTimeout(resolve, 100));
-            }
-            if (matches.length !== (step.count ?? 1))
-              throw new Error(
-                `Expected ${step.count ?? 1} matching ${step.entity} records, observed ${matches.length}.`,
-              );
+            const matches = await matchingRecords(
+              readTableRows,
+              step,
+              step.action === 'waitRecord' ? limits.actionTimeout : 0,
+            );
             if (step.variable) variables[step.variable] = matches[0][step.idColumn ?? (await idColumnOf(step.entity))];
             entry.matchCount = matches.length;
           } else if (step.action === 'screenshot') await capture(step.name ?? String(stepIndex + 1));
@@ -768,12 +883,10 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
         )
           throw new Error('Sign-in or origin redirect was observed.');
         const rules = {
-          expectedConsole: expectedConsoleEntries,
-          expectedPageErrors: expectedPageErrorEntries,
+          ...(isLive ? expected.live : expected.local),
           flow: flow.name,
           allowedHttpStatuses: flow.allowedHttpStatuses ?? [],
           networkBaseline: nativeNetworkBaseline,
-          pageReloads: flow.allowQuickViewReloads === true,
         };
         const { failures } = await observer.classify(observation, rules);
         if (windows?.any()) {
@@ -792,6 +905,13 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       } catch (error) {
         observation.error = safeMessage(error.message);
         observation.pendingRequests = observer.pendingRequests();
+        if (!isLive && (observer.active().length || windows?.active().length)) {
+          const requests = await readRequests();
+          if (requests) {
+            observation.runtimeRequests = requests;
+            observation.error += ` ${requests.error ?? requestsText(requests)}`;
+          }
+        }
         // The failure evidence has the flow's budget: the failed step's own deadline is spent, often by that failure.
         limits.actionTimeout = timeout;
         page.setDefaultTimeout(timeout);
@@ -831,17 +951,21 @@ export async function assertAcceptanceCapabilities({ localUrl, requires = [], ti
       }
     }
     const final = await readState();
+    const coverage = coverageBefore && (await readCoverage());
+    if (coverage) result.pageCoverage = coverageBetween(coverageBefore, coverage);
     result.sourceFingerprintAfter = final.status?.sourceFingerprint;
     result.sourceChanged = result.sourceFingerprint !== result.sourceFingerprintAfter;
     result.implementationFingerprintAfter = final.status?.implementationFingerprint;
     result.implementationChanged = result.implementationFingerprint !== result.implementationFingerprintAfter;
-    Object.assign(result, expectationReport(expectedConsoleEntries, expectedPageErrorEntries));
+    Object.assign(result, expected.report());
+    if (guarded.unneeded.length) result.allowancesNoLongerNeeded = guarded.unneeded;
     result.passed =
       !result.sourceChanged &&
       !result.implementationChanged &&
       result.flows.every((flow) => flow.passed) &&
       !result.unmatchedExpectedConsole?.length &&
-      !result.unmatchedExpectedPageErrors?.length;
+      !result.unmatchedExpectedPageErrors?.length &&
+      !(strict && guarded.unneeded.length);
   } catch (error) {
     result.error = safeMessage(error.message);
   } finally {
@@ -871,6 +995,9 @@ async function committedDocumentStatus(page) {
     .catch(() => undefined);
   return status || undefined;
 }
+
+// How long a runtime gets to name its open requests after a step has failed.
+const REQUESTS_ANSWER_MS = 5000;
 
 function throwIfActiveRequests(active) {
   if (active().length)

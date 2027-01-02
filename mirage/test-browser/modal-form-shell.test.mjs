@@ -117,6 +117,34 @@ test('a modal frame without a form lets the signed-in host mount authored contro
   assert.equal(ordering?.ordering, 'jquery-ready', 'the iframe load releases after ready handlers under the site CSP');
 });
 
+// @test-kind contract: page script that builds the dialog address from location.hostname leaves the local port out; the frame still loads the local modal document, with and without a query
+test('a modal frame addressed by host name without the port loads the local document', async (t) => {
+  const browser = ownedClose(t, await chromium.launch(browserLaunchOptions({ headless: true })));
+  const app = await fixture(t);
+  const context = await browser.newContext();
+  await signInContext(context, app, 'editor', { roles: ['Editor'] });
+  const page = await context.newPage();
+  await page.goto(app.url);
+  const mount = (suffix) =>
+    page.evaluate(
+      ([root, suffix]) =>
+        new Promise((resolve) => {
+          const { jQuery, location } = window;
+          const frame = jQuery('<iframe>').appendTo('body');
+          frame.on('load', () => {
+            const content = frame.contents().find('.container#content-container');
+            content.append('<p>Mounted</p>');
+            resolve([frame[0].contentWindow.location.port === location.port, content.find('> p').text()]);
+          });
+          frame.attr('src', `${location.protocol}//${location.hostname}${root}/${suffix}`);
+        }),
+      [modalRoot, suffix],
+    );
+  assert.deepEqual(await mount(zeroWebsite), [true, 'Mounted']);
+  const query = '?id=widget&rack=second&page=compare&tone=plain';
+  assert.deepEqual(await mount(`${zeroWebsite}/${query}`), [true, 'Mounted']);
+});
+
 test('modal shell admission preserves form lookup and record permissions', async (t) => {
   const app = await fixture(t, {
     requestValidation: 'aspnet-query',
@@ -197,17 +225,10 @@ test('the shell accepts either website ID and an optional query', async (t) => {
 
 // @test-kind observation: a hosted site answered 200 with the same form for zero, exported, random and
 // non-GUID website segments and 404 without a segment, and the empty document signed in and signed out; invented site.
-test('the modal route ignores the website segment value but still needs one, whatever the former settings say', async (t) => {
-  const former = await fixture(t, {
-    modalFormShell: 'signed-in-zero-website',
-    modalFormWebsite: 'exported-or-zero',
-    evidence: 'Invented former configuration',
-  });
+test('the modal route ignores the website segment value but still needs one', async (t) => {
   const app = await fixture(t);
   const editor = (target) => signInHeaders(target, 'editor', { roles: ['Editor'] });
   const otherSite = `${modalRoot}/other-site/`;
-  assert.equal((await fetch(`${former.url}${otherSite}?${formQuery}`, { headers: editor(former) })).status, 200);
-  assert.equal((await fetch(`${former.url}${otherSite}`)).status, 200);
   for (const segment of ['other-site', '12345678-1234-4234-8234-123456789abc', zeroWebsite, 'widget-site']) {
     const form = await fetch(`${app.url}${modalRoot}/${segment}/?${formQuery}`, { headers: editor(app) });
     assert.equal(form.status, 200, segment);

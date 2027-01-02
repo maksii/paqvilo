@@ -378,20 +378,17 @@ function matchProfiles(sessions, sites, live) {
   return sessions;
 }
 
-// An older owned preview has no recorded flags. Its startup receipt still names the profile.
+// A preview that recorded no flags is refused at its restart (server.mjs).
 // A selected port is an explicit CLI override, never the transient port a listener bound.
-function restartSettings(session) {
-  if (!session.owned) return {};
-  const recorded = session.setupLaunchFlags;
-  const startupProfileName =
-    recorded?.startupProfileName ?? session.runtime?.startupPreset?.profile ?? session.runtime?.running?.profile;
-  if (!recorded && !startupProfileName) return {};
+function restartSettings({ owned, setupLaunchFlags: recorded }) {
+  if (!owned || !recorded) return {};
+  const { startupProfileName, launchPortals, dataverseEnabled, dataversePort } = recorded;
   return {
     setupLaunchFlags: {
       ...(startupProfileName && { startupProfileName }),
-      ...(recorded?.launchPortals === 'selected' && { launchPortals: 'selected' }),
-      ...(recorded?.dataverseEnabled && { dataverseEnabled: true }),
-      ...(recorded?.dataversePort !== undefined && { dataversePort: recorded.dataversePort }),
+      ...(launchPortals === 'selected' && { launchPortals }),
+      ...(dataverseEnabled && { dataverseEnabled: true }),
+      ...(dataversePort !== undefined && { dataversePort }),
     },
   };
 }

@@ -115,6 +115,12 @@ export function clrToolchain({ platform = process.platform, env = process.env, f
   return dotnetToolchain({ platform, env, folders });
 }
 
+/**
+ * The file the host compiles to. dotnet loads a .dll, so it leaves no program on disk; only the .NET Framework host runs
+ * by itself and has to be an .exe.
+ */
+export const clrHostFileName = (kind) => `paqvilo-plugin-host.${kind === 'netfx' ? 'exe' : 'dll'}`;
+
 /** A .NET SDK of major version DOTNET_MIN_MAJOR or later on any platform, or null. */
 export function dotnetToolchain({ platform = process.platform, env = process.env, folders } = {}) {
   const found = findDotnet(env, folders ?? dotnetFolders(env, platform), platform);
@@ -130,6 +136,9 @@ export function dotnetToolchain({ platform = process.platform, env = process.env
     launcher: found.command,
   };
 }
+
+/** What to do when dotnetToolchain finds nothing. */
+export const NO_DOTNET_SDK = `No .NET SDK ${DOTNET_MIN_MAJOR} or later was found. Install one, or set DOTNET_ROOT to the folder that has it.`;
 
 /**
  * Removes what an ended .NET host left in its temporary folder. At start the runtime creates two debugger pipes and a

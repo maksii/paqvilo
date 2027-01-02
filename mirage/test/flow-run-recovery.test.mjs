@@ -227,6 +227,26 @@ for (const secure of [false, true])
     assert.equal(second.store.state.simulator.flowRuns[runId].answer, undefined);
   });
 
+test('a parent resumes with the status of a child whose row was edited to an end, without an answer', async (t) => {
+  const flows = {
+    [FLOW]: {
+      triggers: manual,
+      actions: { Call: child(), Tell: note("@outputs('Call')?['error']?['code']", after('Call', 'Failed')) },
+    },
+    [CHILD]: { triggers: manual, actions: { Pause: pause(1), Done: reply(after('Pause')) } },
+  };
+  const first = await boot(t, flows);
+  const { runId } = await first.start();
+  const [{ id: childId }] = first.runs.list({ processId: CHILD });
+  await first.store.update('flowrun', childId, { status: 'Failed', errorcode: 'InventedEnd' }, { admin: true });
+  first.close();
+  assert.equal(first.store.state.simulator.flowRuns[runId].answer, undefined);
+
+  const second = await boot(t, flows, { state: first.saved() });
+  await second.scheduler.advance(0);
+  assert.deepEqual([second.runs.get(runId).status, second.noted], ['Succeeded', ['InventedEnd']]);
+});
+
 test('a run resumes with the approval that was answered before the restart', async (t) => {
   const flows = {
     [FLOW]: {

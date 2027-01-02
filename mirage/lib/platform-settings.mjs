@@ -2,7 +2,6 @@ import { organizationRecord } from './organization-context.mjs';
 import { DataError } from './data-error.mjs';
 import { requiresWindow } from './dataverse-standard.mjs';
 import { parseDateValue } from './dataverse-values.mjs';
-import { withoutEvidence } from './merge-settings.mjs';
 import { organizationXmlSetting } from './organization-settings.mjs';
 import { PLATFORM_SETTINGS, validatePlatformOverrides } from './platform-setting-definitions.mjs';
 
@@ -23,9 +22,7 @@ export const wrongOrganizationSetting = (settings) =>
 
 export function platformSettingEntries(state) {
   const overrides = validatePlatformOverrides(state.simulator?.platformOverrides);
-  // A state that an earlier version saved can still have the text.
-  const configured = withoutEvidence(state.simulator?.platformDefaults ?? {});
-  validatePlatformOverrides(configured);
+  const configured = validatePlatformOverrides(state.simulator?.platformDefaults);
   const org = organizationRecord(state) ?? {};
   const orgValue = (d) => {
     const text = d.orgDbOrgSetting ? organizationXmlSetting(state, d.key) : undefined;

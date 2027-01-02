@@ -1,13 +1,16 @@
 // The parts of the bootstrap report every runtime kind has (tables, plug-in assemblies and steps, local data sizes,
 // findings) and the report of a standalone runtime, which has no portal sections. Building and printing stay separate.
+import { evaluateConfiguredRoles } from './corrections-roles.mjs';
 import fs from 'node:fs/promises';
 import { NO_SOLUTIONS } from './capability-report.mjs';
 import { initialOrganizationState } from './organization-bootstrap.mjs';
 import {
   deploymentProfilesSummary,
-  loadDeploymentProfiles,
+  loadPortalProfile,
   resolveDeploymentProfiles,
+  withCorrectedVariables,
 } from './deployment-profiles.mjs';
+import { correctionFindings, correctionsReport } from './corrections-report.mjs';
 import { isPluginBuildFinding, pluginBuildFindings } from './plugin-readiness.mjs';
 import {
   pluginStepRows,
@@ -16,6 +19,7 @@ import {
   withStepsNotRun,
   withStepVerdicts,
 } from './plugin-step-report.mjs';
+import { observedConfig, observedForProfile } from './project-settings.mjs';
 import { loadOrganizationSources } from './solution-runtime-source.mjs';
 import { tableFields } from './solution-fields.mjs';
 import { StateStorage } from './state-storage.mjs';
@@ -217,8 +221,11 @@ function pluginLines(report) {
   return [
     `Plug-ins: ${assemblies.length} assemblies, ${steps.length} steps (${pairs(report.summary.pluginSteps) || 'none'})`,
     ...steps
-      .filter((step) => step.status !== 'satisfied')
-      .map((step) => `  ${step.status} ${step.name ?? step.id}${step.message ? ' - ' + step.message : ''}`),
+      .filter((step) => step.status !== 'satisfied' || step.message)
+      .map(
+        (step) =>
+          `  ${step.cases ? 'by record' : step.status} ${step.name ?? step.id}${step.message ? ' - ' + step.message : ''}`,
+      ),
   ];
 }
 
@@ -283,7 +290,7 @@ export const formatSummary = ({ inputs, summary, findingSummary: found }) =>
 export async function standaloneReport(inputs, { allFields = false } = {}) {
   const phases = reportPhases();
   const profileConfig = resolveDeploymentProfiles(inputs.deploymentProfiles, inputs.host.projectRoot);
-  const profile = await loadDeploymentProfiles(profileConfig);
+  const loadedProfile = await loadPortalProfile({ ...inputs, deploymentProfiles: profileConfig });
   phases.end('configurationMs');
   const sources = await loadOrganizationSources({
     solutionRoots: inputs.solutionRoots,
@@ -295,9 +302,20 @@ export async function standaloneReport(inputs, { allFields = false } = {}) {
     pluginAssemblyBuilds: inputs.pluginAssemblyBuilds,
     pluginAssemblySources: inputs.pluginAssemblySources,
     selectedPluginRoot: inputs.selectedPluginRoot,
+    profiles: loadedProfile,
+    observed: observedForProfile(
+      observedConfig(inputs.observed, 'observed', { deploymentProfiles: profileConfig }),
+      profileConfig,
+      loadedProfile.profile,
+    ),
   });
   phases.end('solutionsMs');
   const { schema, solutionData } = sources;
+  const profile = evaluateConfiguredRoles(
+    withCorrectedVariables(loadedProfile, solutionData.environmentVariables),
+    inputs.host.dataverse,
+  );
+  const corrections = correctionsReport(profile);
   const { state } = initialOrganizationState({
     solutionData,
     environmentVariables: { ...profile.environmentVariables, ...inputs.environmentVariables },
@@ -315,6 +333,7 @@ export async function standaloneReport(inputs, { allFields = false } = {}) {
     configuration: [
       ...(inputs.diagnostics ?? []),
       ...(profile.diagnostics ?? []),
+      ...correctionFindings(corrections),
       ...(inputs.solutionRoots?.length ? [] : [NO_SOLUTIONS]),
     ],
     solution: schema.diagnostics,
@@ -329,6 +348,7 @@ export async function standaloneReport(inputs, { allFields = false } = {}) {
       runtime: inputs.runtime,
       configFile: inputs.configFile ?? null,
       profileSelection: deploymentProfilesSummary(profileConfig, profile),
+      ...(corrections.configured ? { corrections } : {}),
       solutionRoots: inputs.solutionRoots,
       ...(inputs.sourceSelection ? { sourceSelection: inputs.sourceSelection } : {}),
       ...(sources.metadata.plugins.selectedBuilds ? { pluginBuilds: sources.metadata.plugins.selectedBuilds } : {}),

@@ -23,14 +23,24 @@ export const flowValueText = (value) => {
   if (typeof value === 'string') return value;
   return stringifyExactJson(value);
 };
+/** The items that a list may have in a run, when its host sets no other limit. */
+export const LOCAL_ITERATIONS = 100;
+/** Refuses a list of more items than the action `type` goes through locally. */
+export function assertIterations(type, length, limit) {
+  if (length <= limit) return;
+  const message =
+    type === 'Foreach'
+      ? 'Foreach requires an array within the iteration limit.'
+      : `${type} 'from' exceeds the local iteration limit.`;
+  fail(message, 501, 'LocalFlowUnsupported');
+}
 const array = (value, ctx, type) => {
   if (!Array.isArray(value)) {
     if (type === 'Join') throw joinFailure(ctx.name, value);
     if (type === 'Query') fail("Query requires a 'from' array.");
     throw fromFailure(type.toLowerCase(), value);
   }
-  if (value.length > ctx.maxIterations)
-    fail(`${type} 'from' exceeds the local iteration limit.`, 501, 'LocalFlowUnsupported');
+  assertIterations(type, value.length, ctx.maxIterations);
   return value;
 };
 // ---- The tables of a Table action (recorded 2026-12-24, two runs). A yes/no value is recorded for CSV; HTML writes it the same.

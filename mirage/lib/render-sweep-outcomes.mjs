@@ -9,9 +9,30 @@ import { INVOCATION_FAILED, isReadLimit } from './permission-limit.mjs';
 
 /** How a swept request can fail; an expectation names one or more of these. */
 const SWEEP_OUTCOMES = ['liquid-error', 'server-error', 'request-failed', 'injected', 'invalid-json', 'expectation'];
+/**
+ * The answer class of a request (render-sweep-classes.mjs) with the failures that belong to it: an entry or a case that
+ * expects the class expects these too.
+ */
+const CLASS_FAILURES = {
+  document: [],
+  fragment: [],
+  json: [],
+  empty: [],
+  'needs-input': ['liquid-error', 'invalid-json'],
+  redirect: [],
+  'sign-in': [],
+  'access-denied': [],
+  'not-found': [],
+  'http-error': [],
+  'liquid-error': ['liquid-error'],
+  'invalid-json': ['invalid-json'],
+  'server-error': ['server-error'],
+  'request-failed': ['request-failed'],
+};
+const ANSWER_CLASSES = Object.keys(CLASS_FAILURES);
 const CASE_KEYS = ['route', 'query', 'role', 'expect'];
-const EXPECT_KEYS = ['status', 'contains', 'notContains'];
-const ENTRY_KEYS = ['route', 'query', 'persona', 'outcome', 'message', 'unsupported', 'reason'];
+const EXPECT_KEYS = ['status', 'class', 'contains', 'notContains'];
+const ENTRY_KEYS = ['route', 'query', 'persona', 'outcome', 'class', 'message', 'unsupported', 'reason'];
 
 const object = (value) => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 // eslint-disable-next-line no-control-regex -- A control byte in a request path or query is refused.
@@ -65,6 +86,13 @@ function queryOf(value, label) {
   return new URLSearchParams(pairs).toString();
 }
 
+function classesOf(value, label) {
+  const classes = texts(value);
+  if (!classes.length || !classes.every((name) => ANSWER_CLASSES.includes(name)))
+    fail(`${label}.class`, `must be one or a list of ${ANSWER_CLASSES.join(', ')}.`);
+  return classes;
+}
+
 function expectOf(value, label) {
   if (value === undefined) return {};
   const expect = typeof value === 'number' ? { status: value } : value;
@@ -72,6 +100,7 @@ function expectOf(value, label) {
   const { status } = expect;
   if (status !== undefined && !(Number.isInteger(status) && status >= 100 && status <= 599))
     fail(`${label}.expect.status`, 'must be an HTTP status from 100 to 599.');
+  if (expect.class !== undefined) classesOf(expect.class, `${label}.expect`);
   for (const key of ['contains', 'notContains'])
     if (expect[key] !== undefined && !textList(expect[key])) fail(`${label}.expect.${key}`, 'must be text or a list.');
   return expect;
@@ -93,10 +122,25 @@ export async function loadSweepCases(file) {
   });
 }
 
+/** An entry that pins the answer class of its page. The most specific one decides for a request. */
+function pinOf(row, label) {
+  if (row.route === undefined || row.outcome !== undefined || row.message !== undefined)
+    fail(label, 'with "class" pins what a "route" answers and takes no outcome or message.');
+  if (row.persona !== undefined && !text(row.persona)) fail(`${label}.persona`, 'must be text.');
+  return {
+    route: routeOf(row.route, label),
+    query: row.query === undefined ? null : queryOf(row.query, label),
+    persona: row.persona ?? null,
+    classes: classesOf(row.class, label),
+    reason: row.reason ?? null,
+  };
+}
+
 function expectationOf(row, label) {
   knownKeys(row, ENTRY_KEYS, label);
+  if (row.class !== undefined && row.unsupported === undefined) return pinOf(row, label);
   if (row.unsupported !== undefined) {
-    if (!text(row.unsupported) || ['route', 'outcome'].some((key) => row[key] !== undefined))
+    if (!text(row.unsupported) || ['route', 'outcome', 'class'].some((key) => row[key] !== undefined))
       fail(label, 'with "unsupported" names one Liquid construct and takes no route or outcome.');
     return { unsupported: row.unsupported, reason: row.reason ?? null };
   }
@@ -126,10 +170,12 @@ export async function loadSweepExpectations(file) {
 }
 
 /** What a response does not meet of a case's `expect`, as one line each. */
-export function unmetExpectations(expect, { status, body }) {
+export function unmetExpectations(expect, { status, body, class: answered }) {
   const unmet = [];
   if (expect.status !== undefined && status !== expect.status)
     unmet.push(`status ${status}, expected ${expect.status}`);
+  if (expect.class !== undefined && !texts(expect.class).includes(answered))
+    unmet.push(`answer ${answered}, expected ${texts(expect.class).join(' or ')}`);
   for (const wanted of texts(expect.contains ?? []))
     if (!body.includes(wanted)) unmet.push(`body lacks ${JSON.stringify(wanted)}`);
   for (const refused of texts(expect.notContains ?? []))
@@ -137,8 +183,13 @@ export function unmetExpectations(expect, { status, body }) {
   return unmet;
 }
 
-/** The failures of one result. A 5xx status that the case expects is not a server error. */
+/** The failures of one result. A 5xx status or an answer class that the case expects is not a failure. */
 export function resultOutcomes(result) {
+  const expected = texts(result.expect?.class ?? []).includes(result.class) ? CLASS_FAILURES[result.class] : [];
+  return failuresOf(result).filter((outcome) => !expected.includes(outcome));
+}
+
+function failuresOf(result) {
   const outcomes = [];
   if (result.failure) outcomes.push('request-failed');
   if (result.status >= 500 && result.status !== result.expect?.status) outcomes.push('server-error');
@@ -178,6 +229,7 @@ function observations(runs) {
       ...splitUrl(result.url),
       url: result.url,
       persona: result.role ?? run.persona,
+      class: result.class,
       outcomes: resultOutcomes(result),
       errors: liquidErrorTexts(result),
     })),
@@ -218,13 +270,34 @@ const ERROR_PREFIX = /^Liquid (?:syntax )?error: (?=.)/;
 
 /** The entries that make a failure known. Each Liquid error of a request must be named by one of them. */
 function covering(entries, seen, outcome) {
-  const addressed = entries.filter(
-    (entry) => !entry.unsupported && entry.outcomes.includes(outcome) && addresses(entry, seen),
-  );
+  const pin = pinFor(entries, seen);
+  if (pin?.classes.includes(seen.class) && CLASS_FAILURES[seen.class].includes(outcome)) return [pin];
+  const addressed = entries.filter((entry) => entry.outcomes?.includes(outcome) && addresses(entry, seen));
   if (outcome !== 'liquid-error') return addressed;
   const names = (entry, error) => !entry.message || error.includes(entry.message.replace(ERROR_PREFIX, ''));
   if (!seen.errors.every((error) => addressed.some((entry) => names(entry, error)))) return [];
   return addressed.filter((entry) => seen.errors.some((error) => names(entry, error)));
+}
+
+// A route without "*" says more than any query, and a query more than a persona.
+const precision = (entry) =>
+  (entry.route.includes('*') ? 0 : 4) + (entry.query === null ? 0 : 2) + (entry.persona ? 1 : 0);
+
+/** The entry that pins the class of a request: the most specific one, and of equals the first. */
+function pinFor(entries, seen) {
+  let found = null;
+  for (const entry of entries)
+    if (entry.classes && addresses(entry, seen) && (!found || precision(entry) > precision(found))) found = entry;
+  return found;
+}
+
+/** The requests whose answer has another class than their pin says. */
+function changedClasses(entries, seen) {
+  return seen.flatMap((request) => {
+    const pin = pinFor(entries, request);
+    if (!pin || pin.classes.includes(request.class)) return [];
+    return [{ url: request.url, persona: request.persona, was: pin.classes.join(' or '), now: request.class }];
+  });
 }
 
 /** Sorts each observed failure into the known (listed) and the unexpected ones; returns which entries matched. */
@@ -245,7 +318,7 @@ function sortFailures(entries, seen, result) {
 
 /** A shared entry is stale when no page it addresses fails that way any more, whoever requested it. */
 function checkShared(entry, index, { matched, leftOut, ran }, result) {
-  const excluded = leftOut(entry) || Boolean(entry.persona && !ran.some((persona) => same(persona, entry.persona)));
+  const excluded = leftOut(entry) || personaLeftOut(entry, ran);
   for (const outcome of entry.outcomes)
     if (!matched.has(`${index}|${outcome}`))
       (excluded ? result.notChecked : result.stale).push({
@@ -255,13 +328,22 @@ function checkShared(entry, index, { matched, leftOut, ran }, result) {
       });
 }
 
+const personaLeftOut = (entry, ran) => Boolean(entry.persona && !ran.some((persona) => same(persona, entry.persona)));
+
+/** A pin is stale when nothing requests its page any more. */
+function checkPin(entry, { seen, leftOut, ran }, result) {
+  if (seen.some((request) => addresses(entry, request))) return;
+  const excluded = personaLeftOut(entry, ran) || leftOut(entry);
+  (excluded ? result.notChecked : result.stale).push({ ...described(entry), problem: 'not requested' });
+}
+
 /** An entry is stale when a persona that requested its page no longer shows the listed failure. */
 function checkEntry(entry, index, context, result) {
   if (shared(entry)) return checkShared(entry, index, context, result);
   const { seen, matched, leftOut, ran } = context;
   const requests = seen.filter((request) => addresses(entry, request));
   if (!requests.length) {
-    const excluded = (entry.persona && !ran.some((persona) => same(persona, entry.persona))) || leftOut(entry);
+    const excluded = personaLeftOut(entry, ran) || leftOut(entry);
     (excluded ? result.notChecked : result.stale).push({ ...described(entry), problem: 'not requested' });
     return;
   }
@@ -278,20 +360,22 @@ const described = (entry) =>
         ...(entry.route === null ? { message: entry.message } : { route: entry.route }),
         ...(entry.query === null ? {} : { query: entry.query }),
         ...(entry.persona ? { persona: entry.persona } : {}),
-        outcome: entry.outcomes.join(', '),
+        ...(entry.classes ? { class: entry.classes.join(', ') } : { outcome: entry.outcomes.join(', ') }),
       };
 
 /**
  * Compare a sweep with its baseline. `narrowed` says that this sweep requested only some of the pages, `skipped` lists
  * the unpublished pages it left out: a listed failure of such a page is not stale. `ran` lists the personas and case
- * roles it used, `unsupported` the constructs of the inventory.
+ * roles it used, `unsupported` the constructs of the inventory. `changed` is there when an entry pins a class.
  */
 export function compareBaseline(entries, { runs, ran, narrowed = false, skipped = [], unsupported }) {
   const leftOut = (entry) => narrowed || skipped.some((url) => coversPage(entry, url));
   const result = { known: [], unexpected: [], stale: [], notChecked: [] };
   const seen = observations(runs);
+  if (entries.some((entry) => entry.classes)) result.changed = changedClasses(entries, seen);
   const matched = sortFailures(entries, seen, result);
   entries.forEach((entry, index) => {
+    if (entry.classes) return checkPin(entry, { seen, leftOut, ran }, result);
     if (!entry.unsupported) return checkEntry(entry, index, { seen, matched, leftOut, ran }, result);
     if (!unsupported.includes(entry.unsupported))
       result.stale.push({ ...described(entry), problem: 'no longer unsupported' });
@@ -309,6 +393,8 @@ const baselineLine = (row) =>
     row.query ? `?${row.query}` : '',
     row.persona ? ` (${row.persona})` : '',
     row.outcome && !row.unsupported ? `: ${row.outcome}` : '',
+    row.class ? `: ${row.class}` : '',
+    row.was ? `: was ${row.was}, now ${row.now}` : '',
     row.problem ? `, ${row.problem}` : '',
   ].join('');
 
@@ -321,6 +407,7 @@ export function baselineLines(baseline) {
   return [
     `-- baseline ${baseline.file}`,
     `Known failures: ${baseline.known.length}`,
+    ...(baseline.changed ? section('Changed answers', baseline.changed) : []),
     ...section('New failures', baseline.unexpected),
     ...section('Stale expectations', baseline.stale),
     ...section('Expectations not checked by this selection', baseline.notChecked),

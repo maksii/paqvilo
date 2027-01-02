@@ -141,6 +141,21 @@ test('a bootstrap report runs no factory of a pack, and preflight and inspect on
   }
 });
 
+test('the check of the rule switches of a startup profile runs no factory of its preset', async (t) => {
+  const { dir, config, ran } = await fixture(t);
+  const catalogue = JSON.parse(await fs.readFile(config, 'utf8'));
+  for (const { mirage } of Object.values(catalogue.sites)) mirage.profiles.start.pluginRules = { stamp: false };
+  await fs.writeFile(config, JSON.stringify(catalogue));
+  for (const site of ['contoso', 'fabrikam']) {
+    const { status, stdout, stderr } = await run(dir, ['inspect', '--config', config, '--site', site, '--json']);
+    assert.equal(status, 0, stdout + stderr);
+    const names = new Set(await ran());
+    assert.deepEqual([...names], ['presets'], site);
+    // The rules of the preset are not known without its factory, so nothing is said about the switch.
+    assert.doesNotMatch(stdout, /SETTING_WITHOUT_EFFECT/);
+  }
+});
+
 async function pendingEndpoint(solution) {
   const id = pluginId(3);
   const file = path.join(solution, 'SdkMessageProcessingSteps', `${id}.xml`);

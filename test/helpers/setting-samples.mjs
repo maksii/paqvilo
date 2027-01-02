@@ -20,6 +20,7 @@ const companionServices = [
     passEnv: ['SAMPLE_REGION'],
     plainEnv: ['SAMPLE_MODE', 'SAMPLE_REGION'],
     captureStderr: true,
+    browserAccess: true,
     stdin: 'ignore',
     outbound: 'loopback-only',
     logFile: 'worker.log',
@@ -31,11 +32,13 @@ const companionServices = [
     entraAuthority: 'local',
     clientId: 'sample-app',
     managedIdentity: GUID,
+    serviceClient: true,
     admin: false,
     operations: {},
     operationGroups: ['quiet'],
     pluginRules: { 'sample-rule': false },
     environmentVariables: { x_Url: '${origin}' },
+    builds: ['orders'],
   },
   { name: 'fixed', command: ['node', 'fixed.mjs'], readinessUrl: 'http://127.0.0.1:41234/ready', logFile: true },
 ];
@@ -70,7 +73,6 @@ const observed = {
   webApiWildcardExpiresAt: '2027-01-01T00:00:00Z',
   tablePermissionGrantOrder: { normalizedGraphHash: HASH, tables: { account: [[GUID]] } },
   odataPermissionGrantOrder: { normalizedGraphHash: HASH, tables: { account: [[GUID]] } },
-  webApiDateParsing: 'month-first',
   webApiTwoDigitYearMax: 2049,
   recordFilterDelaySeconds: 300,
   enhancedReadGrants: [{ webRoleId: GUID, privilege: 'prvReadAccount', state: 'granted' }],
@@ -316,8 +318,33 @@ export const SETTING_SAMPLES = {
     { cdpUrl: 'http://127.0.0.1:9333' },
   ],
   startupTimeout: [120_000],
-  preStart: [[['node', 'build.mjs']]],
+  preStart: [
+    [
+      ['node', 'build.mjs'],
+      {
+        command: ['node', 'build.mjs'],
+        inputs: ['src', '!src/**/*.md', { sourceRoot: 'plugins/**/*.cs' }, { sourceRoot: '!plugins/obj' }],
+        outputs: ['dist'],
+        passEnv: ['FEED_TOKEN', 'BUILD_MODE'],
+        plainEnv: ['BUILD_MODE'],
+      },
+    ],
+  ],
   nodeHeapMb: [4096],
+  dotnetBuilds: [
+    {
+      orders: {
+        project: 'Contoso.Orders.Functions/Contoso.Orders.Functions.csproj',
+        root: { sourceRoot: '../services', variable: 'CONTOSO_SERVICES' },
+        configuration: 'Debug',
+        framework: 'net10.0',
+        output: 'build/orders',
+        inputs: ['schemas/**/*.json'],
+      },
+      stock: { project: 'Contoso.Stock.slnx', root: { variable: 'CONTOSO_SERVICES' } },
+      prices: { project: 'Contoso.Prices.csproj', root: './services' },
+    },
+  ],
   companionServices: [companionServices],
   profiles: [
     {
@@ -337,6 +364,7 @@ export const SETTING_SAMPLES = {
             groupMetadata: 'slice',
             additivePermissions: true,
           },
+          { id: 'trial', pack: 'sample', temporary: true },
         ],
         defaultPersona: 'reviewer',
         startPath: '/review/',
@@ -364,7 +392,23 @@ export const SETTING_SAMPLES = {
         body: { sample: true },
         steps: { Compose: { mode: 'mock', status: 'Succeeded', outputs: {} } },
       },
-      [`plugin-step:${GUID}`]: { mode: 'clr', status: 200, body: {} },
+      [`plugin-step:${GUID}`]: {
+        mode: 'clr',
+        status: 200,
+        body: {},
+        cases: [
+          {
+            when: 'x_kind eq 3',
+            targetHas: ['x_kind'],
+            targetLacks: ['x_note'],
+            message: 'Create',
+            stage: 20,
+            mode: 'mock',
+            status: 200,
+            body: {},
+          },
+        ],
+      },
       'server-logic:sample': { mode: 'exported', status: 200, body: {} },
     },
   ],
@@ -389,8 +433,45 @@ export const SETTING_SAMPLES = {
       ipRestrictions: ['203.0.113.7/32'],
       evidence: { loginPath: 'Invented', siteVisibility: 'Invented', ipRestrictions: 'Invented' },
     },
+    // Every setting again as the values of a deployment profile, with one that removes a value of the site.
+    {
+      loginPath: '/SignIn',
+      profiles: {
+        dev: { ...observed, loginPath: '/Account/Login' },
+        test: { loginPath: null, headers: { page: { 'x-site': null }, webFile: {}, webApi: {}, webApiValue: {} } },
+      },
+    },
+  ],
+  corrections: [
+    'corrections/site.yml',
+    ['corrections/site.yml', 'corrections/own.local.yml'],
+    { replace: 'corrections/own.local.yml' },
+  ],
+  acceptedFindings: ['accepted-findings.yml', ['accepted-findings.yml', 'own.local.yml']],
+  plainValues: [['Orders/Region', 'x_Region'], []],
+  hostedData: [
+    {
+      switches: {
+        file: 'data/switches.json',
+        atStart: false,
+        tables: {
+          x_featureswitch: {
+            columns: ['x_name', 'x_key', 'x_region'],
+            reviewedColumns: ['x_key'],
+            plainColumns: ['x_region'],
+            filter: 'statecode eq 0',
+            limit: 20,
+          },
+          contact: { columns: ['fullname'], personalData: true },
+        },
+        records: { contentsnippet: ['Orders/Title', 'Orders/Hint*'] },
+      },
+      texts: { records: { sitemarker: ['Home'], sitesetting: ['Orders/*'], webtemplate: ['*'] } },
+    },
   ],
   dataModel: ['standard', 'enhanced'],
+  authorizationModel: ['standard', 'enhanced'],
+  bootstrapVersion: [3, 5],
   compat: [
     every(
       [
@@ -462,15 +543,18 @@ export const SETTING_SAMPLES = {
     {
       default: 'dev',
       required: ['pages'],
+      differs: { replace: ['shop_*Url', { key: 'shop_DebugUser', orMissing: true }] },
       enabled: { pages: true, environmentVariables: true, connectionReferences: false },
       profiles: {
         dev: {
           pages: 'dev.yml',
           environmentVariables: { source: 'dev.json' },
           connectionReferences: [{ sourceRoot: 'settings/dev.json' }],
+          expectedBranch: { portal: ['main', 'release/*'], '*': 'main' },
         },
       },
     },
+    { differs: ['shop_*Url', { key: 'shop_DebugUser', orMissing: true }] },
   ],
   platform: [
     {
@@ -592,13 +676,14 @@ const siteOptions = {
     { url: '/c/', passthrough: true },
   ],
   mirage: { port: 8787 },
-  analysis: { limits: { ...ANALYSIS_LIMITS } },
+  analysis: { limits: { ...ANALYSIS_LIMITS }, failOnRules: ['DV-ENV-001'] },
 };
 const catalogue = {
   defaultSite: 'web',
   sourceRoot: '../portal',
   portals: 'selected',
   includeCaution: false,
+  worktreeSources: 'main-checkout',
   defaults: siteOptions,
   browser: { ...BROWSER_DEFAULTS },
   agent: { enabled: false },
@@ -622,6 +707,7 @@ const catalogue = {
           caution: true,
           deploymentProfile: 'dev',
           sourceProfile: 'stage',
+          expectedBranch: ['main', 'release/*'],
         },
       },
     },

@@ -76,7 +76,7 @@ function runningRuntime(options, env = process.env) {
   );
   const command = [options.runtime.command, options.command, launched.command].find((value) => COMMANDS.has(value));
   const selection = {};
-  for (const key of ['implicitSite', 'customOrigin'])
+  for (const key of ['implicitSite', 'implicitEnv', 'customOrigin'])
     if ((options.runtime[key] ?? options[key] ?? launched[key]) === true) selection[key] = true;
   for (const key of ['env', 'sourceProfile', 'explicitSourceProfile']) {
     const value = options.runtime[key] ?? options[key] ?? launched[key];
@@ -154,7 +154,14 @@ function mirageRestartFlags(product, { startupProfileName, dataverseEnabled, dat
 // Validate the owned preview's original flags against the latest snapshot before stopping it.
 // The preview controls always act on the selected site, even when the terminal opened several sites.
 function previewRestartFlags(target, site) {
-  const { startupProfileName, dataverseEnabled, dataversePort } = target?.setupLaunchFlags ?? {};
+  // No owned preview runs: the restart is a start.
+  if (!target) return null;
+  if (!target.setupLaunchFlags)
+    throw setupError(
+      'This preview did not record the options it was started with, so a restart could lose some of them. Use Stop, then Start, once. If you started it with options on the command line, start it again there.',
+      409,
+    );
+  const { startupProfileName, dataverseEnabled, dataversePort } = target.setupLaunchFlags;
   const launchFlags = mirageRestartFlags(
     'Mirage',
     { startupProfileName, dataverseEnabled, dataversePort },
@@ -165,21 +172,11 @@ function previewRestartFlags(target, site) {
       'The startup profile or listener settings have changed. Check the preview before restarting it.',
       409,
     );
-  return launchFlags.length || target?.setupLaunchFlags?.launchPortals === 'selected' ? { launchFlags } : null;
+  return launchFlags.length || target.setupLaunchFlags.launchPortals === 'selected' ? { launchFlags } : null;
 }
-/** The command that restarts the running preview with the saved configuration, run from the configuration folder. */
-function restartCommand(runtime, store, value, options) {
-  if (runtime.customOrigin) return null;
-  const words = [...runtime.command.split(' '), store.kind === 'project' ? '--project' : '--config', store.file];
-  if (!runtime.implicitSite) words.push(...siteOption(runtime, store, value));
-  const target = value?.sites?.find(({ id }) => id === runtime.site);
-  if (runtime.env && runtime.env !== 'local' && !target?.environments?.[runtime.env]) return null;
-  if (target?.environments?.[runtime.env] && SITE.test(runtime.env)) words.push('--env', runtime.env);
-  const launch = mirageRestartFlags(runtime.product, options, target?.mirage?.profiles);
-  if (!launch) return null;
-  words.push(...launch);
-  const profile = runtime.explicitSourceProfile;
-  if (profile && SITE.test(profile)) words.push('--source-profile', profile);
+/** The folder options that the preview was started with, or null when a path cannot be written into a command. */
+function folderOptions(runtime) {
+  const words = [];
   for (const [option, file] of [
     ['repo', runtime.explicitRepo],
     ['source', runtime.explicitSource],
@@ -189,11 +186,32 @@ function restartCommand(runtime, store, value, options) {
     if (!/^[\w./:\\ -]+$/.test(file)) return null;
     words.push('--' + option, file);
   }
+  return words;
+}
+/** The command that restarts the running preview with the saved configuration, run from the configuration folder. */
+function restartCommand(runtime, store, value, options) {
+  if (runtime.customOrigin) return null;
+  const words = [...runtime.command.split(' '), store.kind === 'project' ? '--project' : '--config', store.file];
+  if (!runtime.implicitSite) words.push(...siteOption(runtime, store, value));
+  const target = value?.sites?.find(({ id }) => id === runtime.site);
+  // An environment that the start took by default is left to the configuration again.
+  const env = runtime.implicitEnv ? undefined : runtime.env;
+  if (env && env !== 'local' && !target?.environments?.[env]) return null;
+  if (target?.environments?.[env] && SITE.test(env)) words.push('--env', env);
+  const launch = mirageRestartFlags(runtime.product, options, target?.mirage?.profiles);
+  if (!launch) return null;
+  words.push(...launch);
+  const profile = runtime.explicitSourceProfile;
+  if (profile && SITE.test(profile)) words.push('--source-profile', profile);
+  const folders = folderOptions(runtime);
+  if (!folders) return null;
+  words.push(...folders);
   return paqviloCommand(words, { cwd: store.directory });
 }
 // What the restart comparison covers, named in the banner.
 const RESTART_SCOPE = {
-  Mirage: 'Mirage runtime settings, sources, Solutions, packs, port and startup preset of the running target',
+  Mirage:
+    'Mirage runtime settings, sources, Solutions, packs, reference origin, port and startup preset of the running target',
   Lense:
     'the site settings (environments, start page, scope, routes), browser and panel settings Lense loaded, plus the Mirage runtime settings',
 };
@@ -312,7 +330,11 @@ export async function createSetupHandler(options = {}) {
   // An identity that cannot be computed makes the comparison unknown (null with a reason), never a silent false.
   const identity = () =>
     store
-      .runtimeIdentity(runtime?.site, runtime?.product, { ...runtime, startupProfileName: options.startupProfileName })
+      .runtimeIdentity(runtime?.site, runtime?.product, {
+        ...runtime,
+        ...options.startedSelection,
+        startupProfileName: options.startupProfileName,
+      })
       .then(
         (value) => ({ value }),
         (error) => ({ error: error.message }),

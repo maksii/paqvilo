@@ -779,6 +779,13 @@ function readComponentAttribute(attributes, offset, attribute) {
   };
 }
 
+/** Whether the file is the component's own file of an export: in `powerpagecomponents/<guid>/`, with the same ID. */
+export function isExportedComponent(xml, file) {
+  if (!file || enhancedSolutionRoot(file) == null) return false;
+  const id = path.basename(path.dirname(file)).toLowerCase();
+  return /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(id) && componentIdentity(xml) === id;
+}
+
 /** Classify the record payload independently from XML-envelope validity, without diagnostic source values. */
 export function componentPayload(xml, file) {
   const span = componentContentSpan(xml);
@@ -789,9 +796,7 @@ export function componentPayload(xml, file) {
     if (!text.trim()) {
       // Only a PAC export in its component folder supplies the identity of a benign empty envelope.
       // A loose document with a missing payload still needs investigation.
-      const id = file && enhancedSolutionRoot(file) != null ? path.basename(path.dirname(file)).toLowerCase() : null;
-      if (id && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/.test(id) && componentIdentity(xml) === id)
-        return { status: 'placeholder' };
+      if (isExportedComponent(xml, file)) return { status: 'placeholder' };
       return { status: 'empty' };
     }
     const value = JSON.parse(text);

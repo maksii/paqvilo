@@ -66,7 +66,9 @@ async function fixture(t, { edit = false, customPluginError, signedIn = false, d
         ...Object.entries(values).map(([key, value]) => [controls.names + key, value]),
       ]),
     });
-  return { app, post, route };
+  // The seeded row has a version from the start; a refused save must leave it too.
+  const [{ versionnumber }] = app.store.snapshot().tables.item;
+  return { app, post, route, versionnumber };
 }
 
 /** The refused form: HTTP 200, an HTML page with the Bootstrap 5 danger panel above the form, and no redirect. */
@@ -87,13 +89,13 @@ async function refused(response, text) {
 for (const edit of [false, true])
   for (const stage of [10, 20, 40])
     test(`a refusal in stage ${stage} of a basic-form ${edit ? 'update' : 'insert'} shows the plug-in's text when Site/EnableCustomPluginError is absent`, async (t) => {
-      const { app, post } = await fixture(t, { edit, stage, signedIn: true });
+      const { app, post, versionnumber } = await fixture(t, { edit, stage, signedIn: true });
       const response = await post(edit ? 'UpdateButton' : 'InsertButton', { title: 'Typed', description: 'Posted' });
       const html = await refused(response, REFUSAL);
       assert.doesNotMatch(html, /An unknown failure has occurred|Error ID/);
       assert.match(element(html, /<input [^>]*id="title"[^>]*>/), /value="Typed"/);
       assert.deepEqual(app.store.snapshot().tables.item, [
-        { itemid: 'item-1', title: 'Stored title', description: 'Stored description' },
+        { itemid: 'item-1', title: 'Stored title', description: 'Stored description', versionnumber },
       ]);
     });
 
@@ -116,13 +118,13 @@ test("without a sign-in, a plug-in refusal of an insert shows the unknown failur
 });
 
 test('a plug-in refusal of a basic-form update keeps the posted values and the stored record when Site/EnableCustomPluginError is absent', async (t) => {
-  const { app, post } = await fixture(t, { edit: true, signedIn: true });
+  const { app, post, versionnumber } = await fixture(t, { edit: true, signedIn: true });
   const response = await post('UpdateButton', { title: 'ab', description: 'Posted description' });
   const html = await refused(response, REFUSAL);
   assert.match(element(html, /<input [^>]*id="title"[^>]*>/), /value="ab"/);
   assert.match(html, /<textarea [^>]*id="description"[^>]*>Posted description<\/textarea>/);
   assert.deepEqual(app.store.snapshot().tables.item, [
-    { itemid: 'item-1', title: 'Stored title', description: 'Stored description' },
+    { itemid: 'item-1', title: 'Stored title', description: 'Stored description', versionnumber },
   ]);
 });
 
@@ -137,8 +139,9 @@ test("Site/EnableCustomPluginError true shows the plug-in's exception message ex
   const update = await edited.post('UpdateButton', { title: 'ab', description: 'Posted description' });
   const updateHtml = await refused(update, REFUSAL);
   assert.doesNotMatch(updateHtml, /An unknown failure has occurred|Error ID/);
+  const { versionnumber } = edited;
   assert.deepEqual(edited.app.store.snapshot().tables.item, [
-    { itemid: 'item-1', title: 'Stored title', description: 'Stored description' },
+    { itemid: 'item-1', title: 'Stored title', description: 'Stored description', versionnumber },
   ]);
 });
 

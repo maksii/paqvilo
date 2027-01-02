@@ -424,6 +424,19 @@ test('manifest rejects invalid references, unsupported keys, excessive indices a
   assert.throws(() => validateManifest(cycle), /dependency order/);
 });
 
+test('a solution version takes two to four numeric parts and is sent as written', () => {
+  const manifest = fixtureManifest();
+  for (const version of ['1.0', '1.0.3', '1.0.0.0', '01.00.03.04']) {
+    manifest.solutions[0].version = version;
+    const action = compileManifest(manifest).actions.find(({ kind }) => kind === 'solution');
+    assert.equal(action.body.version, version);
+  }
+  for (const version of ['1', '1.0.3.4.5', '1.0.beta', '1.', '', undefined]) {
+    manifest.solutions[0].version = version;
+    assert.throws(() => validateManifest(manifest), /two to four numeric parts: major\.minor, /, String(version));
+  }
+});
+
 test('remote plan is read-only; apply creates, retains membership and has a mutation-free rerun', async (t) => {
   const { state, client } = await serverFixture(t),
     manifest = fixtureManifest();

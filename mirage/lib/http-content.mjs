@@ -89,7 +89,8 @@ export function sendContent(value, headers) {
   return content.bytes;
 }
 
-const isText = (type) => TEXT_TYPE.test(mediaType(type));
+/** Whether a media type is one of text, JSON, XML, script or form data. */
+export const isTextType = (type) => TEXT_TYPE.test(mediaType(type));
 // The types a flow reads as text or as JSON; it wraps every other one.
 const isFlowText = (type) => /(?:^text\/)|json/.test(mediaType(type));
 
@@ -159,7 +160,8 @@ export function readContent(bytes, contentType, { exact = false, raw = false, fl
   if (!bytes?.byteLength) return null;
   const type = contentType ?? '',
     buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (type.trim() && !(flow ? isFlowText(type) : isText(type))) return raw ? buffer : wrapContent(type, buffer, flow);
+  if (type.trim() && !(flow ? isFlowText(type) : isTextType(type)))
+    return raw ? buffer : wrapContent(type, buffer, flow);
   const text = new TextDecoder().decode(buffer);
   if (!/json/i.test(type) || !text) return text || null;
   return exact ? parseExactJson(text, { allowFiniteDouble: true }) : JSON.parse(text);

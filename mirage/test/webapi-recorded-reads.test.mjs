@@ -13,7 +13,6 @@ const ROW = '99999999-9999-4999-8999-999999999902';
 const CONTACT = '99999999-9999-4999-8999-999999999903';
 // The recorded site has Webapi/error/innererror true and sends innererror with each of these errors.
 const RECORDED = {
-  webApiReadResponse: 'jsonnet-indented',
   webApiInnerError: 'all-errors',
   evidence: 'Invented loopback fixture for a hosted site.',
 };

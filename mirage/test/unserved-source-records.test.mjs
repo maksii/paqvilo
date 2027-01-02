@@ -88,7 +88,10 @@ test('a page or web file that is not served names itself, its file and the reaso
         'lone.txt.webfile.yml',
         `Web file 'lone.txt' (lone) is not served: its parent page gone is not in the export; download the whole site or correct the parent page; it has no partial URL.`,
       ],
-      ['note.txt.webfile.yml', "Web file 'note.txt' (note) is not served: its attachment file is not in the export."],
+      [
+        'note.txt.webfile.yml',
+        "Web file 'note.txt' (note) is not served: its attachment file is not in the export. paqvilo mirage capture-web-files can copy it from the reference site.",
+      ],
       [
         'order.txt.webfile.yml',
         `Web file 'order.txt' (order) is not served: its parent page 'Orders' (orders) is not served: its parent page gone ${missing}`,

@@ -211,7 +211,7 @@ for (const [answer, position, total] of [
     const moved = await post('/wizard/', 'webform', 'wizard', 'NextButton', { title: answer });
     assert.equal(moved.status, 302);
     const html = await get(moved.location);
-    const indicator = /Step <span class="number">([0-9]+)<[/]span> of <span[^>]*>([0-9]+)</.exec(html);
+    const indicator = /Step <span class='number'>([0-9]+)<[/]span>Of <span class='number total'>([0-9]+)</.exec(html);
     assert.deepEqual(indicator?.slice(1).map(Number), [position, total]);
     assert.ok(tagOf(html, 'PreviousButton'));
     assert.ok(html.includes('"hasPreviousStep":true'));
@@ -225,7 +225,7 @@ test('a page that names a condition step renders the first step, as for an unkno
   const { get } = await portal(t);
   for (const stepId of ['check', 'missing']) {
     const html = await get(`/wizard/?stepid=${stepId}`);
-    assert.ok(html.includes('Step <span class="number">1</span>'), stepId);
+    assert.ok(html.includes("Step <span class='number'>1</span>"), stepId);
     assert.match(tagOf(html, 'title'), /type="text"/, stepId);
   }
 });

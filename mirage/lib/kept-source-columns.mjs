@@ -3,6 +3,7 @@
 // itself for plug-in registrations, connection references and processes, and beside the changes of a person for the
 // components of dataverse-source-components.mjs.
 import { createHash } from 'node:crypto';
+import { untrackedMember } from './state-tracking.mjs';
 
 const FROM_SOURCE = '__simSource';
 // Columns that have a meaning only together: when the source changes one, it writes all of them.
@@ -57,5 +58,5 @@ const bareId = (id) => String(id ?? '').replace(/[{}\s]/g, '').toLowerCase(); //
 export const processKey = (id) => `workflow/${bareId(id)}`;
 /** Whether a person deleted the process `id` of a source. A row that an import or a request brought back counts again. */
 export const isDeletedProcess = (state, id) =>
-  state.dataverse?.sourceSolutionComponents?.overlays?.[processKey(id)] === null &&
+  untrackedMember(state.dataverse, 'sourceSolutionComponents')?.overlays?.[processKey(id)] === null &&
   !(state.tables?.workflow ?? []).some((row) => bareId(row.workflowid) === bareId(id));

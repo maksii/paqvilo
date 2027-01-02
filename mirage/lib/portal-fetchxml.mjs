@@ -21,14 +21,16 @@ function dropTop({ attrs }) {
  * linkTypes "portal-classic": the recorded link-type fallbacks (webApiFetchXmlLinkTypes, liquidFetchXmlLinkTypes), the
  * default for a query that a page or a client authors (recorded 2026-12-23, two runs).
  * dropsTop: a query that a page or a client authors loses its top (dropTop).
- * authoring "portal-classic" (observed portalFetchXmlAuthoring): the portal re-serialises authored FetchXML through its own
+ * objectModel: the portal re-serialises authored FetchXML through its own
  * object model before Dataverse sees it, on Liquid and on the Web API alike. Hosted session F1 (DATA-02b, two runs, the
  * queries the recorder saw attributed by content markers) showed `rowaggregate` removed from its attribute (the attribute
  * stays with its alias) and `datasource` removed from fetch (`bin` read the ordinary rows).
  */
-export function preparePortalFetchXml(xml, { linkTypes, profile = 'webapi', dropsTop = false, authoring } = {}) {
+export function preparePortalFetchXml(
+  xml,
+  { linkTypes, profile = 'webapi', dropsTop = false, objectModel = false } = {},
+) {
   const rewriteLinks = linkTypes === 'portal-classic';
-  const objectModel = authoring === 'portal-classic';
   const readsTop = dropsTop && /\b(?:top|count)\b/.test(xml);
   if (!rewriteLinks && !readsTop && !objectModel) return xml;
   const tree = parseXmlDocument(xml, { root: 'fetch' });

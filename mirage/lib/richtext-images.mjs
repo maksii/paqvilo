@@ -1,8 +1,7 @@
 import { portalField } from './portal-field.mjs';
 import { formMetadataRows } from './form-schema-fallback.mjs';
-import { findRichTextResource } from './richtext-config.mjs';
+import { richTextConfigurationSource } from './richtext-config.mjs';
 import { savedText } from '../../lense/local-file.mjs';
-import { webFileBytesSync } from './web-file-source.mjs';
 import { siteSetting } from './redirects.mjs';
 
 const truthy = (value) => value === true || /^(true|1)$/i.test(String(value ?? ''));
@@ -24,12 +23,12 @@ export function ownImageEntity(configuration) {
 }
 
 /** The configuration file of a rich text column and its own image entity; null without one or when it cannot be read. */
-function ownImageFile(portal, configUrl) {
+function ownImageFile(portal, metadata, configUrl) {
   try {
-    const resource = findRichTextResource(portal, configUrl);
-    if (!resource) return null;
-    const entity = ownImageEntity(JSON.parse(savedText(webFileBytesSync(resource).toString('utf8'), resource.name)));
-    return entity && { entity, file: resource.name };
+    const source = richTextConfigurationSource(portal, metadata, configUrl);
+    if (!source) return null;
+    const entity = ownImageEntity(JSON.parse(savedText(source.read().toString('utf8'), source.name)));
+    return entity && { entity, file: source.name };
   } catch {
     // An unreadable configuration is refused with its reason when the form renders (RICHTEXT_CONFIG_INVALID).
     return null;
@@ -48,7 +47,7 @@ const styledAsComponent = (rows, name) =>
  * markup. With Site/DisableFormDataSafeHtmlValidation false the element that the editor writes around every changed value
  * is refused (recorded 2026-12-24, two runs).
  */
-export function richTextImageFindings(portal, schemas) {
+export function richTextImageFindings(portal, schemas, metadata) {
   const layouts = [
     ...(portal.forms ?? []).map((form) => ({
       component: 'entityform',
@@ -68,7 +67,7 @@ export function richTextImageFindings(portal, schemas) {
   const safeHtml = /^\s*false\s*$/i.test(String(siteSetting(portal, SAFE_HTML_SETTING) ?? ''));
   return layouts.flatMap(({ component, form, fields, rows }) =>
     (fields ?? []).flatMap((field) => {
-      const own = field.richText?.configUrl && ownImageFile(portal, field.richText.configUrl);
+      const own = field.richText?.configUrl && ownImageFile(portal, metadata, field.richText.configUrl);
       const refused = safeHtml && field.richText;
       if (!(own || refused) || !styledAsComponent(rows(), field.name)) return [];
       const place = { severity: 'warning', component, form: form.name, field: field.name };

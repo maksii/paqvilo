@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { DOTNET_MIN_MAJOR, clrToolchain } from './clr-toolchain.mjs';
+import { possibleModes } from './operation-keys.mjs';
 
 // Build findings a strict preflight blocks on: the configured build is unusable, or nobody can tell that it is current.
 // The others are warnings only: the exported file runs instead, or timestamps replaced the comparison by content, or
@@ -41,7 +42,7 @@ export function pluginBuildFindings(plugins, folder = null) {
   ];
 }
 
-const runsInClr = (item) => item.mode === 'clr' && item.enabled !== false && !item.unsupported;
+const runsInClr = (item) => possibleModes(item).includes('clr') && item.enabled !== false && !item.unsupported;
 
 /** The unmet need for the CLR host's toolchain, or null when it is installed or no operation runs in the CLR. */
 function toolchainRequirement(operations, toolchain) {

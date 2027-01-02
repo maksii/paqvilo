@@ -1,3 +1,4 @@
+// @test-kind contract: Paqvilo's own source reload: a reload registers what a restart registers, in one transaction
 // Source reload refresh (source-organization-extensions.mjs refresh): a reload re-registers custom APIs, duplicate rules,
 // classic workflow definitions and activations and plug-in registrations exactly as a restart does, additions and deletions,
 // in one transaction. Native reference: a Solution upgrade removes components absent from the new version
@@ -61,7 +62,7 @@ const seen = (sim) => {
   };
 };
 
-async function fixture(t, initial, later) {
+async function fixture(t, initial, later, { saved = false } = {}) {
   const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'source-reload-'));
   ownedFixture(t).remove(() => fs.rm(root, { recursive: true, force: true }));
   const solution = path.join(root, 'solution');
@@ -74,7 +75,7 @@ async function fixture(t, initial, later) {
     projectRoot: root,
     port: 0,
     watch: false,
-    simulation: { level: 'dry-run' },
+    ...(saved ? { stateFile: path.join(root, 'state', 'state.json') } : { simulation: { level: 'dry-run' } }),
     dataverse: { enabled: true, tls: false, tds: { enabled: false } },
   };
   return {
@@ -150,6 +151,32 @@ test('a component that two layers hold is one row of the later layer, and an unc
     written.filter((table) => table === 'customapi' || table === 'duplicaterule'),
     [],
   );
+});
+
+// @test-kind contract: every row has a versionnumber that only a write changes; the order of the versions is Mirage's own
+test('an unchanged reload and a restart keep the version of every row; a changed definition takes the next one', async (t) => {
+  const { solution, start } = await fixture(t, { ...BASE, ...EXTRA }, undefined, { saved: true });
+  const versions = (sim) => ({
+    counter: sim.store.state.rowVersion,
+    rows: ['customapi', 'duplicaterule', 'duplicaterulecondition', 'workflow', 'sdkmessageprocessingstep'].map(
+      (table) => sim.store.state.tables[table].map((row) => row.versionnumber),
+    ),
+  });
+  const first = await start();
+  const before = versions(first);
+  assert.ok(before.rows.every((list) => list.length && list.every(Number.isSafeInteger)));
+  await first.reload();
+  assert.deepEqual(versions(first), before);
+  const refreshed = first.state().diagnostics.findLast((entry) => entry.code === 'SOURCE_EXTENSIONS_REFRESHED');
+  assert.deepEqual(refreshed.changes, {});
+  await first.close();
+  const second = await start();
+  assert.deepEqual(versions(second), before);
+  const file = 'customapis/x_Echo/customapi.xml';
+  await write(solution, { [file]: EXTRA[file].replace('<name>x_Echo<', '<name>Renamed<') });
+  await second.reload();
+  const [renamed] = second.store.state.tables.customapi;
+  assert.deepEqual([renamed.name, renamed.versionnumber > before.counter], ['Renamed', true]);
 });
 
 test('a failed reload leaves the previous registrations', async (t) => {

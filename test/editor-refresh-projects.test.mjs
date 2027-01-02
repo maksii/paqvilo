@@ -8,7 +8,7 @@ import { LENSE_OPTIONS, parseOptions } from '../lense/cli-options.mjs';
 import { mirageCommandConfiguration } from '../lense/commands/mirage.mjs';
 import { refreshEditor } from '../lense/project-editor.mjs';
 import { prepareProject } from '../lense/project-scaffold.mjs';
-import { STANDALONE_PROBLEM_MATCHER } from '../lense/dev-messages.mjs';
+import { DEV_PROBLEM_MATCHER } from '../lense/dev-messages.mjs';
 import { tempDir, createFixture } from './fixture.mjs';
 
 const readJson = async (file) => JSON.parse(await fs.readFile(file, 'utf8'));
@@ -103,7 +103,7 @@ test('standalone project files of the folder get an editor task each', async (t)
   const [api] = standalone;
   assert.equal(api.type, 'process');
   assert.equal(api.isBackground, true);
-  assert.deepEqual(api.problemMatcher, STANDALONE_PROBLEM_MATCHER);
+  assert.deepEqual(api.problemMatcher, DEV_PROBLEM_MATCHER);
   assert.deepEqual(api.args.slice(1), [
     'mirage',
     'dev',

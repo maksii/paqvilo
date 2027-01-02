@@ -1,7 +1,9 @@
 // Organization services independent of HTTP, portal rendering and transport authentication.
+import { hasApplicationUserCorrections } from './corrections-roles.mjs';
 import {
   createPrincipals,
   ensureSecurityModel,
+  correctUserRoles,
   refreshSolutionSecurity,
   seedMappings as seedSecurityMappings,
   stampSeededOwnership,
@@ -12,7 +14,7 @@ import { isRemovedMapping } from './solution-data.mjs';
 import { createMetadataService, objectTypeCode as typeCodeOf } from './dataverse-metadata.mjs';
 import { bindGlobalMetadataEpoch, globalMetadataVersion } from './metadata-version.mjs';
 import { bindOrganizationHook, releaseOrganizationHooks } from './store-hooks.mjs';
-import { createChangeLog, maxRowVersion } from './dataverse-changes.mjs';
+import { createChangeLog, versionSeededRows } from './dataverse-changes.mjs';
 import { hashSecret, verifySecret } from './dataverse-auth.mjs';
 import { seedManagedIdentityMapping, seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
 import { completeMembershipMappings } from './site-tables.mjs';
@@ -30,6 +32,7 @@ import { collectPackExport } from './pack-exports.mjs';
 import { currentMetadataDocument } from './dataverse-metadata-document.mjs';
 import { createCounters } from './runtime-counters.mjs';
 import { composeInternalTables, isPrivateTable } from './organization-tables.mjs';
+import { untrackedEntries, untrackedMember } from './state-tracking.mjs';
 
 const ZERO_GUID = '00000000-0000-0000-0000-000000000000';
 const DATAVERSE_NAMESPACE = uuidV5('6ba7b811-9dad-11d1-80b4-00c04fd430c8', 'paqvilo-dataverse');
@@ -226,6 +229,8 @@ async function composeOrganizationRuntime(
     packs = [],
     secrets = undefined,
     diagnostic = () => {},
+    // The plans of the deployment profiles whose corrections of application users apply.
+    corrections = () => [],
   },
   lifetime,
 ) {
@@ -276,11 +281,20 @@ async function composeOrganizationRuntime(
     });
   // Seeded rows get the creator and owner columns a create records (stampSeededOwnership), once SYSTEM exists.
   const stampSeededRows = () => stampSeededOwnership(store, securitySettings, { schema });
+  // A host whose profile or switch changes calls it again, a further site of a shared organization with every plan.
+  let correctionPlans = corrections;
+  const correctUsers = async (read = correctionPlans) => {
+    correctionPlans = read;
+    const plans = read().filter(Boolean);
+    if (store.state.dataverse?.correctedUserRoles || plans.some((plan) => hasApplicationUserCorrections(plan)))
+      await store.transact(() => correctUserRoles(store, plans), { cloneResult: false });
+  };
   const seedSecurity = async () => {
     const seeded = await withSeededOrganization(store, organizationId, () =>
       ensureSecurityModel(store, securitySettings, { schema }),
     );
     await stampSeededRows();
+    await correctUsers();
     return seeded;
   };
   const restoreRemovedMappings = setRemovedMappingsAside(store.state);
@@ -313,12 +327,14 @@ async function composeOrganizationRuntime(
    * yet, so nothing read beside it may be kept (store.transactionPending). null inside a transaction, which reads its own
    * changes, and for a host that names no sources.
    */
-  const readRevision = (revision) =>
-    sourcesKey && !store.inTransaction() ? `${stateKey(revision)}|${sourcesRevision()}` : null;
+  const hostRevision = (revision) => (sourcesKey ? `${stateKey(revision)}|${sourcesRevision()}` : null);
+  const readRevision = (revision) => (store.inTransaction() ? null : hostRevision(revision));
   // The part of that key which no commit brings: the sources and the operation modes.
   const sourcesRevision = () => `${identityOf(schema())}|${sourcesKey().map(identityOf).join('.')}`;
-  // The same for what is read of the definitions alone, which a write of business rows leaves as they are.
-  const definitionsRevision = () => readRevision(store.definitionsRevision());
+  // The same for what is read of the definitions alone, which a write of business rows leaves as they are. A read that wrote
+  // nothing yet has a transaction too (DataStore#readOperation), and it reads the committed definitions.
+  const definitionsRevision = () =>
+    store.inTransaction() && !store.isUnmodifiedRead() ? null : hostRevision(store.definitionsRevision());
   const metadata = createMetadataService({
     organizationId,
     clock,
@@ -327,10 +343,12 @@ async function composeOrganizationRuntime(
     schema,
     // Private provider rows are composed before metadata capture, but are not organization entities.
     // Keep standard internal tables (the null registrations) visible through their normal metadata.
-    mappings: () => Object.fromEntries(Object.entries(store.state.mappings).filter(([name]) => !isPrivateTable(name))),
+    mappings: () =>
+      Object.fromEntries(untrackedEntries(store.state.mappings).filter(([name]) => !isPrivateTable(name))),
     mapping: (logical) => {
       if (isPrivateTable(logical)) return null;
-      return Object.hasOwn(store.state.mappings, logical) ? store.state.mappings[logical] : null;
+      // The service only reads a mapping: a write that describes its columns copies none.
+      return Object.hasOwn(store.state.mappings, logical) ? untrackedMember(store.state.mappings, logical) : null;
     },
     virtualTables: () => store.virtualTables?.() ?? {},
     globalOptionSets: () => mergedGlobalOptionSets(store.state),
@@ -342,7 +360,7 @@ async function composeOrganizationRuntime(
     // A replaced state (restore, reset) never reuses a cached derivation: its object has another number.
     revision: () => stateKey(),
     definitionsRevision,
-    settled: () => !store.transactionPending(),
+    settled: () => store.definitionsKey() !== null,
   });
   // One change log per API: the record handlers read it, a rolled-back changeset rewinds it and a reset expires its tokens.
   changes = createChangeLog(store, { clock });
@@ -545,7 +563,8 @@ async function composeOrganizationRuntime(
   // The change log goes on from there: a delete that finds the counter moved since the log began takes no version of its own,
   // and a token issued before it would hide it.
   await store.flushCommittedEvents?.();
-  store.state.rowVersion = Math.max(Number(store.state.rowVersion ?? 0), maxRowVersion(store.state));
+  const isVirtual = (table) => Boolean(api.virtualProviders?.status(table).virtual);
+  await versionSeededRows(store, { change, isVirtual });
   changes.rewind?.(store.state.rowVersion);
   metadata.captureObservedVersion();
   releaseEpoch = bindGlobalMetadataEpoch(store, () =>
@@ -563,7 +582,8 @@ async function composeOrganizationRuntime(
       api.diagnostic.flush();
     }
     await seedSecurity();
-    store.state.rowVersion = maxRowVersion(store.state);
+    store.state.rowVersion = 0;
+    await versionSeededRows(store, { isVirtual });
   };
   // The rows seeded again are no changes, and a token issued before them no longer names anything.
   const expireChanges = async () => {
@@ -613,7 +633,11 @@ async function composeOrganizationRuntime(
     // Every host calls it after it applied the Solution data, before that state is compared or saved.
     seedMappings,
     // The security parts of the Solution sources that a reload brings into force, in its transaction.
-    refreshSecurity: (source) => refreshSolutionSecurity(store, organizationId, source),
+    refreshSecurity: async (source) => {
+      await refreshSolutionSecurity(store, organizationId, source);
+      await correctUsers();
+    },
+    correctUsers,
     // What a replaced state lacks, for a caller that replaces it in the same transaction and calls expireChanges() after.
     seedAgain,
     expireChanges,

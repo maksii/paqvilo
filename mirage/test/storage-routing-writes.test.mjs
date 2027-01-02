@@ -146,7 +146,7 @@ test('a start removes what an interrupted process left in the storage folder', a
   const file = path.join(root, 'state.json');
   const first = await routingApi(t, { root, file, state: noteState(2) });
   await first.close();
-  await fs.writeFile(path.join(root, 'blobs', 'tmp', 'put-interrupted'), 'partial');
+  await fs.writeFile(path.join(root, 'blobs', 'tmp', 'put-00000000-0000-4000-8000-000000000001'), 'partial');
   await fs.writeFile(path.join(root, 'blobs', 'objects', 'f'.repeat(64)), 'stored, but in no index');
   const second = await routingApi(t, { root, file });
   assert.deepEqual(await fs.readdir(path.join(root, 'blobs', 'tmp')), []);

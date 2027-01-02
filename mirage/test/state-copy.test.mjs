@@ -254,9 +254,9 @@ test('a file that is no state is neither copied, read nor started on, and nothin
     'JSON null': 'null',
     'package.json': '{"name":"contoso","version":"1.0.0","settings":{}}',
     'discovery file': JSON.stringify({ version: 1, pid: 1, url: 'http://127.0.0.1:4100', stateFile }),
-    'half a state': '{"version":1,"tables":{',
+    'half a state': '{"tables":{',
     'two states': '{"version":1}{"version":1}',
-    'compressed state': gzipSync('{"version":1,"tables":{}}'),
+    'compressed state': gzipSync('{"tables":{}}'),
     'journal without its header': lines.join('\n'),
     'journal without a transaction': header + '\n',
     'record page': await fs.readFile(path.join(pages.parentPath, pages.name)),
@@ -281,10 +281,12 @@ test('a file that is no state is neither copied, read nor started on, and nothin
     }
     assert.deepEqual(await fs.readFile(file), Buffer.from(content), `${name} is left as it is`);
   }
-  // This release does not know what else belongs to a state of a newer one.
+  // This release does not know what else belongs to a state of another version.
   for (const [name, text] of [
     ['newer journal', '{"$paqvilo":"mirage-state-journal-v9"}\n{"op":"begin"}\n'],
     ['newer state', '{"version":99,"tables":{}}'],
+    ['earlier journal', '{"$paqvilo":"mirage-state-journal-v3"}\n{"op":"begin"}\n'],
+    ['earlier state', '{"version":1,"tables":{}}'],
   ]) {
     const file = path.join(dir, 'wrong', name);
     await fs.writeFile(file, text);
@@ -338,7 +340,7 @@ test('a section of another shape than a runtime starts on is refused by a copy, 
 
 test('a state that lacks sections is still one: it is copied and started on', async (t) => {
   const dir = await folder(t);
-  for (const [index, state] of [{}, { version: 1 }, { simulator: {} }, { settings: {} }].entries()) {
+  for (const [index, state] of [{}, { version: 4 }, { simulator: {} }, { settings: {} }].entries()) {
     const file = path.join(dir, `state-${index}.json`);
     const target = path.join(dir, `copy-${index}`, 'state.json');
     await fs.writeFile(file, JSON.stringify(state));
@@ -436,7 +438,7 @@ async function plainState(directory, { data = true, name = 'state.json' } = {}) 
     await fs.writeFile(path.join(directory, 'blobs/ab', own), own);
     await fs.writeFile(path.join(directory, 'mirage-vault.key'), `key of ${own}`);
   } else await fs.rm(path.join(directory, 'blobs'), { recursive: true });
-  await fs.writeFile(stateFile, JSON.stringify({ version: 1, tables: {}, from: own }));
+  await fs.writeFile(stateFile, JSON.stringify({ tables: {}, from: own }));
   return stateFile;
 }
 /** Runs `before(...parameters)` ahead of every call of one file function that the copy uses. */
@@ -581,7 +583,7 @@ test('a held state is copied again until one checkpoint was read whole, and the 
     until = 2;
   ahead(t, 'copyFile', async (from) => {
     if (from === stateFile && writes < until)
-      await fs.writeFile(stateFile, JSON.stringify({ version: 1, tables: {}, writes: ++writes }));
+      await fs.writeFile(stateFile, JSON.stringify({ tables: {}, writes: ++writes }));
   });
   const target = path.join(dir, 'copy/state.json');
   await copyLiveState(stateFile, target);

@@ -14,6 +14,8 @@ import {
   pickLabel,
   serializeXml,
 } from './solution-xml.mjs';
+import { nextRowVersion } from './dataverse-changes.mjs';
+import { isFormDifferential, mergeFormLayers, stackedFormLayers } from './form-layers.mjs';
 import { dropUnpublished, unpublishedVersion } from './dataverse-unpublished.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { wholeTableOf } from './solution-whole-tables.mjs';
@@ -390,6 +392,24 @@ function isCustomized(state, record, { id, row, managed }) {
   );
 }
 
+// Gives every layer that holds a form as changes only the form, and the name, that the layers now below it and its changes add
+// up to. Its own definition is kept as `changes`, so a layer that comes, goes or is replaced leaves nothing behind.
+function mergeFormRows(record) {
+  const base = record.formBelow ?? record.baseRow;
+  let stack = base?.formxml ? [base.formxml] : [];
+  let name = base?.name;
+  for (const layer of record.layers) {
+    const { row } = layer;
+    if (!layer.changes && isFormDifferential(row.formxml)) layer.changes = { formxml: row.formxml, name: row.name };
+    const formxml = layer.changes?.formxml ?? row.formxml;
+    if (!formxml) continue;
+    stack = stackedFormLayers(stack, formxml);
+    if (layer.changes)
+      layer.row = { ...row, formxml: mergeFormLayers(stack).xml, name: layer.changes.name || (name ?? '') };
+    name = layer.row.name || name;
+  }
+}
+
 // Puts what a solution says of a component on top of the layers of its row, and answers that layer.
 function pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping, taken, managed, overwrite }) {
   const record = (bag[id] ??= {
@@ -397,7 +417,11 @@ function pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping,
     baseRow: row ? cloneStateData(row) : null,
     layers: [],
   });
-  if (taken === 'unmanaged') record.baseRow = null;
+  if (taken === 'unmanaged') {
+    // The row goes with the solution that takes it, but a form that holds changes only still lies on its form.
+    if (record.baseRow?.formxml) record.formBelow = { formxml: record.baseRow.formxml, name: record.baseRow.name };
+    record.baseRow = null;
+  }
   // An update leaves an unmanaged change on top, as Dataverse does without `overwrite`.
   const active =
     !row ||
@@ -414,6 +438,7 @@ function pushPayloadLayer(state, bag, solutionId, { component, id, row, mapping,
     active,
   };
   record.layers.push(layer);
+  mergeFormRows(record);
   return layer;
 }
 
@@ -486,6 +511,12 @@ function passOnOrigin(origin, id, layer) {
   else delete origin[id];
 }
 
+// The layer on top stays, but its form is another one without the layer that went: another version for its readers.
+function versionChangedForm(state, row, restored) {
+  if (row?.versionnumber && restored?.versionnumber === row.versionnumber && restored.formxml !== row.formxml)
+    restored.versionnumber = nextRowVersion({ state });
+}
+
 // Answers the row that keeps an unmanaged change, if there is one.
 function removePayloadRecord(state, id, record, removed, bag, managed) {
   if (!record.layers.some((layer) => removed.has(lower(layer.solutionId)))) return undefined;
@@ -500,7 +531,9 @@ function removePayloadRecord(state, id, record, removed, bag, managed) {
   // What a managed solution introduced or took over goes with the last managed one, whatever unmanaged solution has it too.
   const own = removed.has(lower(state.dataverse.componentOrigin?.[id]));
   if (own) record.layers = record.layers.filter((layer) => managed.has(lower(layer.solutionId)));
+  mergeFormRows(record);
   const restored = remainingRow(record, row, { customized, managed });
+  versionChangedForm(state, row, restored);
   if (index >= 0) rows.splice(index, 1, ...(restored ? [restored] : []));
   else if (restored) rows.push(restored);
   if (index >= 0 && !restored) forgetDeletedRow(state, table, id);

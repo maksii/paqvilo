@@ -103,12 +103,24 @@ test('Bootstrap 3 Basic Form honors an authored one-row textarea and saves multi
   assert.equal(modal?.status(), 200);
   assert.equal(await notes.getAttribute('rows'), '1');
   assert.equal(await notes.inputValue(), edited);
-  // The standalone modal does not include the authored page's textarea styles.
-  assert.equal(await notes.evaluate((node) => getComputedStyle(node).minHeight), '34px');
-  assert.ok((await notes.boundingBox()).height < 80);
-  for (const name of ['longnotes', 'defaultnotes']) {
-    const textarea = page.locator(`textarea#${name}`);
-    assert.equal(await textarea.evaluate((node) => getComputedStyle(node).minHeight), '80px');
-    assert.ok((await textarea.boundingBox()).height >= 80);
-  }
+  // The standalone modal does not include the authored page's textarea styles: the rows alone give the height. The
+  // recorded form stylesheets of both Bootstrap versions set no height or minimum height for an editable text area.
+  const sizes = await page.locator('textarea.form-control').evaluateAll((nodes) =>
+    nodes.map((node) => {
+      const style = getComputedStyle(node);
+      const frame = ['paddingTop', 'paddingBottom', 'borderTopWidth', 'borderBottomWidth'];
+      const height =
+        node.getBoundingClientRect().height - frame.reduce((sum, name) => sum + parseFloat(style[name]), 0);
+      return { rows: node.rows, minimum: style.minHeight, line: height / node.rows };
+    }),
+  );
+  assert.deepEqual(
+    sizes.map(({ rows, minimum }) => [rows, minimum]),
+    [
+      [1, '0px'],
+      [7, '0px'],
+      [4, '0px'],
+    ],
+  );
+  assert.equal(new Set(sizes.map(({ line }) => Math.round(line))).size, 1);
 });

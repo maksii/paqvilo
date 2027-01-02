@@ -408,25 +408,42 @@
     while (node && !node.querySelector(`.${name}`)) node = node.parentElement;
     return node;
   };
+  const errorBox = (text, role) => {
+    const box = document.createElement('div');
+    box.className = 'error_message';
+    const line = document.createElement('p');
+    line.className = 'validator-text';
+    if (role) line.setAttribute('role', role);
+    line.textContent = text;
+    box.append(line);
+    return box;
+  };
   const columnMessage = (input, text) => {
     const control = input?.closest('.control') ?? input?.parentElement;
     if (!control) return;
     control.querySelector('.error_message')?.remove();
     if (!text) return;
-    const box = document.createElement('div');
-    box.className = 'error_message';
-    const line = document.createElement('p');
-    line.className = 'validator-text';
-    line.setAttribute('role', 'alert');
-    line.textContent = text;
-    box.append(line);
-    control.append(box);
+    control.append(errorBox(text, 'alert'));
   };
   // What refuses a chosen file before it is sent; the server checks it again.
   const fileProblem = (file, maxBytes, maxMb, tooLarge) => {
     if (!file.size) return resource('MinSize_File_Error', 'This file is empty. Choose a file with content.');
     if (Number(maxBytes) > 0 && file.size > Number(maxBytes)) return tooLarge.replace('{0}', () => maxMb);
     return '';
+  };
+  // The chosen files of the page together stay under one limit, which page scripts can read (both set on ready).
+  const overTotal = (size, earlier = 0) =>
+    w.sizeOfFiles + size - earlier > w.maxAllowedRequestSize
+      ? resource(
+          'Max_Attachment_Limit_Exceeded',
+          'The total size of all attachments exceeds the supported file limit of 128 MB',
+        )
+      : '';
+  const chosenSize = (id) => Number(byId(id)?.value) || 0;
+  const countFile = (id, size) => {
+    const field = `${id}hidden_file_size`;
+    w.sizeOfFiles += (size ?? 0) - chosenSize(field);
+    setValue(field, size === null ? '' : String(size));
   };
   const fileText = {
     none: () => resource('Text_For_No_File', 'No file selected'),
@@ -437,13 +454,14 @@
   const storedFileLink = (id) =>
     controlOf(byId(`${id}_input_file`), 'break-file-name')?.querySelector('.break-file-name > a');
   // A refused file leaves the column as it is stored: neither the file chosen before it nor a deletion stays pending.
-  // Not so a file over the size on a column that has a file (fileLoad).
+  // Not so on a column that has a file (fileLoad).
   const keepStoredFile = (id) => {
     const link = storedFileLink(id);
     const name = link?.textContent ?? '';
     setValue(`${id}hidden_file_change`, '');
     setValue(`${id}hidden_filename`, name);
-    for (const part of ['filetype', 'file_size']) setValue(`${id}hidden_${part}`, '');
+    setValue(`${id}hidden_filetype`, '');
+    countFile(id, null);
     presentFile(id, name);
     if (!link) return;
     show(link, true);
@@ -484,8 +502,14 @@
     if (input) input.value = '';
     columnMessage(input, '');
     setValue(`${id}hidden_file_change`, 'delete');
-    for (const part of ['filename', 'filetype', 'file_size']) setValue(`${id}hidden_${part}`, '');
+    for (const part of ['filename', 'filetype']) setValue(`${id}hidden_${part}`, '');
+    countFile(id, null);
     presentFile(id, '');
+    const announcement = document.createElement('span');
+    announcement.setAttribute('role', 'alert');
+    announcement.style.fontSize = '0';
+    announcement.setAttribute('aria-label', resource('File_Deleted_Successfully', 'File deleted successfully'));
+    byId(id)?.append(announcement);
     w.setIsDirty?.(id);
     byId(id)?.focus();
   });
@@ -493,17 +517,19 @@
     const file = input.files?.[0];
     // An emptied box (a cancelled chooser, $pages removeFile) drops the chosen file, or deletes the stored one.
     if (!file) return w.deleteFile(input, id);
-    const problem = fileProblem(
-      file,
-      maxBytes,
-      maxMb,
-      resource('MaxSize_File_Error', 'File is too large to upload. The maximum supported file size is {0} MB.'),
-    );
+    const problem =
+      fileProblem(
+        file,
+        maxBytes,
+        maxMb,
+        resource('MaxSize_File_Error', 'File is too large to upload. The maximum supported file size is {0} MB.'),
+      ) || overTotal(file.size, chosenSize(`${id}hidden_file_size`));
     if (problem) {
       input.value = '';
-      // A file over the size on a column that has a file also marks that file for deletion, so the next save removes it
-      // (recorded 2026-12-24, two runs, on a basic edit form). Not recorded: an empty file, a column without a file.
-      if (file.size && storedFileLink(id)) w.deleteFile(input, id);
+      // A refused file on a column that has a file also marks that file for deletion, so the next save removes it
+      // (recorded 2026-12-24, two runs, on a basic edit form, with a file over the size; the recorded script does the
+      // same for an empty file and for one over the total). Not recorded: a column without a file.
+      if (storedFileLink(id)) w.deleteFile(input, id);
       else keepStoredFile(id);
       columnMessage(input, problem);
       return undefined;
@@ -512,7 +538,7 @@
     setValue(`${id}hidden_file_change`, 'upload');
     setValue(`${id}hidden_filename`, file.name);
     setValue(`${id}hidden_filetype`, file.type);
-    setValue(`${id}hidden_file_size`, String(file.size));
+    countFile(id, file.size);
     presentFile(id, file.name);
     w.setIsDirty?.(id);
     return undefined;
@@ -531,6 +557,8 @@
     const shown = Boolean(file) || (stored && kept?.shown === true);
     show(inline, shown);
     show(control?.querySelector('.buttonfordeleteimage'), shown);
+    // A chosen image takes the place of the choose button until it is deleted or refused.
+    show(input?.nextElementSibling, !file);
     const name = control?.querySelector('.break-image-name');
     if (name) name.textContent = file ? file.name : fileText.none();
   };
@@ -539,9 +567,13 @@
     if (input) input.value = '';
     columnMessage(input, '');
     setValue(`${id}hidden`, '');
+    w.sizeOfFiles -= chosenSize(`${id}hidden_image_size`);
     setValue(`${id}hidden_image_size`, '');
     setValue(`${id}hidden_image_change`, 'true');
     presentImage(input, null);
+    input
+      ?.closest('.control')
+      ?.append(w.imageSuccessMessage(resource('Image_Deleted_Successfully', 'Image deleted successfully')));
     w.setIsDirty?.(id);
     byId(`${id}_input_image`)?.focus();
   });
@@ -549,28 +581,99 @@
     const { id } = input;
     const file = input.files?.[0];
     if (!file) return w.deleteImage(input, id);
-    const problem = fileProblem(
-      file,
-      maxBytes,
-      maxMb,
-      resource('MaxSize_Image_Exceeded', 'Image is too large to upload. The maximum supported image size is {0} MB.'),
-    );
+    const problem =
+      fileProblem(
+        file,
+        maxBytes,
+        maxMb,
+        resource('MaxSize_Image_Exceeded', 'Image is too large to upload. The maximum supported image size is {0} MB.'),
+      ) || overTotal(file.size);
     if (problem) {
       input.value = '';
+      w.sizeOfFiles -= chosenSize(`${id}hidden_image_size`);
       for (const part of ['', '_image_size', '_image_change']) setValue(`${id}hidden${part}`, '');
       presentImage(input, null, true);
       columnMessage(input, problem);
       return undefined;
     }
     columnMessage(input, '');
+    // As in the recorded script, an image chosen in place of another one counts on top of it.
+    w.sizeOfFiles += file.size;
     setValue(`${id}hidden_image_size`, String(file.size));
     setValue(`${id}hidden_image_change`, 'true');
     presentImage(input, file);
+    controlOf(input, 'image-inline')
+      ?.querySelector('.image-inline')
+      .append(w.imageSuccessMessage(resource('Image_Uploaded_Successfully', 'Image uploaded successfully')));
     w.setIsDirty?.(id);
     return undefined;
   });
 
+  // ---- the parts of an image or file control that a page script can build or change itself
+  // Sources: the recorded /xrm-adx/js/crmentityformview.js (the same file on Bootstrap 3 and Bootstrap 5 sites) for the
+  // names, the arguments and what each changes. `id` is the column's control; its hidden fields follow the control.
+  define('createInputElement', (label, size, message, totalMessage) => {
+    const input = document.createElement('input');
+    const quoted = [totalMessage, size, message].map((value) => {
+      const escaped = String(value).replace(/[\\']/g, (character) => `\\${character}`);
+      return `'${escaped}'`;
+    });
+    for (const [name, value] of Object.entries({
+      type: 'file',
+      accept: 'image/*',
+      'aria-label': label,
+      id: label,
+      onchange: `imageLoad(this,${quoted.join(', ')})`,
+    }))
+      input.setAttribute(name, value);
+    return input;
+  });
+  define('imageSuccessMessage', (message) => {
+    const line = document.createElement('p');
+    line.setAttribute('role', 'alert');
+    line.setAttribute('style', 'font-size: 0; margin: 0 0 !important');
+    line.setAttribute('tabindex', '0');
+    line.setAttribute('aria-label', message);
+    return line;
+  });
+  // The note stands between the image block and the hidden fields while the image is read.
+  const removeUploadingNote = (input) => {
+    const note = input.parentElement.nextElementSibling?.nextElementSibling;
+    if (note?.tagName === 'DIV') note.remove();
+  };
+  define('renderUploadingMessage', (input) => {
+    const note = document.createElement('div');
+    note.textContent = 'Uploading...';
+    byId(`${input.id}hidden`).before(note);
+    show(input.nextElementSibling, false);
+  });
+  define('renderInlineImage', (input, id, dataUri) => {
+    const block = input.parentElement.nextElementSibling;
+    const inline = block.firstElementChild;
+    inline.className = 'image-inline';
+    show(inline, true);
+    inline.querySelector('img').setAttribute('src', dataUri);
+    show(block.querySelector('.buttonfordeleteimage'), true);
+    inline.append(w.imageSuccessMessage(resource('Image_Uploaded_Successfully', 'Image uploaded successfully')));
+    removeUploadingNote(input);
+    byId(`${id}hidden`).setAttribute('value', dataUri.slice(dataUri.indexOf(',') + 1));
+  });
+  define('renderErrorMessage', (input, id, _size, text) => {
+    input.value = '';
+    show(input.nextElementSibling, true);
+    const hidden = byId(`${id}hidden`);
+    hidden.setAttribute('value', '');
+    removeUploadingNote(input);
+    hidden.before(errorBox(text));
+  });
+  define('renderSizeLimitVoilatedMessage', (input, id, text) => {
+    input.value = '';
+    byId(`${id}hidden_filename`).before(errorBox(text, 'alert'));
+  });
+
   function initializeFileImageValues() {
+    w.sizeOfFiles = 0;
+    w.maxAllowedRequestSize = 122_880_000;
     // On ready the file controls' hidden size field and the image controls' hidden value and size
     // fields (an image without a link) carry an explicit empty value, as the platform script sets
     // them; the file name field takes the shown file name.

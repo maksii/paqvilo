@@ -21,7 +21,7 @@ import {
 import * as icons from './dashboard-icons.mjs';
 import { HELP } from './help-content.mjs';
 import { oneAtATime } from './view-common.mjs';
-import { observedText } from './observed-text.mjs';
+import { observedProfilesText, observedText, platformFactsText } from './observed-text.mjs';
 import { view as servicesView } from './view-services.mjs';
 import { view as flowsView } from './view-flows.mjs';
 import { view as capabilitiesView } from './view-capabilities.mjs';
@@ -2262,6 +2262,12 @@ function pluginNotices(item, unsupportedBehavior) {
   else if (item.codeSourceDiagnostic) codeSourceNotice = `<p class="notice">${escape(item.codeSourceDiagnostic)}</p>`;
   return { unsupportedNotice, codeSourceNotice };
 }
+// The cases of a step whose mode depends on the record, in the order they are tried.
+function pluginCases(item) {
+  if (!item.cases) return '';
+  const cases = item.cases.map((entry) => `<li>${escape(entry.condition)} ${badge(entry.mode)}</li>`).join('');
+  return `<div class="data-line"><span class="data-label">Mode by record: the first case that matches</span><ol>${cases}</ol></div>`;
+}
 function pluginOperation(item, index) {
   const value = item.configuration ?? { mode: item.mode, status: 200, body: {} };
   const unsupportedBehavior = pluginUnsupportedBehavior(item, value);
@@ -2285,8 +2291,9 @@ function pluginOperation(item, index) {
       .filter(Boolean)
       .map((file) => `<p class="data-line"><span class="data-label">Metadata</span> <code>${escape(file)}</code></p>`)
       .join('')}${codeSourceNotice}
-    <form id="operation-form-${index}" data-operation-key="${escape(item.key)}" class="form-grid">
-      <div><label for="operation-mode-${index}">Local behaviour</label><select id="operation-mode-${index}" name="mode"${disabled}>${modes.map(([mode, label]) => `<option value="${mode}"${value.mode === mode ? ' selected' : ''}${(mode === 'handler' && !item.registered) || (mode === 'clr' && !item.clrAvailable) ? ' disabled' : ''}>${label}</option>`).join('')}</select></div>
+    ${pluginCases(item)}<form id="operation-form-${index}" data-operation-key="${escape(item.key)}" class="form-grid">
+      ${item.cases ? `<div><label class="checkbox-label"><input type="checkbox" name="keepCases" checked${disabled}> Keep the cases by record</label><p class="note field-help">Clear it to use the mode below for every record.</p></div>` : ''}
+      <div><label for="operation-mode-${index}">${item.cases ? 'Local behaviour when no case matches' : 'Local behaviour'}</label><select id="operation-mode-${index}" name="mode"${disabled}>${modes.map(([mode, label]) => `<option value="${mode}"${value.mode === mode ? ' selected' : ''}${(mode === 'handler' && !item.registered) || (mode === 'clr' && !item.clrAvailable) ? ' disabled' : ''}>${label}</option>`).join('')}</select></div>
       <div><label for="operation-status-${index}">Mock result status</label><input id="operation-status-${index}" name="status" type="number" min="200" max="599" value="${escape(value.status ?? 200)}"${disabled}><p class="note field-help">400 or above rejects the write and rolls back the local transaction.</p></div>
       <div><label for="operation-body-${index}">Mock result (JSON)</label><textarea id="operation-body-${index}" name="body" class="code-editor" rows="6" spellcheck="false"${disabled}>${escape(json(value.body ?? {}))}</textarea><p class="note field-help">${escape(mockHelp)} Use {"error":{"message":"Rejected"}} to reject explicitly.</p></div>
       <div class="toolbar"><button class="button primary" type="submit"${disabled}>Save local behaviour</button>${item.configuration ? `<button class="button" type="button" data-operation-reset="${escape(item.key)}">Use source default</button>` : ''}</div>
@@ -2336,6 +2343,7 @@ let selectedOperation = '',
 // Power Pages hosts list operations in /state; standalone hosts answer GET /operations and take overrides
 // through PATCH /config { operations } (the whole override map).
 const operationItems = () => (powerPages() ? (config().operations ?? []) : standaloneOperations);
+const operationCases = (key) => operationItems().find((item) => item.key === key)?.configuration?.cases;
 async function loadOperations() {
   if (!powerPages()) standaloneOperations = (await request('/operations')).items ?? [];
 }
@@ -2420,7 +2428,8 @@ function operations() {
           info: `How this runtime answers the operation. ${Object.values(HELP.operations?.fields ?? {}).join(' ')} Local override means you changed it here; Edit, then Use source default removes it.`,
           render: (item) => {
             const override = item.configuration ? ` ${badge('Local override', 'amber')}` : '';
-            return `${badge(item.configuration?.mode ?? item.mode)}${override}`;
+            const byRecord = item.cases ? ` ${badge('by record')}` : '';
+            return `${badge(item.configuration?.mode ?? item.mode)}${byRecord}${override}`;
           },
         },
         {
@@ -3641,11 +3650,14 @@ function scenarios() {
   );
 }
 
+/** A profile in the list, with the profile whose files come first. */
+const profileLabel = ({ id, extends: ancestors }) => (ancestors ? `${id} (extends ${ancestors[0]})` : id);
+
 function deploymentProfileControls(selection) {
   if (!powerPages())
     return `<p>${selection?.profiles?.length ? 'To change the active profile, set the default in your project configuration and restart.' : 'This project has no configured deployment profiles.'} <a href="/_setup/#settings">Open project settings</a></p>`;
   if (!selection?.profiles?.length)
-    return '<p class="note">Configure <code>mirage.deploymentProfiles</code> to select and pin mapped profiles here. Legacy exported profiles use <code>--deployment-profile NAME</code>.</p>';
+    return '<p class="note">Configure <code>mirage.deploymentProfiles</code> to select and pin mapped profiles here. Without them, <code>--deployment-profile NAME</code> selects a profile file of the export.</p>';
   const labels = {
     pages: 'Pages',
     environmentVariables: 'Environment variables',
@@ -3653,7 +3665,7 @@ function deploymentProfileControls(selection) {
   };
   const option = (value, label, selected) =>
     `<option value="${escape(value)}" ${selected ? 'selected' : ''}>${escape(label)}</option>`;
-  return `<form id="deployment-profile-form" class="form-grid section-gap"><div><label for="deployment-profile-id">Profile</label><select id="deployment-profile-id">${option('', 'No profile', !selection.profile)}${selection.profiles.map((profile) => option(profile.id, profile.id, selection.profile === profile.id)).join('')}</select></div><div>${Object.entries(
+  return `<form id="deployment-profile-form" class="form-grid section-gap"><div><label for="deployment-profile-id">Profile</label><select id="deployment-profile-id">${option('', 'No profile', !selection.profile)}${selection.profiles.map((profile) => option(profile.id, profileLabel(profile), selection.profile === profile.id)).join('')}</select></div><div>${Object.entries(
     labels,
   )
     .map(
@@ -3663,6 +3675,63 @@ function deploymentProfileControls(selection) {
     .join(
       '',
     )}</div><div class="toolbar"><button class="button primary" type="submit">Apply and pin locally</button><button class="button" type="submit" value="reset">Use configured defaults</button></div><p class="muted">${selection.pinned ? 'Pinned for this workspace.' : 'Following configured defaults.'} Default: ${escape(selection.default ?? 'None')}. Manual site and variable overrides take precedence. Connection references are local simulated records.</p></form>`;
+}
+
+const CORRECTION_STATUS = {
+  applied: ['Applied', 'green'],
+  'not-needed': ['No longer needed', 'amber'],
+  'source-changed': ['Source changed', 'amber'],
+  'target-missing': ['Record missing', 'amber'],
+  'file-missing': ['File missing', 'amber'],
+  pending: ['Checked at the start', ''],
+  'not-selected': ['Not selected', ''],
+};
+const CORRECTION_PURPOSE = {
+  'matches-live': 'Matches the hosted site',
+  'fixes-defect': 'Fixes a defect',
+  'local-only': 'Local only',
+};
+
+// The path tells apart the corrections of one flow.
+const correctionRecord = ({ target, field }) => {
+  const record = `${target.table} ${target.record}`;
+  return target.table === 'flow' ? `${record}, ${field}` : record;
+};
+
+function correctionsSwitch(corrections) {
+  if (!powerPages()) return '';
+  const choices = { all: 'All', faithful: 'All but repaired defects', none: 'None' };
+  const options = Object.entries(choices)
+    .map(
+      ([value, label]) =>
+        `<option value="${value}" ${corrections.apply === value ? 'selected' : ''}>${escape(label)}</option>`,
+    )
+    .join('');
+  return `<form id="corrections-form" class="toolbar section-gap"><label for="corrections-apply">Corrections to apply</label><select id="corrections-apply">${options}</select><button class="button primary" type="submit">Apply corrections</button></form>`;
+}
+
+function correctionsPanel(corrections) {
+  if (!corrections?.configured) return '';
+  const table = pagedTable('corrections', corrections.entries, {
+    caption: 'Corrections',
+    columns: [
+      { label: 'Correction', className: 'item-title', render: (item) => `<code>${escape(item.id)}</code>` },
+      {
+        label: 'Status',
+        render: (item) =>
+          badge(...CORRECTION_STATUS[item.status]) +
+          (item.changesAccess ? ` ${badge('Changes access', 'amber')}` : '') +
+          (item.message ? `<p class="muted">${escape(item.message)}</p>` : ''),
+      },
+      { label: 'Purpose', render: (item) => escape(CORRECTION_PURPOSE[item.purpose]) },
+      { label: 'Reason', render: (item) => escape(item.reason) },
+      { label: 'Record', render: (item) => escape(correctionRecord(item)) },
+      { label: 'File', render: (item) => `<code>${escape(item.file)}</code>` },
+    ],
+  });
+  const { applied, configured } = corrections;
+  const count = badge(`${applied.length} of ${configured} applied`, applied.length ? 'green' : '');
+  return `<section class="panel section-gap" data-panel="corrections"><div class="panel-heading"><h2>Corrections</h2>${count}</div>${panelHelp('environment.corrections')}<p class="note">${escape(corrections.line)}</p>${correctionsSwitch(corrections)}${table}</section>`;
 }
 
 function referenceEnvironmentsPanel(project, live) {
@@ -3768,7 +3837,8 @@ function environment() {
     (!env && !environmentError ? '<p role="status" class="muted">Loading environment…</p>' : '') +
     `<div class="${portal ? 'grid-two' : 'section-gap'}">` +
     (portal ? referenceEnvironmentsPanel(project, live) : '') +
-    `<section class="panel" data-panel="profile"><div class="panel-heading"><h2>Deployment profile</h2>${badge(env?.profileSelection?.profile || env?.deploymentProfile || 'None applied')}</div>${panelHelp('environment.profile')}<div class="detail-list"><div class="row"><span class="row-title">Profile field changes</span><span class="row-detail">${escape(env?.profileChanges ?? 0)}</span></div><div class="row"><span class="row-title">Available profiles</span><span class="row-detail">${escape(profileNames.join(', ') || 'None')}</span></div></div>${deploymentProfileControls(env?.profileSelection)}<p class="note">Profiles apply locally and do not identify the deployed commit.</p></section></div>` +
+    `<section class="panel" data-panel="profile"><div class="panel-heading"><h2>Deployment profile</h2>${badge(env?.profileSelection?.profile || env?.deploymentProfile || 'None applied')}</div>${panelHelp('environment.profile')}<div class="detail-list"><div class="row"><span class="row-title">Profile field changes</span><span class="row-detail">${escape(env?.profileChanges ?? 0)}</span></div><div class="row"><span class="row-title">Available profiles</span><span class="row-detail">${escape(profileNames.join(', ') || 'None')}</span></div></div>${observedRestartNotice(env?.profileSelection)}${deploymentProfileControls(env?.profileSelection)}<p class="note">Profiles apply locally and do not identify the deployed commit.</p></section></div>` +
+    correctionsPanel(env?.corrections) +
     environmentVariablesPanel(env?.environmentVariables) +
     // Reference reads and enrichment exist on the Power Pages host only.
     (!portal
@@ -3802,6 +3872,20 @@ function runtimeStartupText(timings) {
   return `${timings.startupMs} ms${solutions}`;
 }
 
+// The values per deployment profile. After a switch the profile of the start stays in force until a restart.
+function observedProfilesRow(report) {
+  if (!report) return '';
+  const waiting = report.restartRequired?.length
+    ? `. Restart Mirage to apply those of the selected profile: ${report.restartRequired.join(', ')}`
+    : '';
+  return `<div class="row" data-observed-profiles><span class="row-title">Observed settings per deployment profile</span><span class="row-detail source-path">${escape(observedProfilesText(report) + waiting)}</span></div>`;
+}
+/** The notice of the profile panel when the selected profile has observed settings that the running host did not read. */
+function observedRestartNotice(selection) {
+  const reason = selection?.observed?.restartReason;
+  return reason ? kit.notice(reason, 'warn') : '';
+}
+
 function runtimeState() {
   const status = state.status || {};
   if (!powerPages())
@@ -3824,6 +3908,7 @@ function runtimeState() {
   const signInText = runtimeSignInText(signIn);
   const observed = bootstrap.observed && typeof bootstrap.observed === 'object' ? bootstrap.observed : null;
   const observedLine = observed ? observedText(observed) : 'None recorded';
+  const profileRow = observedProfilesRow(bootstrap.observedProfiles);
   const row = (title, value) =>
     `<div class="row"><span class="row-title">${escape(title)}</span><span class="row-detail source-path">${escape(value ?? 'Not reported')}</span></div>`;
   const layerLabel = (layer) => {
@@ -3843,7 +3928,7 @@ function runtimeState() {
       'runtime-fingerprints',
       `Fingerprints and bootstrap facts${status.implementationChanged ? ' · restart to load edited runtime code' : ''}`,
       () =>
-        `<section><div class="panel-heading"><h2>Fingerprints</h2>${badge(status.implementationChanged ? 'Restart to load edited runtime code' : 'Runtime code current', status.implementationChanged ? 'amber' : 'green')}</div>${panelHelp('runtime.fingerprints')}<div class="detail-list">${row('Runtime revision', status.revision)}${row('Source fingerprint', status.sourceFingerprint)}${row('Loaded implementation', status.loadedImplementationFingerprint)}${row('Current implementation', status.implementationFingerprint)}${row('Source directory', status.sourceDir)}${row('Solution roots', roots.join(', ') || 'None')}${row('Solution layers', layers.map(layerLabel).join(' → ') || 'None')}${row('Environment variable definitions', String(bootstrap.environmentVariables ?? 0))}${row('Sign-in page', signInText)}${row('Observed platform behaviour', observedLine)}${row('Startup', startupText)}${row('Last source reload', reloadText)}</div>${
+        `<section><div class="panel-heading"><h2>Fingerprints</h2>${badge(status.implementationChanged ? 'Restart to load edited runtime code' : 'Runtime code current', status.implementationChanged ? 'amber' : 'green')}</div>${panelHelp('runtime.fingerprints')}<div class="detail-list">${row('Runtime revision', status.revision)}${row('Source fingerprint', status.sourceFingerprint)}${row('Loaded implementation', status.loadedImplementationFingerprint)}${row('Current implementation', status.implementationFingerprint)}${row('Source directory', status.sourceDir)}${row('Solution roots', roots.join(', ') || 'None')}${row('Solution layers', layers.map(layerLabel).join(' → ') || 'None')}${row('Environment variable definitions', String(bootstrap.environmentVariables ?? 0))}${row('Sign-in page', signInText)}${row('Platform facts', bootstrap.platformFacts ? platformFactsText(bootstrap.platformFacts) : null)}${row('Observed platform behaviour', observedLine)}${profileRow}${row('Startup', startupText)}${row('Last source reload', reloadText)}</div>${
           layers.length
             ? pagedTable('solution-layers', layers, {
                 caption: 'Solution layers in load order',
@@ -3885,6 +3970,8 @@ function runtimeState() {
 
 // ---- Dataverse API view: /_sim/api/dataverse status, registrations, users and the request ring buffer.
 let dataverseResult,
+  // The requests of the last 300 seconds by application and query; null while a runtime does not answer them.
+  dataverseGroups = null,
   dataverseError = '',
   dataverseDisabled = false,
   // A created secret lives only in this page until dismissed; GET payloads never carry it.
@@ -3893,7 +3980,11 @@ let dataverseResult,
   dataverseEditing = null;
 async function loadDataverse() {
   try {
-    const result = await request('/dataverse?summary=1');
+    const [result, groups] = await Promise.all([
+      request('/dataverse?summary=1'),
+      request('/dataverse/requests/groups').catch(() => null),
+    ]);
+    dataverseGroups = Array.isArray(groups?.groups) ? groups : null;
     if (!result.requestCounts) {
       const recent = (await request('/dataverse/requests').catch(() => result)).requests ?? [];
       result.requestCounts = { retained: recent.length, failed: recent.filter((entry) => entry.status >= 400).length };
@@ -3906,6 +3997,50 @@ async function loadDataverse() {
     dataverseDisabled = error.details?.error?.code === 'DataverseDisabled';
     dataverseError = dataverseDisabled ? '' : error.message;
   }
+}
+const requestApplication = ({ appId, displayName }) =>
+  appId
+    ? `${escape(displayName ?? 'Unknown application')}<div class="row-detail"><code>${escape(appId)}</code></div>`
+    : 'No application';
+const requestShape = ({ method, path, query, operation, parts }) => {
+  const lines = [
+    ...(operation ? [escape(operation)] : []),
+    ...(query ? [`<code>${escape(query)}</code>`] : []),
+    ...(parts ?? []).map(({ request: part, count }) => `${count} × <code>${escape(part)}</code>`),
+  ];
+  const details = lines.map((line) => `<div class="row-detail">${line}</div>`).join('');
+  return `<code>${escape(method + ' ' + path)}</code>${details}`;
+};
+// Which requests an application repeats, and what they use of the request limit of one user.
+function requestGroups(result) {
+  if (!result?.groups.length) return result ? '<p class="note">No requests in the last 5 minutes.</p>' : '';
+  const share = ({ limitShare, busiestUserRequests }) =>
+    limitShare === null
+      ? 'No limit set'
+      : `${(limitShare * 100).toFixed(1)} %<div class="row-detail">${busiestUserRequests} of ${result.requestLimit}</div>`;
+  const numbers = [
+    { label: 'Last 5 minutes', render: ({ count }) => String(count) },
+    {
+      label: 'Failed',
+      render: ({ failed, failedItems }) =>
+        String(failed) + (failedItems ? `<div class="row-detail">${failedItems} failed in batches</div>` : ''),
+    },
+    { label: 'Request limit used', render: share },
+  ];
+  const application = { label: 'Application', render: requestApplication };
+  const partial = result.complete
+    ? ''
+    : kit.notice(
+        'The log no longer holds every request of the last 5 minutes: the counts are too low. Raise dataverse.requestLogSize.',
+        'amber',
+      );
+  return `${partial}<h3>By application</h3>${pagedTable('dv-request-applications', result.applications, {
+    caption: 'Requests of the last 5 minutes by application',
+    columns: [application, ...numbers],
+  })}<h3>By application and query</h3>${pagedTable('dv-request-groups', result.groups, {
+    caption: 'Requests of the last 5 minutes by application and query',
+    columns: [application, { label: 'Request', render: requestShape }, ...numbers],
+  })}`;
 }
 // The user and workflow whose single edit form is open.
 let dataverseUserEditing = null,
@@ -4284,7 +4419,7 @@ const ACCESS_MODES = {
         },
       )}<form id="dv-identity-form" class="form-grid section-gap"><div><label for="dv-identity-name">Identity name</label><input id="dv-identity-name" required>${kit.fieldHelp('dv-identity-name', 'The display name of the identity and its application user.')}</div><div><label for="dv-identity-client">Client id (optional GUID)</label><input id="dv-identity-client" placeholder="Generated when empty">${kit.fieldHelp('dv-identity-client', 'The client_id a workload sends to the endpoint; generated when empty.')}</div><div><label for="dv-identity-principal">Principal id (optional GUID)</label><input id="dv-identity-principal" placeholder="Generated when empty">${kit.fieldHelp('dv-identity-principal', 'The oid claim of the issued tokens; generated when empty.')}</div><div><label>Roles</label>${roleChoices('dv-identity-role', ['Basic User'])}</div><div><button class="button" type="submit">Add managed identity</button></div></form></section>`,
   );
-  // The request ring stays (newest 500); the requests themselves are read in Activity, one activity per request.
+  // The runtime keeps the newest requests (dataverse.requestLogSize); the requests themselves are read in Activity, one activity per request.
   const { retained, failed: failedRequests } = result.requestCounts;
   const keptBadge = badge(`${retained} retained`);
   const failedBadge = failedRequests ? badge(`${failedRequests} failed`, 'red') : '';
@@ -4295,7 +4430,7 @@ const ACCESS_MODES = {
     ? `<div class="toolbar"><a class="button" href="#activity?host=dataverse-api">Activity of the Dataverse API →</a>${failedLink}</div>`
     : '';
   const requestSummary = retained ? '' : '<p>No requests have reached the Dataverse API yet.</p>';
-  const requests = `<section class="panel section-gap" data-panel="dv-requests"><div class="panel-heading"><h2>Recent requests</h2>${keptBadge}${failedBadge}</div>${panelHelp('dataverse.requests')}${requestSummary}${activityLinks}</section>`;
+  const requests = `<section class="panel section-gap" data-panel="dv-requests"><div class="panel-heading"><h2>Recent requests</h2>${keptBadge}${failedBadge}</div>${panelHelp('dataverse.requests')}${requestSummary}${activityLinks}${requestGroups(dataverseGroups)}</section>`;
   const reset = powerPages()
     ? `<section class="panel section-gap"><div class="panel-heading"><h2>Reset</h2>${badge('Local state change', 'amber')}</div>${panelHelp('dataverse.reset')}<p class="note">Rebuild the workspace from the imported sources, the startup preset and the datasets of the startup profile. Application registrations, users with their passwords and role assignments are kept; the other security tables are seeded again.</p><button class="button danger" data-action="reset-workspace">Reset to imported defaults</button></section>`
     : '';
@@ -6209,6 +6344,7 @@ document.addEventListener(
       'enrichment-form',
       'session-override-form',
       'deployment-profile-form',
+      'corrections-form',
     ].includes(event.target.id) &&
     !event.target.matches('form[data-operation-key]')
   )
@@ -6230,14 +6366,24 @@ document.addEventListener(
                 ]),
               ),
             };
-      await request('/environment/profiles', { method: 'PUT', body: JSON.stringify(pin) });
+      const applied = await request('/environment/profiles', { method: 'PUT', body: JSON.stringify(pin) });
       drafts.delete('deployment-profile-form');
       const updated = await refresh();
-      if (updated) notify(pin ? 'Deployment profile pinned locally.' : 'Configured profile defaults restored.');
+      const reason = applied.observed?.restartReason;
+      const waiting = reason ? ` ${reason}` : '';
+      if (updated)
+        notify((pin ? 'Deployment profile pinned locally.' : 'Configured profile defaults restored.') + waiting);
+    } else if (event.target.id === 'corrections-form') {
+      const corrections = $('#corrections-apply').value;
+      await request('/environment/profiles', { method: 'PUT', body: JSON.stringify({ corrections }) });
+      drafts.delete('corrections-form');
+      if (await refresh()) notify('Choice of corrections pinned locally.');
     } else if (event.target.matches('form[data-operation-key]')) {
       const form = event.target;
+      const cases = form.elements.keepCases?.checked && operationCases(form.dataset.operationKey);
       await saveOperation(form.dataset.operationKey, {
         mode: form.elements.mode.value,
+        ...(cases ? { cases } : {}),
         status: Number(form.elements.status.value),
         body: parseJson(form.elements.body.value),
         ...(form.elements.steps ? { steps: parseJson(form.elements.steps.value) } : {}),

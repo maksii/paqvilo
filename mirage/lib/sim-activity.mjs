@@ -123,6 +123,7 @@ export function resolveRenderSources(index, refs, sourceDir = null) {
       recordId: source.recordId ?? null,
       field: Array.isArray(source.fieldPath) ? source.fieldPath.join('.') : null,
       languageId: source.languageId ?? null,
+      ...(source.correction ? { correction: source.correction.id } : {}),
     });
   }
   return { sourceDir, items, missing };

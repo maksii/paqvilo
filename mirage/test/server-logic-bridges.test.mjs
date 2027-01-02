@@ -174,7 +174,7 @@ test('Dataverse.InvokeCustomApi runs the custom API through the organization', a
   const hosted = await run(
     t,
     `function post(){return Server.Connector.Dataverse.InvokeCustomApi('post','fx_Echo','{"Text":"hi"}');}`,
-    { services, hosted: true },
+    { services },
   );
   assert.equal(hosted.StatusCode, 200);
   assert.match(
@@ -271,41 +271,35 @@ test('HttpClient reaches a declared loopback rewrite and refuses any other host 
   const local = `http://127.0.0.1:${server.address().port}/`;
   const code =
     "async function post(){ Server.Logger.Error('invented failure', 7); const a = JSON.parse(await Server.Connector.HttpClient.PostAsync('https://api.example.test/objects', JSON.stringify({ n: 1 }), { client_id: 'c1' }, 'application/json')); const b = JSON.parse(await Server.Connector.HttpClient.GetAsync('https://other.example.test/x')); return [a, b]; }";
-  // The refusal is Mirage's own limit in both response modes. Only its envelope differs.
-  for (const [hosted, status, text] of [
-    [false, 502, 'HTTP target is not a declared local service'],
+  // The refusal is Mirage's own limit, in the envelope of a hosted site.
+  const logs = [],
+    diagnostics = [];
+  const [reached, refused] = await run(t, code, {
+    services: {
+      httpRewrites: { 'https://api.example.test/': local },
+      log: (entry) => logs.push(entry),
+      diagnostic: (entry) => diagnostics.push(entry),
+    },
+  });
+  assert.deepEqual([reached.StatusCode, reached.IsSuccessStatusCode], [200, true]);
+  assert.deepEqual(JSON.parse(reached.Body), { path: '/objects', method: 'POST', body: '{"n":1}', client: 'c1' });
+  assert.deepEqual(
+    [refused.StatusCode, refused.IsSuccessStatusCode, refused.ServerError, refused.ServerErrorMessage],
     [
-      true,
       0,
+      false,
+      true,
       "Error executing GET request to 'https://other.example.test/x': An error occurred while sending the request.",
     ],
-  ]) {
-    const logs = [],
-      diagnostics = [];
-    const [reached, refused] = await run(t, code, {
-      hosted,
-      services: {
-        httpRewrites: { 'https://api.example.test/': local },
-        log: (entry) => logs.push(entry),
-        diagnostic: (entry) => diagnostics.push(entry),
-      },
-    });
-    assert.deepEqual([reached.StatusCode, reached.IsSuccessStatusCode], [200, true]);
-    assert.deepEqual(JSON.parse(reached.Body), { path: '/objects', method: 'POST', body: '{"n":1}', client: 'c1' });
-    assert.deepEqual(
-      [refused.StatusCode, refused.IsSuccessStatusCode, refused.ServerError, refused.ServerErrorMessage],
-      [status, false, true, text],
-    );
-    assert.deepEqual(
-      diagnostics.map((entry) => [entry.code, entry.host]),
-      [['SERVER_LOGIC_HTTP_REFUSED', 'other.example.test']],
-    );
-    assert.deepEqual(
-      logs.map((entry) => [entry.level, entry.message]),
-      [['Error', 'invented failure 7']],
-    );
-    assert.equal(logs[0].operationId, diagnostics[0].operationId);
-    assert.equal(requests, 1, 'only the declared service was called');
-    requests = 0;
-  }
+  );
+  assert.deepEqual(
+    diagnostics.map((entry) => [entry.code, entry.host]),
+    [['SERVER_LOGIC_HTTP_REFUSED', 'other.example.test']],
+  );
+  assert.deepEqual(
+    logs.map((entry) => [entry.level, entry.message]),
+    [['Error', 'invented failure 7']],
+  );
+  assert.equal(logs[0].operationId, diagnostics[0].operationId);
+  assert.equal(requests, 1, 'only the declared service was called');
 });

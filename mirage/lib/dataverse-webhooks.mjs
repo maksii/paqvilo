@@ -498,8 +498,11 @@ function asyncRecordContext(store, facts, initiating) {
   frame.callerIdentity ??= identity;
   // The job runs under its request's correlation (x-ms-correlation-request-id), as the delivery does.
   frame.correlationId ??= facts.correlationId;
+  // A change without a Dataverse caller takes the business unit of its user, as the synchronous context does.
+  const user = store.tableRows('systemuser').find((row) => same(row.systemuserid, initiating));
+  const context = { businessUnitId: lookup(user?.businessunitid) ?? undefined };
   const answer = clrContext({
-    runtime: { descriptor: { context: {}, serviceProfile: { userId: initiating } } },
+    runtime: { descriptor: { context, serviceProfile: { userId: initiating } } },
     store,
     step: { ...item, isolationMode: 1, contract: { ...item.contract, mode: 1 } },
     entity,
@@ -539,6 +542,16 @@ function asyncRecordContext(store, facts, initiating) {
   });
 }
 
+// A change without a request user (administration, pack rule, scheduled flow, data pack) still has one in Dataverse: the
+// system user the row's modifiedby names, else SYSTEM, as the audit history records such a write (dataverse-audit.mjs).
+function userWithoutRequest(store, { record, previous }) {
+  const users = store.tableRows('systemuser');
+  const modifiedBy = lookup((record ?? previous)?.modifiedby);
+  const user =
+    users.find((row) => same(row.systemuserid, modifiedBy)) ?? users.find((row) => row.fullname === 'SYSTEM');
+  return user?.systemuserid ?? null;
+}
+
 /** The RemoteExecutionContext of one step run, with the documented sample
  * properties and typed message parameters. */
 /* NOSONAR */ export function remoteExecutionContext(store, facts) {
@@ -566,7 +579,7 @@ function asyncRecordContext(store, facts, initiating) {
       : null;
   const org = organizationRecord(store) ?? {};
   // A portal request runs as the site's host application user (plugin-portal-caller.mjs).
-  const initiating = facts.portalCaller ?? identity?.systemUserId ?? identity?.id ?? null;
+  const initiating = facts.portalCaller ?? identity?.systemUserId ?? identity?.id ?? userWithoutRequest(store, facts);
   if (asyncExecution && facts.initialFrame && !facts.customApi && ['create', 'update', 'delete'].includes(operation))
     return asyncRecordContext(store, facts, initiating);
   const user = store.tableRows('systemuser').find((row) => same(row.systemuserid, initiating));

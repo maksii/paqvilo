@@ -35,9 +35,9 @@ export function nameChoices(name, names, label, { close: heading = 'Close matche
 }
 
 /** The refusal of a startup profile (`--profile`) the selected site does not define, with the ones it does. */
-export const unknownProfile = (name, profiles) =>
+export const unknownProfile = (name, profiles, hint = '') =>
   new Error(
-    `Unknown Mirage startup profile ${JSON.stringify(name)}. ${nameChoices(name, Object.keys(profiles ?? {}), 'startup profiles')}`,
+    `Unknown Mirage startup profile ${JSON.stringify(name)}. ${nameChoices(name, Object.keys(profiles ?? {}), 'startup profiles')}${hint}`,
   );
 
 /** The refusal of a site the catalogue does not configure for Mirage, with the ones it does. */

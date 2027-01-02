@@ -100,11 +100,9 @@ read-only trigger while its source-enabled component editor remains editable; ca
 and unbound fields remain refused by the backend. Authored input feedback updates and restores from
 actual control events. These captures do not claim visitor authentication, every form variant or submission.
 
-The selected site requires explicit existing `observed` settings: `liquidHtmlVoidSerialization: html` and
-`liquidPathAndQueryFragment: query`, plus `liquidRuntimeCompatibility: observed` and
-`liquidFilterErrors: observed` for the language cases. These settings are part of the test input, with
-evidence, rather than inferred global platform defaults. Native integer-plus-string failure now follows
-the recorded parameter-count error under the selected filter-error mode.
+The selected site requires the `observed` setting `liquidRuntimeCompatibility: observed` for the language cases. It is
+part of the test input, with evidence, rather than inferred global platform defaults. Native integer-plus-string failure now follows
+the recorded parameter-count error.
 
 ## Evidence and replay
 

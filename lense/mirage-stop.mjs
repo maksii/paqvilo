@@ -49,18 +49,13 @@ const anySignal = (...signals) => {
 async function requestShutdown(url, signal, stillOwned) {
   if (!loopbackUrl(url)) return false;
   try {
-    let prefix = '/_sim/api';
-    let response = await fetch(new URL(`${prefix}/state?summary=1`, url), { signal });
-    if (response.status === 404) {
-      prefix = '/__sim/api';
-      response = await fetch(new URL(`${prefix}/state?summary=1`, url), { signal });
-    }
+    const response = await fetch(new URL('/_sim/api/state?summary=1', url), { signal });
     if (!response.ok) return await saysClosing(response);
     const state = await response.json();
     if (typeof state.csrf !== 'string' || !state.csrf) return false;
     // The state request can outlive its runtime. Never send a shutdown to a new owner of the same port.
     if (!(await stillOwned())) return false;
-    const stopped = await fetch(new URL(`${prefix}/shutdown`, url), {
+    const stopped = await fetch(new URL('/_sim/api/shutdown', url), {
       method: 'POST',
       headers: { 'x-sim-csrf': state.csrf },
       signal,

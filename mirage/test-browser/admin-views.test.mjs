@@ -683,8 +683,8 @@ const MONITOR_STATE = {
   diagnostics: [{ code: 'FX_FINDING', message: 'Invented finding.' }],
 };
 
-// @test-kind contract: Activity groups queue sends by transport and old webhook bookmarks can still open them
-test('Activity reports Service Bus under messaging and keeps old delivery links working', async (t) => {
+// @test-kind contract: Activity groups queue sends by transport and opens them from a filtered link
+test('Activity reports Service Bus under messaging and opens it from a filtered link', async (t) => {
   const traces = createTraceStore({ settings: { level: 'summary' } });
   recordTraffic(traces);
   const api = traces.start({ kind: 'http', name: 'POST /invented/orders', module: 'portal' });
@@ -703,7 +703,7 @@ test('Activity reports Service Bus under messaging and keeps old delivery links 
   await breakdown.waitFor();
   assert.deepEqual(await breakdown.locator('tbody tr td:first-child code').allTextContents(), ['servicebus']);
   await page.evaluate(() => {
-    location.hash = '#activity?kind=webhook&module=webhooks';
+    location.hash = '#activity?kind=servicebus&module=messaging';
   });
   const order = page.locator(`#activity-open-${api.traceId}`);
   await order.waitFor();

@@ -19,7 +19,6 @@ const mapping = {
   fields: { itemid: { type: 'guid' }, name: { type: 'text' } },
 };
 const initial = () => ({
-  version: 1,
   mappings: { item: mapping },
   tables: { item: [] },
   settings: { permissionMode: 'permissive' },
@@ -839,4 +838,27 @@ test('declared DATA can load partitions before the organization seeds its standa
     (await open()).state.tables.flowrun.map((row) => row.name),
     [undefined, 'changed', undefined],
   );
+});
+
+test('another version of an unchanged row is no edit, in a table without a DATA file and in an operation definition', async (t) => {
+  const seed = {
+    mappings: { item: { entitySet: 'items', idColumn: 'itemid' }, other: { entitySet: 'others', idColumn: 'otherid' } },
+    tables: {
+      other: [{ otherid: id, name: 'Same', versionnumber: 7 }],
+      customapi: [{ customapiid: id, uniquename: 'invented_Operation', versionnumber: 8 }],
+    },
+  };
+  const files = [{ file: 'data.json', tables: { item: { path: ['records'], idColumn: 'itemid' } } }];
+  const { store, open } = await workspace(t, 'simulation', { seed, files });
+  const write = (table, values) =>
+    store.transact(() =>
+      store.mutateRow(table, store.state.tables[table], 0, { ...store.state.tables[table][0], ...values }),
+    );
+  await write('other', { versionnumber: 20 });
+  await write('customapi', { versionnumber: 21 });
+  assert.equal(store.storageAdapter.report(store.state).dirtyRecords, 0);
+  const { tables } = (await open()).state;
+  assert.deepEqual([tables.other[0].versionnumber, tables.customapi[0].versionnumber], [20, 21]);
+  await assert.rejects(write('other', { name: 'Changed' }), { code: 'SimulationDataTargetRequired' });
+  await assert.rejects(write('customapi', { name: 'Changed' }), { code: 'SimulationSchemaDisabled' });
 });

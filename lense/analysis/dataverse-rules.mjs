@@ -15,6 +15,9 @@ import {
 } from './dataverse-document.mjs';
 import { analyzeDataverseSchema, collectDataverseSchema } from './dataverse-schema.mjs';
 import { dataverseQueryRules, analyzeDataverseQueries } from './dataverse-query.mjs';
+import { isVaultReference, literalCredential, namesCredential, shownName } from './credentials.mjs';
+import { structuredLocator } from './structured-location.mjs';
+import YAML from '../yaml-lazy.mjs';
 import { SDK_MESSAGES } from '../../mirage/lib/dataverse-sdk-message-catalogue.mjs';
 
 const alm = 'https://learn.microsoft.com/power-platform/alm/solution-concepts-alm';
@@ -55,8 +58,8 @@ export const dataverseRules = [
     'Invalid explicit solution version',
     'error',
     'reliability',
-    'A solution version is not four nonnegative 32-bit integer components.',
-    'Use major.minor.build.revision with each component between zero and 2147483647.',
+    'A solution version is not two to four nonnegative 32-bit integer components. Solution import takes the version as written, but creating the solution row through the Web API refuses it.',
+    'Use major.minor, major.minor.build or major.minor.build.revision with each component between zero and 2147483647.',
     alm,
   ),
   rule(
@@ -265,7 +268,12 @@ const fieldsForNode = (node) =>
 function validVersion(value) {
   if (typeof value !== 'string') return false;
   const components = value.split('.');
-  return components.length === 4 && components.every((part) => /^\d{1,10}$/.test(part) && Number(part) <= 2147483647);
+  // The parts that creating the row takes (recorded 2027-01-01, two runs); import checks none.
+  return (
+    components.length >= 2 &&
+    components.length <= 4 &&
+    components.every((part) => /^\d{1,10}$/.test(part) && Number(part) <= 2147483647)
+  );
 }
 
 function inspectManifestComponent(document, node, seen, emit) {
@@ -356,18 +364,21 @@ function addObjectBindings(document, state) {
     if (hasValue(metadataFields(row).connectionid)) state.connections.push(document.at(row, 'connectionid'));
 }
 
-function bindingName(fields, source) {
+function declaredName(fields, source) {
   const name = fields.schemaname ?? fields.schemaName;
-  if (hasValue(name)) return lower(name);
+  if (hasValue(name)) return String(name).trim();
   const parts = String(source.relativeFile ?? source.file)
     .replaceAll('\\', '/')
     .split('/');
   const index = parts.findIndex((part) => lower(part) === 'environmentvariabledefinitions');
-  return index >= 0 ? lower(parts[index + 1]) : '';
+  return index >= 0 ? (parts[index + 1] ?? '') : '';
 }
+
+const bindingName = (fields, source) => lower(declaredName(fields, source));
 
 function secretReference(value, parsed) {
   if (typeof value !== 'string') return false;
+  if (isVaultReference(value)) return true;
   const parts = value.split('/').map((part) => lower(part));
   if (
     parts[1] === 'subscriptions' &&
@@ -385,7 +396,7 @@ function secretReference(value, parsed) {
 
 function currentValues(state) {
   const selected = new Map();
-  for (const row of state.values) {
+  for (const row of state.values.filter(({ fields }) => hasValue(fields.value))) {
     const key = JSON.stringify([rootKey(row.source), bindingName(row.fields, row.source)]);
     const values = selected.get(key) ?? [];
     values.push(row);
@@ -410,27 +421,49 @@ function literalFacts(value, cache) {
   return result;
 }
 
-function inspectEnvironmentValue(definition, selected, emit, cache) {
-  const { fields, source } = definition,
-    name = bindingName(fields, source);
-  const value = selected.length ? selected[0].fields.value : fields.defaultvalue;
-  const field = selected.length ? 'value' : 'defaultvalue';
+const isSecretType = ({ type }) => ['secret', '100000005'].includes(lower(type));
+
+// The value that applies: the current one, else the default. A value row can be there without a value.
+function inspectEnvironmentValue(definition, [current], emit, cache) {
+  const { fields } = definition;
+  const row = current ?? definition;
+  const field = current ? 'value' : 'defaultvalue';
+  const value = row.fields[field];
   if (!hasValue(value)) {
     if (actualBoolean(fields.isrequired)) emit('DV-ENV-002', placed(definition));
     return;
   }
   if (externalValue(value)) return;
-  const facts = literalFacts(value, cache);
-  const type = lower(fields.type),
-    secret =
-      ['secret', '100000005'].includes(type) ||
-      /(?:secret|password|apikey|api_key|access_token|connectionstring)/i.test(name);
-  if (secret && !facts.secretReference) emit('DV-ENV-001', placed(selected[0] ?? definition, field), field);
-  if (['json', '100000003'].includes(type) && !facts.jsonValid)
-    emit('DV-ENV-003', placed(selected[0] ?? definition, field), field);
+  if (['json', '100000003'].includes(lower(fields.type)) && !literalFacts(value, cache).jsonValid)
+    emit('DV-ENV-003', placed(row, field), field);
 }
 
-function inspectEnvironment(state, emit) {
+/** Reports a default or current value that is a literal credential by its name, its type or its own form. */
+function inspectLiteralCredential(row, field, { secretNames, names, cache }, emit) {
+  const value = row.fields[field];
+  const name = declaredName(row.fields, row.source);
+  if (!hasValue(value) || literalFacts(value, cache).secretReference) return;
+  const text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+  // The name of a variable refers to that variable.
+  if (names.has(lower(text.trim()))) return;
+  const form = literalCredential(text, secretNames.has(lower(name)) || namesCredential(name));
+  if (!form) return;
+  const variable = name ? `Variable '${shownName(name)}', ` : '';
+  const detail = `${variable}${field === 'value' ? 'value' : 'default value'}: ${form}.`;
+  emit('DV-ENV-001', placed(row, field), field, undefined, detail);
+}
+
+// Every value of the export counts, also a default that a current value replaces and a value without its definition.
+function inspectLiteralCredentials(state, settings, emit, cache) {
+  const nameOf = ({ fields, source }) => bindingName(fields, source);
+  const secretNames = new Set(state.definitions.filter(({ fields }) => isSecretType(fields)).map(nameOf));
+  const names = new Set(state.definitions.map(nameOf).filter(Boolean));
+  const known = { secretNames, names, cache };
+  for (const row of state.definitions) inspectLiteralCredential(row, 'defaultvalue', known, emit);
+  for (const row of [...state.values, ...settings]) inspectLiteralCredential(row, 'value', known, emit);
+}
+
+function inspectEnvironment(state, settings, emit) {
   const values = currentValues(state);
   const cache = new Map();
   for (const definition of state.definitions) {
@@ -444,7 +477,29 @@ function inspectEnvironment(state, emit) {
     }
     inspectEnvironmentValue(definition, selected, emit, cache);
   }
+  inspectLiteralCredentials(state, settings, emit, cache);
   for (const source of state.connections) emit('DV-CONNECTION-001', source, 'connectionid');
+}
+
+/** The environment variable rows of the settings files of deployment profiles, and the files that could not be read. */
+function settingsRows(files) {
+  const rows = [];
+  const unread = [];
+  for (const { file, text } of files) {
+    const entry = { file, text, line: 1, column: 1 };
+    try {
+      if (text === null) throw new Error('The file could not be read');
+      const value = /\.json$/i.test(file) ? JSON.parse(text) : YAML.parse(text, { maxAliasCount: 0 });
+      const document = { entry, at: structuredLocator(entry, value) };
+      const listed = value?.EnvironmentVariables;
+      if (!Array.isArray(listed) || listed.some((row) => row === null || typeof row !== 'object'))
+        throw new Error('The file has no list of environment variables');
+      for (const row of listed) rows.push(objectRow(document, row));
+    } catch {
+      unread.push(file);
+    }
+  }
+  return { rows, unread };
 }
 
 function inspectPluginImage(document, image, { message, stage }, emit) {
@@ -556,18 +611,27 @@ function inspectDocument(document, schemaFacts, emit, skipped) {
     skipped.push({ file: document.entry.file, reason: 'unparsed-embedded-fetchxml' });
 }
 
-/** Pure checks over the caller's bounded local inventory; no project modules or commands are executed. */
-export function analyzeDataverse(entries, emit) {
+/**
+ * Pure checks over the caller's bounded local inventory; no project modules or commands are executed. `settingsFiles` are
+ * the `{ file, text }` of deployment profiles, which are read only for literal credentials.
+ */
+export function analyzeDataverse(entries, emit, { settingsFiles = [] } = {}) {
   const state = { definitions: [], values: [], connections: [] };
   const { documents, skipped, metadataFiles, unreviewed } = collectDocuments(entries, state, emit);
-  inspectEnvironment(state, emit);
+  const settings = settingsRows(settingsFiles);
+  // A file that the rule cannot read leaves the analysis incomplete, as an unreadable file of a source root does.
+  for (const file of settings.unread) {
+    skipped.push({ file, reason: 'unparsed-dataverse-metadata' });
+    emit('DV-SOURCE-001', { file, line: 1, column: 1, text: '', exactLocation: false });
+  }
+  inspectEnvironment(state, settings.rows, emit);
   const querySummary = analyzeDataverseQueries(entries, emit);
   const schemaFacts = collectDataverseSchema(documents);
   for (const document of documents) inspectDocument(document, schemaFacts, emit, skipped);
   skipped.push(...querySummary.skipped);
   const summary = {
     domain: 'dataverse',
-    files: new Set([...metadataFiles, ...querySummary.fileNames]).size,
+    files: new Set([...metadataFiles, ...querySummary.fileNames, ...settings.unread]).size,
     recognized: documents.length + querySummary.queries,
     complete: skipped.length === 0,
     skipped,
@@ -609,6 +673,7 @@ export function analyzeDataverse(entries, emit) {
     ]) + documents.filter((document) => document.format === 'object').length;
   return {
     ...summary,
+    settingsNotRead: settings.unread,
     domains: [
       summary,
       {

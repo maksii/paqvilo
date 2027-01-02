@@ -10,9 +10,9 @@ import { CHILD_HANG_GUARD_MS } from './smoke-process.mjs';
 import { baseVersion } from './release-version.mjs';
 
 // The C# sources compiled at run time: the plug-in host, the compatible .NET Framework assemblies, the outbound guard and
-// the startup hook of a local Functions worker.
+// the startup hooks of a local Functions worker and of ServiceClient programs.
 const CLR_SOURCES =
-  /^mirage\/lib\/(?:plugin-clr-host|outbound-guard-hook|functions-startup-hook|clr-compat-[a-z0-9-]+)\.cs$/;
+  /^mirage\/lib\/(?:plugin-clr-host|outbound-guard-hook|functions-startup-hook|service-client-hook|clr-compat-[a-z0-9-]+)\.cs$/;
 
 // The type declarations beside the public entry modules.
 const API_DECLARATIONS = new Set([
@@ -68,6 +68,7 @@ const MODEL_DRIVEN_FILES = new Set(
     'http.mjs',
     'icons.mjs',
     'index.html',
+    'inventory.mjs',
     'power-pages.mjs',
     'providers.mjs',
     'provenance-registry.mjs',
@@ -202,6 +203,7 @@ export const PROJECT_TEMPLATE_FILES = [
 
 export const REQUIRED_RELEASE_FILES = [
   'schemas/catalogue.schema.json',
+  'schemas/corrections.schema.json',
   'schemas/project.schema.json',
   'lense/model-driven.mjs',
   'lense/commands/model-driven.mjs',
@@ -255,6 +257,8 @@ export const REQUIRED_RELEASE_FILES = [
   'lense/project-editor.mjs',
   'lense/scaffold.mjs',
   'lense/dev-messages.mjs',
+  'lense/editor-tasks.mjs',
+  'lense/jsonc.mjs',
   'lense/dev-reports.mjs',
   'lense/dev-source-watch.mjs',
   'docs/project-scaffold.md',
@@ -316,6 +320,7 @@ export const REQUIRED_RELEASE_FILES = [
   'licenses/bootstrap.txt',
   'licenses/jquery.txt',
   'licenses/dompurify.txt',
+  'licenses/underscore.txt',
   'licenses/sql4cds.txt',
   'licenses/xrm-portals-community-edition.txt',
   'licenses/cc-by-4.0.txt',
@@ -363,6 +368,7 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/work-counter.mjs',
   'mirage/lib/plugin-clr-host.cs',
   'mirage/lib/outbound-guard-hook.cs',
+  'mirage/lib/service-client-hook.cs',
   'mirage/lib/outbound-guard-node.cjs',
   'mirage/lib/clr-compat.mjs',
   'mirage/lib/clr-compat-system-web-extensions.cs',
@@ -380,6 +386,30 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/trace.mjs',
   'mirage/runtime-command.mjs',
   'mirage/operations.mjs',
+  'mirage/plugins.mjs',
+  'mirage/plugins-command.mjs',
+  'mirage/dotnet-builds.mjs',
+  'mirage/dotnet-builds-command.mjs',
+  'mirage/docs/companion-builds.md',
+  'mirage/capture-web-files.mjs',
+  'mirage/compare-profiles.mjs',
+  'mirage/app-inventory.mjs',
+  'mirage/reset.mjs',
+  'mirage/capture-configuration.mjs',
+  'mirage/compare-hosted.mjs',
+  'mirage/capture-data.mjs',
+  'mirage/compare-data.mjs',
+  'mirage/corrections.mjs',
+  'mirage/local-resources.mjs',
+  'mirage/local-resources-command.mjs',
+  'mirage/lib/plugin-assembly-build.mjs',
+  'mirage/lib/dotnet-build.mjs',
+  'mirage/lib/dotnet-build-api.mjs',
+  'mirage/lib/dotnet-build-process.mjs',
+  'mirage/lib/dotnet-build-text.mjs',
+  'mirage/lib/dotnet-project-build.mjs',
+  'mirage/lib/captured-web-files.mjs',
+  'mirage/lib/local-resource-download.mjs',
   'mirage/operations-command.mjs',
   'mirage/operations-options.mjs',
   'mirage/scene.mjs',
@@ -404,7 +434,9 @@ export const REQUIRED_RELEASE_FILES = [
   'mirage/lib/datetimepicker-compat.js',
   'mirage/lib/jqueryui-dialog-compat.js',
   'mirage/lib/date-format-compat.js',
+  'mirage/lib/postpreform-parts-compat.js',
   'mirage/lib/footer-spacing-compat.js',
+  'mirage/lib/faceted-search-compat.js',
   'mirage/lib/footer-overlap-check.js',
   'mirage/lib/bootstrap-fonts/glyphicons-halflings-regular.woff2',
   'mirage/admin/app.mjs',
@@ -573,7 +605,7 @@ export function validateReleaseFiles(files, root) {
     /^lense\/[a-z0-9/-]+\.mjs$/,
     /^lense\/setup\/[a-z0-9-]+\.(?:html|css)$/,
     /^lense\/setup\/favicon\.svg$/,
-    /^schemas\/(?:catalogue|project)\.schema\.json$/,
+    /^schemas\/(?:catalogue|corrections|project)\.schema\.json$/,
     /^docs\/[a-z0-9-]+\.md$/,
     /^docs\/baseline\/[a-z0-9-]+\.md$/,
     /^examples\/project\/(?:README\.md|package\.json|paqvilo\.config\.yml|gitignore\.template|cli\.mjs)$/,

@@ -51,8 +51,6 @@ async function start(t) {
   const app = await createSimulator({
     sourceDir: directory,
     watch: false,
-    // The client errors of a malformed reference; the recorded site answers 500 for them.
-    observed: { webApiReferenceErrors: 'dataverse' },
     initial: {
       mappings: {
         probeentry: {
@@ -197,7 +195,9 @@ test('malformed JSON and non-object Web API bodies reject create/update/property
   }
 });
 
-// @test-kind security: a refused reference must answer the client error of a malformed bind, never an unexpected 500
+// Recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each: a create with
+// either reference answers 500 9004010A and writes no row.
+// @test-kind security+observation: a reference with a cut-off percent escape is refused as the hosted sites refuse it, with the answer of any other malformed reference, and writes nothing
 test('a malformed percent escape in an absolute bind is refused like any other malformed reference', async () => {
   const { app, call } = await shared;
   const origin = new URL(app.url).origin;
@@ -206,8 +206,11 @@ test('a malformed percent escape in an absolute bind is refused like any other m
     call(COLLECTION, { method: 'POST', body: { 'referenceid@odata.bind': value, title: 'Escape probe' } });
   const unclosed = await bind(`${origin}${COLLECTION}(`);
   const escaped = await bind(`${origin}${COLLECTION}(%E0%A4%A)`);
-  assert.equal(unclosed.status, 400);
-  assert.equal(escaped.status, 400, `malformed escape answers ${escaped.status}: ${escaped.text}`);
+  for (const refused of [unclosed, escaped]) {
+    assert.equal(refused.status, 500, refused.text);
+    assert.equal(refused.json.error.code, '9004010A');
+    assert.equal(refused.json.error.message, 'An unexpected error occurred while processing the request');
+  }
   assert.deepEqual(escaped.json.error, unclosed.json.error);
   assert.deepEqual(probeState(app), before, 'a refused bind must not mutate rows or versions');
 });

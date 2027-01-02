@@ -7,7 +7,6 @@ import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import {
   StateTracker,
-  restorePartInPlace,
   stateTrackingChecks,
   untracked,
   untrackedEntries,
@@ -22,6 +21,7 @@ import {
   random,
   runOnModel,
   runOnStore,
+  seedSections,
   seedState,
 } from './support/generated-transactions.mjs';
 import { idsOf, rowOperations } from './support/row-operations.mjs';
@@ -146,7 +146,6 @@ test('members replaced, removed and assigned again are restored, and reading cod
 });
 
 test('a member removed before it was handed out and put back by a restore in place is copied when it is handed out afterwards', () => {
-  const clone = (value) => cloneStateData(value, { forkTables: true });
   for (const key of ['tables', 'mappings'])
     // The last member, and one whose place the restore puts back.
     for (const name of ['c', 'b']) {
@@ -161,7 +160,7 @@ test('a member removed before it was handed out and put back by a restore in pla
         savepoint = tracker.backup(),
         member = untrackedMember(state[key], name);
       delete state[key][name];
-      restorePartInPlace(savepoint.parts.get(key), state[key], { fresh: clone });
+      savepoint.restoreInto(state);
       savepoint.close();
       assert.equal(untrackedMember(state[key], name), member, `${what}: the object every backup shares`);
       assert.deepEqual(Object.keys(state[key]), ['a', 'b', 'c'], what);
@@ -508,6 +507,85 @@ for (const [name, options, journaled] of [
     }
   });
 }
+
+for (const [name, options, journaled] of [
+  ['tracked', { tracked: true }, false],
+  ['journaled', { incremental: true }, true],
+]) {
+  test(`generated ${name} transactions that change any part of the state leave the state the whole-copy model leaves`, async () => {
+    for (let seed = 1; seed <= 60; seed++) {
+      const next = random(seed * 104729),
+        store = new DataStore({ state: seedSections() }),
+        model = { state: plain(store.snapshot()) };
+      for (let round = 0; round < 12; round++) {
+        const transaction = generateTransaction(next, { journaled, sections: true });
+        const context = `seed ${seed}, round ${round}: ${describeTransaction(transaction)}`;
+        runOnModel(model, transaction);
+        await runOnStore(store, transaction, options);
+        assert.deepEqual(store.snapshot(), model.state, context);
+        // To the order of the members at every depth, which decides what a file and a version of the mappings say.
+        const text = ({ tables: _tables, ...sections }) => JSON.stringify(sections);
+        assert.equal(text(store.snapshot()), text(model.state), context);
+        for (const read of [(state) => state, (state) => state.dataverse, (state) => state.dataverse.files]) {
+          assert.equal(descriptorKinds(read(store.state) ?? {}).includes('accessor'), false, context);
+        }
+      }
+    }
+  });
+}
+
+test('a write beside large sections shares every member and entry that it does not take, in every kind of transaction', async () => {
+  for (const [kind, options] of Object.entries(KINDS)) {
+    if (kind === 'plain') continue; // copies the whole state first
+    const store = new DataStore({ state: seedSections() }),
+      { dataverse, simulator, permissions } = store.state,
+      two = simulator.flowRuns.two;
+    await store.transact(() => {
+      store.state.simulator.flowRuns.one.journal.step = 'changed';
+      store.insertRow('t0', store.tableRows('t0'), { t0id: 9, v: 9 });
+    }, options);
+    const after = store.state;
+    assert.equal(after.simulator.flowRuns.one.journal.step, 'changed', kind);
+    assert.equal(after.simulator.flowRuns.two, two, `${kind}: the other run`);
+    assert.equal(after.dataverse.diagnostics, dataverse.diagnostics, `${kind}: a list of the same size as before`);
+    assert.equal(after.dataverse.files, dataverse.files, `${kind}: a store of entries`);
+    assert.equal(after.permissions, permissions, `${kind}: a section of its own`);
+  }
+});
+
+test('readers beside a transaction whose step waits see every section as it was, until the commit and after a rollback', async () => {
+  for (const fails of [false, true])
+    for (const options of [{ tracked: true }, { incremental: true }]) {
+      const store = new DataStore({ state: seedSections() }),
+        before = plain(store.snapshot()),
+        entered = Promise.withResolvers(),
+        release = Promise.withResolvers(),
+        failure = new Error('rejected');
+      const run = store.transact(async () => {
+        store.state.simulator.flowRuns.one.journal.step = 'pending';
+        store.state.dataverse.diagnostics.push({ code: 'pending' });
+        delete store.state.dataverse.files.two;
+        store.state.permissions = [];
+        store.isolatePluginTransaction(); // as when a synchronous step waits for its service
+        entered.resolve();
+        await release.promise;
+        if (fails) throw failure;
+      }, options);
+      await entered.promise;
+      const seen = plain(store.snapshot());
+      release.resolve();
+      if (fails) await assert.rejects(run, failure);
+      else await run;
+      assert.deepEqual(seen, before);
+      const after = store.snapshot();
+      if (fails) assert.deepEqual(after, before);
+      else {
+        assert.equal(after.simulator.flowRuns.one.journal.step, 'pending');
+        assert.deepEqual(Object.keys(after.dataverse.files), ['one']);
+        assert.deepEqual(after.permissions, []);
+      }
+    }
+});
 
 // The transactions that copy the whole state first or work on a private copy are the oracle of the other two.
 const KINDS = {

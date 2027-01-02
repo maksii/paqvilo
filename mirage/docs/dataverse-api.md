@@ -92,6 +92,7 @@ Unknown keys are refused.
 | `asyncStartDelayMs`                                              | Delay before an asynchronous plug-in step or web hook job may start after its commit, 0 to 600000, default `1000`. See [asynchronous steps](dataverse-plugins.md#asynchronous-steps-and-system-jobs).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `readCache`                                                      | `true` keeps the answers of repeated record reads until something in the organization changes. Default `false`. See [repeated reads](#repeated-reads).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `readWorkers`                                                    | Threads that answer record reads beside the main thread, 0 to 8. Default `0`. Each one holds a copy of the organization in memory. See [reads on more than one thread](#reads-on-more-than-one-thread).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `requestLogSize`                                                 | How many finished requests of the listener are kept for the administration, 100 to 50000. Default `5000`. See [which requests an application repeats](#which-requests-an-application-repeats).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                              |
 | `maxUploadSessions`, `maxUploadBytes`                            | Memory bounds for in-flight uploads: open sessions (chunked `PATCH`, `Initialize*BlocksUpload`, SAS upload) and bytes held across them plus inline note and attachment SAS download copies. Idle sessions do not expire. At capacity, Mirage can evict the least recently used range or download session. Open block uploads keep their slots. A request that still exceeds a limit gets 400 naming the setting. Defaults `32` and `268435456` (256 MiB).                                                                                                                                                                                                                                                                                                                                                                                   |
 | `currencyCode`, `currencySymbol`                                 | Base currency (`transactioncurrency` row). Defaults `USD` and `$`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 | `localeId`                                                       | Organization LCID (`organization.localeid` and `languagecode`). Default `1033`.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
@@ -173,15 +174,10 @@ Client notes:
   `http_proxy=http://127.0.0.1:<port>`, where `<port>` is the Dataverse API's, and it reaches Mirage on any port. .NET
   then also sends the application's other `http://` requests there, except to hosts in `no_proxy`. .NET Framework
   ignores `http_proxy`: set `port: 80` for it, which must be free and on macOS and Linux needs administrator rights. Use
-  the constructor that takes a token provider. `IOrganizationService` calls go to the
-  [SOAP endpoint](#soap-organization-service). The supported form is the token-provider constructor,
-  `new ServiceClient(new Uri(origin), url => GetTokenAsync(), useUniqueInstance: true)`. A connection string
-  (`AuthType=ClientSecret;...`) cannot use the local authority in the usual setup: MSAL refuses an http authority, and
-  the connection string takes no certificate authority of its own and no `WithInstanceDiscovery(false)`. It connects
-  only with `tls: true`, a certificate that the operating system trusts, and port 443 or a CONNECT proxy
-  (`https_proxy`) that leads port 443 to Mirage, because the client drops the port over https too. It then also calls
-  `login.microsoftonline.com`; the connection works when that call is blocked, and the call leaves your machine when
-  nothing blocks it.
+  the constructor that takes a token provider,
+  `new ServiceClient(new Uri(origin), url => GetTokenAsync(), useUniqueInstance: true)`. `IOrganizationService` calls go
+  to the [SOAP endpoint](#soap-organization-service). A program that Mirage starts can keep its connection string: see
+  [ServiceClient with a connection string](#serviceclient-with-a-connection-string).
 - **`Microsoft.CrmSdk.XrmTooling.CoreAssembly`** (`CrmServiceClient`, .NET Framework, used by XrmToolBox) lets Entra
   validate the authority of its own authentication types, so it cannot use the local authority. Set `port: 80`, register
   an `IOverrideAuthHookWrapper` in `CrmServiceClient.AuthOverrideHook` and construct
@@ -210,7 +206,61 @@ application is unknown: the token request answered `AADSTS700016` and `GET /_sim
 `dataverse.applications` or register it again. Any other refused token request is listed as `dataverse token refused` with
 the `clientId`, the `grant` and the `error` code. Every failed request is listed the same way as
 `dataverse request failed` with its `requestId`, `requestPath` (no query string), `status` and `reason` (the error message, which may quote a query's filter text); tokens and secrets are
-never listed.
+never listed. A SOAP request that faults also has `operation` (the message), `table` and `errorCode`. Each failed item of an
+`ExecuteMultiple` and each failed request of a `$batch` is an entry of its own, also where the batch answers 200: `itemIndex`
+is its place, counted from 0 (the `RequestIndex`, or the place in `parts` of the
+[request log](#which-requests-an-application-repeats)), and `operation` is its message, its function or action, or its HTTP
+method. Of one batch the first 100 are listed, and one more entry counts the rest.
+
+## ServiceClient with a connection string
+
+A .NET program that calls `new ServiceClient("AuthType=ClientSecret;Url=...;ClientId=...;ClientSecret=...")` runs
+unchanged when Mirage starts it. Set `serviceClient: true` on its
+[companion service](data-packs.md#companion-services) and give it the local connection string:
+
+```yaml
+dataverse:
+  enabled: true
+  applications:
+    - appId: 44444444-4444-4444-8444-444444444444
+      displayName: Orders
+      roles: ['System Administrator']
+companionServices:
+  - name: orders
+    command: [dotnet, bin/Release/net10.0/Orders.dll]
+    outbound: loopback-only
+    serviceClient: true
+    entraAuthority: local
+    clientId: 44444444-4444-4444-8444-444444444444
+    env:
+      DATAVERSE: 'AuthType=ClientSecret;Url=${dataverseOrigin};ClientId=${clientId};ClientSecret=${clientSecret}'
+```
+
+It needs a .NET SDK 10 or later, but no `tls`, certificate, proxy, port 80 or administrator rights. An
+[Azure Functions project](azure-functions.md#dataverse-connection-strings) works the same way.
+
+Mirage adds a startup hook (`DOTNET_STARTUP_HOOKS`) that changes these HTTP calls of the process and of the .NET programs
+it starts, and no others:
+
+- MSAL accepts only an https authority. The 401 answer that names the authority says `https`, and calls to that address
+  go to the local authority over http.
+- MSAL asks `login.microsoftonline.com` whether it knows the authority. The local authority answers that question, so the
+  call does not leave your machine, also without `outbound: loopback-only`.
+- The client drops the port from its Web API calls. Calls to `/api/data/` and `/XRMServices/` on the default port of a
+  loopback address go to the port of the Dataverse API.
+
+Limits:
+
+- Write the address as `${dataverseOrigin}` gives it. The client refuses `localhost` as an organization URL.
+- .NET Framework, Native AOT and trimmed programs run no startup hooks. An HTTP handler with
+  `ActivityHeadersPropagator = null` is not changed.
+- With [`trustedAuthority`](#link-runtimes-by-hand) the authority must be listed with an http loopback address.
+- The [SDK gate](#sdk-compatibility-checks) covers `AuthType=ClientSecret` with version 1.2.27 of the package.
+
+If you start the program yourself, a connection string connects only with `tls: true`, a certificate that the operating
+system trusts, and port 443 or a CONNECT proxy (`https_proxy`) that leads port 443 to Mirage. MSAL then also calls
+`login.microsoftonline.com`; the connection works when that call is blocked, and the call leaves your machine when
+nothing blocks it.
 
 ## Public names through your gateway
 
@@ -406,6 +456,12 @@ is reported as `SOLUTION_ROLE_PRIVILEGE_UNKNOWN` in `state.dataverse.securityDia
 id, and by its name only where a file states no id. Two of one name with different ids stay two and are reported there as
 `SOLUTION_SECURITY_NAME_CONFLICT`. Give them different names, or the same id if they are one.
 
+A file can list a privilege or a permission more than once. The same one again adds nothing: two permission IDs for one column
+with equal rights are stored once, with the first ID. A privilege at two depths, a permission ID with two columns or two sets
+of rights, or two permission IDs with different rights for one column is refused with 409 `SecuritySeedIdentityConflict`,
+which names what to correct in the file. This also holds for a role or profile that you changed. On a site with enhanced
+authorization a start refuses table permissions in the same way when they give a generated role one privilege at two depths.
+
 A role or profile that you changed (`AddPrivilegesRole`, `ReplacePrivilegesRole`, `RemovePrivilegeRole`, profile edits,
 another name, description or `isinherited`) is treated differently by a start and by an import:
 
@@ -434,8 +490,8 @@ messages, steps and step images. It makes no difference whether a request, a plu
 creates the role; only the request is recorded. `ImportSolution` puts the four for SharePoint into every role of its ZIP.
 An export lists them as every other privilege.
 
-A start is no import: a role of a Solution source has the privileges of its file and no others, and a role in the state of
-an earlier version gets none added. Import the role, or grant the four yourself, where a test needs them.
+A start is no import: a role of a Solution source has the privileges of its file and no others. Import the role, or grant
+the four yourself, where a test needs them.
 
 `prvReadSharePointDocument` opens the table `sharepointdocument`, but no document by itself. The caller also needs read
 access to the record and to its `sharepointdocumentlocation`. Without SharePoint there are no documents to read.
@@ -489,6 +545,14 @@ On tables that declare `overriddencreatedon`, use that column to import a histor
 sets `createdon` to the supplied instant and records the import time in `overriddencreatedon` and `modifiedon`.
 A future instant returns 400 `0x80040239`. A later update preserves both creation timestamps. On a table with a
 create-only `importsequencenumber`, PATCH ignores that field and applies the other valid changes.
+
+`timezoneruleversionnumber` is the rule version of the time zone of the user who writes the row (`usersettings.timezonecode`;
+UTC for a user without settings, as an application user is). It is null until a write fills a date column of the table
+itself, of any behaviour; `createdon` and `modifiedon` do not count. It stays when the dates are emptied, and a value that
+the client sends is kept. Rows are recorded on 2027-01-01 for UTC (4) and Chisinau (0). The 88 time zones whose rules all
+have the same version get that version, read from `timezonerules` on the same day. For the other 53, such as Samoa, the
+version that a row gets is not recorded: it gets the version of UTC here, which can differ from the one that Dataverse
+stores. A row that the portal or a data pack wrote with a date has no stored version and reads as the one of UTC.
 
 **Depth.** A user-owned row is evaluated against its owner's business unit; a user-owned row without an owner is visible
 only at Global depth.
@@ -833,6 +897,13 @@ To add or remove a link, a user needs Append and Append To on both tables, which
 answer is 403 `0x80040220`, names the missing privilege and changes nothing (recorded 2026-12-25, two runs, each right taken
 away alone). The service of a plug-in that runs as a user follows the same rule in Mirage, which is not recorded.
 
+The parties of an email ask for rights of their own. A create and a `PATCH` with `email_activity_parties` need Append To and
+Append on Activity, and each contact that a party names needs Append To on Contact; an address alone (`addressused`) does not.
+Without one the answer is 403 `0x80040220` with the missing privilege, and a refused `PATCH` keeps the old parties. An email
+without parties needs neither, and a create needs no Write (recorded 2027-01-01, two runs of seven roles at organization level).
+Not recorded, and not asked in Mirage: how deep a role holds the two rights in a `PATCH`, a `PATCH` that creates the email, and a
+`PATCH` of another activity.
+
 An intersect table has no privileges. Every user reads all its rows, also without Read on the linked tables (read live
 2026-12-25 with 17 tables; a user without any role was not tried). A read by key answers 400: "The 'Retrieve' method does not
 support entities of type …".
@@ -911,8 +982,7 @@ The [portal Web API](dataverse-parity.md#portal-web-api-paging) has separate pag
 - A collection query counts **all joined lookup links**, as the recorded v9.2 organization does. Seven lookups with a nested parent each plus
   one more root lookup succeeded. Eight with a parent each returned 400 `0x8004430d`, even in a batch.
   A keyed row read accepted sixteen. Split a wider query. The limit is `QueryLinkEntityLimit` under `platform`, as for
-  FetchXML: 15 by default. Only the default is recorded. `observed.dataverseExpandLimit: root`, the
-  default of earlier versions, counts only the lookups at the root.
+  FetchXML: 15 by default. Only the default is recorded.
 - `fetchXml` queries, and `savedQuery=<id>` / `userQuery=<id>` from stored FetchXML (also on a collection-valued
   navigation, many-to-many included).
 - Collation: grouping and distinct compare under the organization collation (`settings.collation`, default `CI_AI`, as
@@ -1116,7 +1186,8 @@ answers a SOAP fault (HTTP 500):
 - A value for a file column in `Create`, `Update`, `Upsert` or a `*Multiple` message is ignored without an error, whether
   it is `null`, another row's file id or an unknown id, as recorded. Use the file upload messages and `DeleteFile`.
 - A failing request in `ExecuteTransaction` answers HTTP 500 with an `ExecuteTransactionFault`. In `ExecuteMultiple` the
-  fault is in its item, and `IsFaulted` is true.
+  fault is in its item, and `IsFaulted` is true. `/_sim/api/diagnostics` lists the failed items, and the
+  [request log](#which-requests-an-application-repeats) counts them.
 
 ### Metadata writes
 
@@ -1290,6 +1361,9 @@ Mirage follows only the main rules of Dataverse Solutions. Test the details of l
   `DELETE` of its row) [deletes its components with their data](#uninstalling-a-managed-solution), and is refused while
   another component depends on them. Both outlast a restart although the source is still configured: importing the solution, or a
   new state, brings it back.
+- A solution's version is stored and exported as written: `1.0` and `1.0.3` are not padded to four parts. A Solution
+  that states none gets `1.0`. `ImportSolution` takes any text. A create or update of the `solutions` row takes two to
+  four numeric parts; anything else answers 400 `0x8004f01e` (only the create refusals are recorded).
 - `ExportSolution` (`prvExportCustomization`) returns the zip as `ExportSolutionFile`, including metadata written with
   `MSCRM.SolutionUniqueName`. A solution listed from a source exports what the source holds (tables with their forms and
   views, choices, relationships, workflows, plug-ins, web resources, apps and its other components) with the changes
@@ -1425,9 +1499,6 @@ state before you try this with data that you need.
 `RetrieveDependenciesForUninstall` lists what blocks an uninstall. After `UninstallSolutionAsync` the `message` of the job
 says how many components were deleted, and which tables and columns with their data. This text is Mirage's own.
 
-A managed solution in a state of an earlier version did not take over tables, columns and the other components that you had
-before, so its uninstall leaves them. Uninstall it and import it again if you want the new rule.
-
 #### Components that a request adds
 
 A create or update that names an unmanaged solution in `MSCRM.SolutionUniqueName` adds what it writes to that solution,
@@ -1485,9 +1556,9 @@ privilege requests. The service of a .NET plug-in takes it on `Create`, `Update`
   values. A cloud flow follows a changed state, but its steps always run from the JSON file of the source, also when you
   change `clientdata`.
 - This is a rule of Mirage: Dataverse has no sources. A reload counts as a start. A
-  [reset](bootstrap-and-sources.md) puts the source's values back. A state of an earlier version does not say what the
-  source said before. At its first start, a changed web resource, form, view or app stays; for the other kinds the source
-  wins, except where it leaves a column empty.
+  [reset](bootstrap-and-sources.md) puts the source's values back. Rows that were there before their source, such as
+  those of a data pack, do not say what the source said before. At the first start with the source, a changed web
+  resource, form, view or app stays; for the other kinds the source wins, except where it leaves a column empty.
 - A site map can be created without a source that has one: its table is a [standard table](#standard-tables).
 - Component types above 10000 differ between organizations: custom APIs with their parts, connection references and app
   settings. `solutioncomponentdefinitions` gives the `solutioncomponenttype` for each `name`. The numbers in Mirage are its
@@ -1839,8 +1910,7 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   pattern, and delete it. A bulk delete that names a job with a pattern skips it; whether it is counted as a failure
   was not recorded, and here it is not counted. The operation row of a waiting job can be deleted, and the job stays.
 
-- A job that an earlier release saved with an hourly, weekly or monthly pattern goes on with it. Its date moves month by
-  month, is cut to the end of a short month and keeps the shorter day (31 January, 28 February, 28 March), as recorded
+- A job row of a data pack can have an hourly, weekly, monthly or yearly pattern. Its date then moves month by month, is cut to the end of a short month and keeps the shorter day (31 January, 28 February, 28 March), as recorded
   for a yearly job. A next run after the year 9999 is not queued. Flow Recurrence triggers and the hourly rollup
   calculation have their own schedules, and none of these rules applies to them.
 - `ParseImport`, `TransformImport` and `ImportRecordsImport` create rows from the CSV text of an `importfile`. Without an
@@ -1959,9 +2029,8 @@ readable like any other. Writes through the portal and `/_sim/` are audited too,
   `message` stay. A new `postponeuntil` runs it at that time, and it waits again when no branch holds. A delete of the record wakes it and ends the job Canceled (local model). An on-demand run that suspends hands its
   system job to the same runner. Waiting jobs survive a restart. A suspended job (waiting, or stopped at a failed step)
   continues with the steps its run started with, also when the workflow was edited, deactivated or deleted meanwhile
-  (hosted); a run that starts after the edit uses the new steps. A job that an earlier version of Mirage suspended holds no
-  steps: it continues in the current ones, and ends Canceled ("The workflow definition is no longer available.") when the
-  workflow was deleted. A real-time definition that waits is not interpreted
+  (hosted); a run that starts after the edit uses the new steps. A job that did not run yet ends Canceled ("The
+  workflow definition is no longer available.") when the workflow was deleted. A real-time definition that waits is not interpreted
   ("A real-time workflow cannot use wait conditions or Postpone.").
 - Timeout waits, as the process designer saves them and a hosted environment runs them: the branch condition
   "Process Timeout equals {Due}" or "{N Minutes After Due}" (RetrieveLastExecutionTime, the date column, an optional
@@ -2373,7 +2442,8 @@ show `passwordSet`).
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `GET /_sim/api/dataverse`                                                   | Status: `enabled`, `organizationAvailable`, `origin`, `tlsOrigin`, `authority`, `tenantId`, `organizationId`, `uniqueName`, `version`, `tdsPort`, `managedIdentity`, `grantTypes`, applications, managed identities, `environment`, users (`passwordSet`), roles, workflows, recent requests, `certificateFile`, `trustCertificateFile` and `certificateFingerprint`.           |
 | `GET /_sim/api/dataverse/certificate`                                       | The https listener's CA certificate (`application/x-pem-file`), never its key; the only copy in dry run. 404 `DataverseTlsDisabled` without `tls`.                                                                                                                                                                                                                              |
-| `GET /_sim/api/dataverse/requests`                                          | The newest 500 Web API requests. Tokens, secrets and bodies are never recorded.                                                                                                                                                                                                                                                                                                 |
+| `GET /_sim/api/dataverse/requests`                                          | The newest requests with their queries, oldest first; `?since=<time>` and `?appId=<id>` narrow them. See [which requests an application repeats](#which-requests-an-application-repeats).                                                                                                                                                                                       |
+| `GET /_sim/api/dataverse/requests/groups`                                   | The requests of the last 300 seconds by application and query, with their share of the request limit; `?appId=<id>` narrows them.                                                                                                                                                                                                                                               |
 | `GET /_sim/api/dataverse/session`                                           | Current model-driven staff principal with roles, eligible users and the local-administrator option; `current.kind: "unavailable"` with a `message` when this runtime cannot verify the selection (data requests then answer 401).                                                                                                                                               |
 | `POST /_sim/api/dataverse/session`                                          | `{ userId }`: select an enabled interactive user in this browser's signed, runtime-specific HttpOnly session cookie.                                                                                                                                                                                                                                                            |
 | `DELETE /_sim/api/dataverse/session`                                        | Reset this browser to local administrator. An invalid, deleted, disabled or expired selection otherwise fails without escalating.                                                                                                                                                                                                                                               |
@@ -2426,6 +2496,41 @@ is seeded too, from `mirage/lib/dataverse-standard-sitemap.json`. The generator 
   the limit, and a second run an hour later goes on. The pages stay in `.paqvilo/standard-tables-cache/`. `--check` exits 1 when the committed file differs, `--out <path>` writes elsewhere,
   `--commit <sha>` reads another revision and `--allow <table>,...` accepts parse problems for the named tables.
 
+### Which requests an application repeats
+
+Mirage keeps the newest requests of the Dataverse listener in memory: `dataverse.requestLogSize` of them, 5000 by default. When
+their text together passes about 16 million characters, the oldest ones go earlier.
+
+`GET /_sim/api/dataverse/requests` answers `{ requests, until, complete, limit }`. An entry has `at` (the start) and `ms`,
+`method`, `path`, `query`, `operation` (the function, the action or the SOAP message), `status`, `appId`, `userId`, `grant`,
+`kind`, `requestId`, `traceId` and `spanId`. The entry of a `$batch` has `parts`: `{ method, path, query, operation }` of each
+request in it, change sets included. The entry of a `$batch` or an `ExecuteMultiple` also has `failedItems`, the number of its
+requests that failed, whatever its own `status`; a change set that is rolled back counts as the one request that failed.
+`GET /_sim/api/diagnostics` names each of them under the same `requestId`.
+
+- **Values.** `query` keeps the options, tables, columns and operators and has `?` for each literal value:
+  `$filter=statecode eq ?&$select=name`. At [trace level](tracing.md) `full` it has the values, with credentials hidden, for
+  requests to the Web API; the parameters of the sign-in endpoints stay hidden. The level at the time of the request
+  counts. `path` is the path as sent, with the keys in it. Headers and bodies are never kept.
+- **Polling.** `since` takes milliseconds since 1970 or ISO 8601 with `Z` or an offset, and selects the requests that ended at
+  or after that time. Pass `until` of one answer as `since` of the next. A request that ended in that very millisecond can come
+  twice: `requestId` tells. `complete: false` means that the log had already dropped requests of that time; raise
+  `requestLogSize` or poll more often.
+- **Groups.** `GET /_sim/api/dataverse/requests/groups` counts the requests that started in the last 300 seconds by
+  application (`applications`) and by application and query (`groups`). Requests that differ only in their literal values, keys
+  included, are one group; a `$batch` is grouped by the requests in it. `failed` counts answers of 400 or more, `failedItems` the
+  failed requests inside batches, when there are any.
+- **Request limit.** `requestLimit` is the limit in force of `serviceProtection.requestsPer300s`, or null when none is set.
+  The limit applies to each user, so `limitShare` is `busiestUserRequests` divided by the limit: 0.5 is half of it.
+  `countedRequests` leaves out what the limit does not count, such as refused requests and token requests. A `$batch` counts as
+  one request, as in the limit that Mirage applies.
+
+```sh
+curl "http://127.0.0.1:4173/_sim/api/dataverse/requests?since=2026-01-31T10:00:00Z&appId=<application id>"
+```
+
+The Organization identity & API view shows the groups under **Recent requests**.
+
 ### The site's own tables
 
 An enhanced data model export is readable through the platform's own tables too: `powerpagesites`, `powerpagesitelanguages`
@@ -2444,6 +2549,18 @@ and `powerpagecomponents`. The `mspp_` tables are views of the same records.
 - `powerpagecomponent_mspp_webrole_contactset` lists the web roles of the contacts, for every site of the organization. Its
   counterpart of a standard site is `adx_webrole_contactset`.
 - A standard data model site has none of these tables.
+- A standard data model site has the web roles of its table permissions as `adx_entitypermission_webroleset`, one row for each
+  role that a permission of the export names, and as the navigation property `adx_entitypermission_webrole` of
+  `adx_entitypermission` and `adx_webrole`. FetchXML can link through `adx_entitypermission_webrole`. The rows are read-only
+  (501). A role that the export does not hold has no row. Rows of that table in the local data replace the derived ones, all of
+  them: supply the links of every permission or none. When permissions lose roles so, the runtime reports
+  `PERMISSION_ROLE_LINKS_REPLACED` with their number and the preset or dataset that supplied the rows. `mirage inspect` reports
+  it from the saved state, or else from the rows that a startup preset declares: it generates no data. The portal keeps
+  applying the permissions of the export.
+- Web role memberships that are assigned (`simulator.contactRoles`, personas) stay when a dataset merges rows into the
+  membership table of a state that stores none yet.
+- A Solution that holds a part of a site table, such as `adx_webrole` with one own column, adds its columns; the columns of the
+  platform stay.
 
 ## Not simulated
 
@@ -2466,16 +2583,16 @@ missing; full validation runs it. It also runs the [Azure Functions](azure-funct
 `npm run test:sdk` runs the gates directly. Without `dotnet` it skips the C# gates, and without its Python environment
 `python-dataverse`. Other gates that are not prepared, such as the npm ones, fail.
 
-| Gate               | Client                                                                                                   | Exercises                                                                                                                       |
-| ------------------ | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
-| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader                                                | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                                             |
-| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                                                               | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes                        |
-| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`                                                   | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details                    |
-| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)                                                         | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                                            |
-| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)                                                          | port 80 or `http_proxy`, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults |
-| `azure-clients`    | `Azure.Storage.Blobs`, `Azure.Storage.Queues`, `Azure.Data.Tables` and `Azure.Messaging.ServiceBus` (C#) | the [Azure SDK endpoints](azure-sdk-endpoints.md), including a restart                                                          |
-| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)                                                  | certificate client authentication over the TLS authority                                                                        |
-| `tds`              | `tedious` (Node)                                                                                         | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                                       |
+| Gate               | Client                                                                                                   | Exercises                                                                                                                                                                     |
+| ------------------ | -------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `toolkit-client`   | `paqvilo/dataverse` `DataverseClient` and the data loader                                                | `WhoAmI`, metadata reads, stable-GUID upsert, lookup binds, `$ref`, FetchXML paging                                                                                           |
+| `dynamics-web-api` | `dynamics-web-api` with `@azure/msal-node`                                                               | client credentials over http and TLS, CRUD, query options, paging, alternate keys, `$batch`, error codes                                                                      |
+| `python-dataverse` | Microsoft `PowerPlatform-Dataverse-Client` with `msal`                                                   | TLS `base_url`, picklist labels through `EntityDefinitions`, CRUD, `CreateMultiple`, `$batch`, error details                                                                  |
+| `webapi-samples`   | Microsoft `PowerApps-Samples` WebAPIService (C#)                                                         | Microsoft's request shapes for CRUD, `RetrieveMultiple` and `$batch`                                                                                                          |
+| `serviceclient`    | `Microsoft.PowerPlatform.Dataverse.Client` (C#)                                                          | port 80 or `http_proxy`, SOAP CRUD, `QueryExpression`, FetchXML, `ExecuteMultiple`, `ExecuteTransaction`, impersonation, faults, a connection string from a companion service |
+| `azure-clients`    | `Azure.Storage.Blobs`, `Azure.Storage.Queues`, `Azure.Data.Tables` and `Azure.Messaging.ServiceBus` (C#) | the [Azure SDK endpoints](azure-sdk-endpoints.md), including a restart                                                                                                        |
+| `cert-auth`        | `@azure/msal-node` and `Microsoft.Identity.Client` (C#)                                                  | certificate client authentication over the TLS authority                                                                                                                      |
+| `tds`              | `tedious` (Node)                                                                                         | FEDAUTH login, `SELECT`, `JOIN`, `GROUP BY`, `UNION`, security trimming, refused `INSERT`                                                                                     |
 
 A passing gate shows that the client authenticates and receives the documented shapes, not that every live environment
 behaves identically.

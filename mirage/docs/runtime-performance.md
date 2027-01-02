@@ -99,6 +99,12 @@ The runtime holds one version of each table: the newest. A flow run that waits f
 plug-in host or a connection that began inside a transaction keeps no earlier version. Used heap after a garbage
 collection therefore stays level during a long session, however many flow runs wait. If it grows with every job, report it.
 
+A [persona copy](persona-catalog.md#isolated-contexts-and-scenarios) runs in the process of the runtime that opened it.
+It holds rows, settings and sources of its own, but the text it has in common with that runtime is in memory once. In a
+measurement with a state file of 140 MB, 50,000 rows with up to 100 optional columns, the heap was 534 MB after the start
+and grew by about 45 MB with each copy. The Solutions come on top, since each copy reads them for itself: with 500
+tables, 80 MB of Solution files and a state file of 250 MB a copy took 180 MB. The rule above therefore covers a few copies too, unless the Solutions are large.
+
 - Set `mirage.nodeHeapMb` in the catalogue or project, or pass `--node-heap MB` to `mirage start`, `dev` or `serve`
   ([start commands and limits](../../docs/configuration.md#start-commands-and-limits)).
 - A runtime embedded with `createSimulator()` shares the heap of its process: start that process with
@@ -134,6 +140,44 @@ These filters can still scan the whole table, even with `$top`. If large reads d
 [reads on more than one thread](dataverse-api.md#reads-on-more-than-one-thread) for the memory cost and limits
 of parallel reads.
 
+## Wide tables
+
+Without `$select` a Dataverse Web API read answers every column, so its time follows the number of rows times the number
+of columns. The columns that never appear in an answer are looked up once for each page, and each row is searched and
+ordered in one pass. Name the columns you need with `$select`: a few columns of a 300-column table take a small part of
+the time.
+
+## Row writes and the size of the organization
+
+A row write costs the same in an organization with few or many tables, views, forms, flows and plug-in steps that it has
+nothing to do with. What Mirage derives from the definitions is built once and kept until a commit may have changed one:
+
+- the metadata of the Solutions with the imported and edited forms, views and apps on top;
+- the columns of a table that a write or a flow's Dataverse action reads;
+- the catalogue of operations, with the flows and the registered plug-in steps;
+- the flows with a row trigger, by the table and the operation that start them;
+- the business rules of each table.
+
+A commit that changed only rows of custom tables, rows of a few standard tables of business data (accounts, contacts,
+activities and notes, for example) or records of runs keeps all of them. Every other commit, a reset, an import, a reload and
+a change under `/_sim/` have them built again at the next use. A transaction that changes a definition reads its own change,
+and a rollback leaves nothing of it behind.
+
+For its rollback a transaction copies only what it reaches: a table, a mapping, one member of the imported or simulated
+state, one flow run, one file or one audit entry. Everything else is shared with the state it began on, however large it
+is: security diagnostics, table permissions, plug-in rules, managed layers, the history of other runs. With a state file,
+a commit compares and writes only what the transaction took.
+
+A written row asks only the flows whose trigger names its table and its operation, so flows for other tables cost it nothing. A
+flow whose trigger names an unknown table is the exception: it is asked about every row, and reports the table.
+
+Small parts still grow: every plug-in rule is asked whether a written row starts it, a commit resolves the table names that
+the row triggers state, a transaction goes over the names of the tables, mappings and runs, a table that is written is copied
+with all its rows unless its records are paged, and once a form, a view or another source component was edited locally, each
+write goes over the list of source components. The first write after a definition changed also pays for the rebuild, which
+follows the size of the organization. So do writes in a transaction of their own copy: a `$batch` change set, and writes while
+a plug-in step or a flow waits.
+
 ## Model-driven catalogue
 
 The model-driven shell requests `/_apps/api/index` (apps, navigation, table identities), then
@@ -164,7 +208,11 @@ node scripts/runtime-performance.mjs --large --standalone
 node scripts/runtime-performance.mjs --tables 64 --forms-per-table 40 --records 10000 --startup-budget 60000 --restart-budget 45000 --journal-budget 60000 --catalogue-budget 30000 --heartbeat-budget 1500 --data-budget 1500
 ```
 
-Each case runs a fresh state, an unchanged restart and a restart after the journal grew. It measures startup, cold and
+For a separate status latency comparison, use `node scripts/runtime-performance.mjs --responsiveness`.
+It runs the model-driven server in a separate process with a 512 MiB heap and prints JSON for 16, 32 and 64 tables.
+The client measures status latency during the catalogue read and again when idle. Use `--tables 16` for one scale.
+
+Each standard benchmark case runs a fresh state, an unchanged restart and a restart after the journal grew. It measures startup, cold and
 warm catalogue reads under concurrent status heartbeats, the first grid and record reads, state bytes and process
 memory, and checks that a journal edit survives the restart.
 

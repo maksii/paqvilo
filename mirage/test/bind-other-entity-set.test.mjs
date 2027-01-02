@@ -114,50 +114,44 @@ test('an update in a change set binds and refuses as a single one', async (t) =>
 });
 
 test('a set that does not exist is refused on both lanes and nothing is written', async (t) => {
-  // The portal's answer does not depend on the observed reference errors of a site.
-  for (const observed of [undefined, { webApiReferenceErrors: 'unexpected' }]) {
-    const site = await start(t, { observed });
-    const before = structuredClone(site.rows('x_order'));
-    for (const [method, path] of [
-      ['PATCH', `x_orders(${ORDER})`],
-      ['POST', 'x_orders'],
-    ]) {
-      const body = bind('x_unknowns', REGION, { x_name: 'changed' });
-      assert.deepEqual(fault(await site.organization(method, path, body)), [
-        400,
-        '0x80060888',
-        "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'x_unknowns' provided in the URL.",
-      ]);
-      assert.deepEqual(fault(await site.portal(method, path, body)), [
-        500,
-        '9004010A',
-        'An unexpected error occurred while processing the request',
-      ]);
-    }
-    assert.deepEqual(site.rows('x_order'), before);
-    // An observed site checks the row in the table of the lookup too.
-    assert.equal((await site.portal('PATCH', `x_orders(${ORDER})`, bind('x_tags'))).status, 204);
+  const site = await start(t);
+  const before = structuredClone(site.rows('x_order'));
+  for (const [method, path] of [
+    ['PATCH', `x_orders(${ORDER})`],
+    ['POST', 'x_orders'],
+  ]) {
+    const body = bind('x_unknowns', REGION, { x_name: 'changed' });
+    assert.deepEqual(fault(await site.organization(method, path, body)), [
+      400,
+      '0x80060888',
+      "URL was not parsed due to an ODataUnrecognizedPathException. Resource not found for the segment 'x_unknowns' provided in the URL.",
+    ]);
+    assert.deepEqual(fault(await site.portal(method, path, body)), [
+      500,
+      '9004010A',
+      'An unexpected error occurred while processing the request',
+    ]);
   }
+  assert.deepEqual(site.rows('x_order'), before);
+  // The portal checks the row in the table of the lookup too.
+  assert.equal((await site.portal('PATCH', `x_orders(${ORDER})`, bind('x_tags'))).status, 204);
 });
 
 test('a portal $ref reads its ID in the table of the lookup too', async (t) => {
-  // The answers do not depend on the observed reference errors of a site.
-  for (const observed of [undefined, { webApiReferenceErrors: 'unexpected' }]) {
-    const site = await start(t, { observed });
-    const put = (set, key) => {
-      const link = { '@odata.id': `${site.app.url}/_api/${set}(${key})` };
-      return site.portal('PUT', `x_orders(${ORDER})/x_regionref/$ref`, link);
-    };
-    const region = () => site.rows('x_order')[0].x_regionref ?? null;
-    const own = await put('x_tags', id(3));
-    assert.deepEqual(fault(own).slice(0, 2), [404, '9004010D'], own.text);
-    const unknown = await put('x_unknowns', REGION);
-    assert.deepEqual(fault(unknown).slice(0, 2), [400, '9004010D'], unknown.text);
-    assert.equal(region(), null);
-    const bound = await put('x_tags', REGION);
-    assert.equal(bound.status, 204, bound.text);
-    assert.deepEqual([region().id, region().logical_name], [REGION, 'x_region']);
-  }
+  const site = await start(t);
+  const put = (set, key) => {
+    const link = { '@odata.id': `${site.app.url}/_api/${set}(${key})` };
+    return site.portal('PUT', `x_orders(${ORDER})/x_regionref/$ref`, link);
+  };
+  const region = () => site.rows('x_order')[0].x_regionref ?? null;
+  const own = await put('x_tags', id(3));
+  assert.deepEqual(fault(own).slice(0, 2), [404, '9004010D'], own.text);
+  const unknown = await put('x_unknowns', REGION);
+  assert.deepEqual(fault(unknown).slice(0, 2), [400, '9004010D'], unknown.text);
+  assert.equal(region(), null);
+  const bound = await put('x_tags', REGION);
+  assert.equal(bound.status, 204, bound.text);
+  assert.deepEqual([region().id, region().logical_name], [REGION, 'x_region']);
 });
 
 // @test-kind security: the visitor needs AppendTo on the table the lookup points to, not on the table the link names

@@ -108,6 +108,9 @@ Keep `dataverse/manifest.json` in the owning project. Minimal shape:
 }
 ```
 
+A solution `version` has two to four numeric parts (`1.0`, `1.0.3` or `1.0.3.4`), as creating the `solutions` row through
+the Web API takes. It is sent as written, and a plan compares it as text: `1.0` differs from a stored `1.0.0.0`.
+
 ```sh
 paqvilo dataverse plan --manifest dataverse/manifest.json --out .paqvilo/dataverse/offline-plan.json
 paqvilo dataverse plan --manifest dataverse/manifest.json --connection .paqvilo/dataverse/connection.json --out .paqvilo/dataverse/remote-plan.json

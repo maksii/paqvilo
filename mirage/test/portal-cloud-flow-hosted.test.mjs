@@ -122,13 +122,7 @@ const FLOWS = {
   },
 };
 
-// The site records the hosted trigger-schema behaviour (observed.powerPagesFlowTriggerSchema not-enforced, hosted session F8
-// envelope group) unless `triggerSchema` is null: Mirage's default is then the same.
-async function hostedSite(t, { observed = null, triggerSchema = 'not-enforced', anonymousLogic = false } = {}) {
-  const observations = {
-    ...(triggerSchema ? { powerPagesFlowTriggerSchema: triggerSchema } : {}),
-    ...observed,
-  };
+async function hostedSite(t, { observed = {}, anonymousLogic = false } = {}) {
   const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-flow-f8-')));
   ownedFixture(t).remove(() => fs.rm(dir, { recursive: true, force: true }));
   const files = {
@@ -177,8 +171,8 @@ async function hostedSite(t, { observed = null, triggerSchema = 'not-enforced', 
     solutionRoots: [path.join(dir, 'solution')],
     port: 0,
     watch: false,
-    ...(Object.keys(observations).length
-      ? { observed: { evidence: 'Invented site: hosted session F8 envelope group', ...observations } }
+    ...(Object.keys(observed).length
+      ? { observed: { evidence: 'Invented site: hosted session F8 envelope group', ...observed } }
       : {}),
     initial: {
       version: 1,
@@ -318,9 +312,24 @@ test('a flow run started by the portal copies no state, and a failed one keeps i
   );
 });
 
+// @test-kind observation: recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each: a text in an input that the trigger declares as number
+test('a text for a number input runs the flow, which succeeds with the text unchanged', async (t) => {
+  const { post, runs } = await hostedSite(t);
+  for (const num of [3, 'abc', 4]) {
+    const response = await post(FLOWS.echo.id, event({ text: 'invented type', num }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'text/html; charset=utf-8');
+    assert.equal(JSON.parse(await response.text()).body.num, num);
+  }
+  assert.deepEqual(
+    runs(FLOWS.echo).map((run) => run.status),
+    ['Succeeded', 'Succeeded', 'Succeeded'],
+  );
+});
+
 // @test-kind contract: the flow runs with what was sent, as recorded (the test above); Mirage tells the developer, once per flow and cause, what does not fit the trigger
 test('a flow that runs with input its trigger schema refuses is reported once per cause', async (t) => {
-  const { app, post, runs } = await hostedSite(t, { triggerSchema: null });
+  const { app, post, runs } = await hostedSite(t);
   for (const sent of [{ num: 1 }, { num: 1 }, { text: 'invented type', num: 'abc' }, { text: 'invented', num: 2 }])
     assert.equal((await post(FLOWS.echo.id, event(sent))).status, 200, JSON.stringify(sent));
   assert.equal(runs(FLOWS.echo).length, 4);
@@ -338,38 +347,6 @@ test('a flow that runs with input its trigger schema refuses is reported once pe
     ],
   );
   for (const entry of entries) assert.ok(entry.flow, 'the finding names the flow');
-});
-
-// @test-kind contract: observed.powerPagesFlowTriggerSchema enforced refuses a Power Pages trigger input that its declared schema refuses and reports FLOW_TRIGGER_SCHEMA_ENFORCED, naming the hosted behaviour (the flow runs with what was sent) and the setting
-test('with an enforced schema a Power Pages trigger input the declared schema refuses fails the run before any action and is reported', async (t) => {
-  const { app, post, runs } = await hostedSite(t, { triggerSchema: 'enforced' });
-  for (const sent of [{ num: 1 }, { text: 'invented type', num: 'abc' }, {}]) {
-    const response = await post(FLOWS.echo.id, event(sent));
-    assert.equal(response.status, 400, JSON.stringify(sent));
-    assert.equal((await flowError(response)).ErrorCode, 'IncorrectPayload', JSON.stringify(sent));
-  }
-  // Each refused run fails before its first action (no Response answered it).
-  assert.deepEqual(
-    runs(FLOWS.echo).map((run) => [run.status, run.errorcode]),
-    [
-      ['Failed', 'InvalidRequest'],
-      ['Failed', 'InvalidRequest'],
-      ['Failed', 'InvalidRequest'],
-    ],
-  );
-  const accepted = await post(FLOWS.echo.id, event({ text: 'invented', num: 2 }));
-  assert.equal(accepted.status, 200);
-  const diagnostics = await (
-    await fetch(`${app.url}/__sim/api/diagnostics`, { headers: { 'x-sim-csrf': app.csrf } })
-  ).json();
-  const entries = (Array.isArray(diagnostics) ? diagnostics : (diagnostics.diagnostics ?? [])).filter(
-    (entry) => entry.code === 'FLOW_TRIGGER_SCHEMA_ENFORCED',
-  );
-  assert.equal(entries.length, 3);
-  for (const entry of entries) {
-    assert.equal(entry.severity, 'warning');
-    assert.match(entry.message, /observed\.powerPagesFlowTriggerSchema/);
-  }
 });
 
 // F8 envelope group: raw JSON without eventData, eventData as an object and an empty body run the flow, whose Response
@@ -642,7 +619,6 @@ test('a large TriggerAsync payload can finish the flow but time out the calling 
   const large = padded(2500000);
   const { app, runs, signedIn } = await hostedSite(t, {
     observed: {
-      serverLogicResponse: 'hosted',
       serverLogicTimeout: { seconds: 120, flowPayloadBytes: Buffer.byteLength(JSON.stringify(large)) },
     },
   });

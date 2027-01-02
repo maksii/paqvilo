@@ -1,7 +1,7 @@
 // Type declarations of `paqvilo/mirage/acceptance` (docs/public-api.md). test/public-types.test.mjs compares them with
 // the exports and the accepted option names.
 import type { BrowserContextLike, BrowserLaunchOptions, BrowserLike, FrameLike, PageLike } from './browser-types.mjs';
-import type { Diagnostic, JsonObject, Portal } from './api.mjs';
+import type { Diagnostic, JsonObject, Portal, PortalRequests } from './api.mjs';
 import type { PortalSession } from './testing.mjs';
 
 type Fetch = typeof globalThis.fetch;
@@ -23,6 +23,24 @@ export const BROWSER_HANG_GUARD_MS: number;
 export const CHROMIUM_DISABLED_FEATURES: readonly string[];
 export const CHROMIUM_DEFAULT_DISABLED_FEATURES: string;
 
+/** Read the table until exactly `count` rows match the same criteria as a waitRecord step. */
+export function waitForRecords<Row extends object>(
+  readRows: (entity: string, signal: AbortSignal) => readonly Row[] | Promise<readonly Row[]>,
+  query: {
+    entity: string;
+    fields?: Record<string, unknown>;
+    contains?: Record<string, string>;
+    lookups?: Record<string, string | { id: string; logical_name?: string } | null>;
+    empty?: readonly string[];
+    /** Default 1. */
+    count?: number;
+    /** Default 15000. Includes time spent reading. */
+    timeoutMs?: number;
+    /** Default 100. */
+    pollMs?: number;
+  },
+): Promise<Row[]>;
+
 export interface AcceptanceFlow extends JsonObject {
   name: string;
   /** `local` (default) or `live`. */
@@ -30,12 +48,45 @@ export interface AcceptanceFlow extends JsonObject {
   /** The steps, each with an `action` and only the keys that action takes. */
   steps?: JsonObject[];
   allowedHttpStatuses?: number[];
-  allowQuickViewReloads?: boolean;
+}
+/** A defect of the portal sources: `file` still contains `contains`, or still lacks `notContains`. */
+export type SourceGuard = {
+  /** Path inside `sourceRoots` with `/` separators. Of several files, one with the defect is enough. */
+  file: string | string[];
+} & ({ contains: string | RegExp; notContains?: undefined } | { notContains: string | RegExp; contains?: undefined });
+/** An expected entry whose `sourceGuard` no longer holds; it did not apply and can be deleted. */
+export interface UnneededAllowance {
+  id: string;
+  list: 'expectedConsole' | 'expectedPageErrors';
+  reason: string;
+  message: string;
+}
+/** An expected entry that did not apply to local pages because the correction in its `correctedBy` did. */
+export interface CorrectedAllowance {
+  id: string;
+  list: 'expectedConsole' | 'expectedPageErrors';
+  correctedBy: string;
+}
+/** Which local corrections a runtime applies: everything, all but the repaired defects of the hosted site, or none. */
+export type CorrectionSwitch = 'all' | 'faithful' | 'none';
+export interface CorrectionsStamp {
+  apply: CorrectionSwitch;
+  /** The number of corrections that the site has. */
+  configured: number;
+  /** The IDs of those that apply. */
+  applied: string[];
 }
 export interface ExpectedConsoleMessage {
   message: string;
   evidence: string;
   id?: string;
+  /** The entry applies only while every guard holds. */
+  sourceGuard?: SourceGuard | SourceGuard[];
+  /**
+   * ID of the correction that repairs the defect locally. On a local page the entry applies only while that correction does
+   * not; on the hosted site it always applies.
+   */
+  correctedBy?: string;
 }
 export interface ExpectedPageError {
   message: string;
@@ -47,11 +98,30 @@ export interface ExpectedPageError {
   evidence: string;
   flow?: string;
   id?: string;
+  /** The entry applies only while every guard holds. */
+  sourceGuard?: SourceGuard | SourceGuard[];
+  /**
+   * ID of the correction that repairs the defect locally. On a local page the entry applies only while that correction does
+   * not; on the hosted site it always applies.
+   */
+  correctedBy?: string;
 }
 export interface AcceptanceResult extends JsonObject {
   passed: boolean;
   evidenceDirectory: string;
   flows: JsonObject[];
+  allowancesNoLongerNeeded?: UnneededAllowance[];
+  allowancesCorrected?: CorrectedAllowance[];
+  corrections?: CorrectionsStamp;
+  /** The exported pages and web templates that the runtime answered with during the run. */
+  pageCoverage?: {
+    pages: {
+      total: number;
+      opened: number;
+      notOpened: { name: string | null; url: string | null; published: boolean }[];
+    };
+    templates: { total: number; rendered: number; notRendered: (string | null)[] };
+  };
 }
 /** Runs the flows in a browser of its own, or in a context of its own in `browser`, and writes the evidence. */
 export function runAcceptance(options: {
@@ -73,9 +143,14 @@ export function runAcceptance(options: {
   onNavigationHold?: ((hold: any) => unknown) | null;
   /** Capabilities that the flows need, as IDs or patterns. */
   requires?: string[] | null;
+  /** Refuses to start without the `requires`, and fails for an entry whose `sourceGuard` no longer holds. */
   strict?: boolean;
   expectedConsole?: ExpectedConsoleMessage[];
   expectedPageErrors?: ExpectedPageError[];
+  /** Folders of the portal sources under test, for the `sourceGuard` of an expected entry. */
+  sourceRoots?: string[];
+  /** Refuses a runtime with another value of the corrections switch. A runtime without corrections has every value. */
+  corrections?: CorrectionSwitch;
 }): Promise<AcceptanceResult>;
 /** True for the lifecycle requests of the runtime, which are not portal work. */
 export function simulatorBackgroundRequest(value: string, origin: string): boolean;
@@ -298,8 +373,12 @@ export interface NativeBaselineValidation {
 export function validateNativeNetworkBaseline(options: {
   report: JsonObject;
   portal: Portal;
-  cache: AssetCache;
+  /** The origin of the running runtime, a loopback address. */
   localOrigin: string;
+  /** Default: what the runtime at `localOrigin` serves. */
+  cache?: AssetCache;
+  /** Default beside no `cache`: the rich text configurations of that runtime. */
+  activeConfigurations?: JsonObject[] | (() => JsonObject[] | Promise<JsonObject[]>);
 }): Promise<NativeBaselineValidation>;
 export function classifyNativeNetworkFailures(
   failures: JsonObject[],
@@ -310,7 +389,15 @@ export function classifyNativeNetworkFailures(
   unexpectedFailures: JsonObject[];
   validation: NativeBaselineValidation;
 }>;
-export function classifyNavigationObservations(report: JsonObject, pages?: JsonObject[]): Record<string, JsonObject[]>;
+/**
+ * Classifies the failures of your own recorder. With the `result()` of `observeContext` for the same context, the given-up
+ * quick view loads it proved are listed as `quickViewReplacements` and `quickViewRemovals` instead of as failures.
+ */
+export function classifyNavigationObservations(
+  report: JsonObject,
+  pages?: JsonObject[],
+  observation?: { pages: JsonObject[] },
+): Record<string, JsonObject[]>;
 
 /** Observes the pages of your own Playwright script under the pass rules of `runAcceptance`. */
 export function observeContext(
@@ -323,24 +410,46 @@ export function observeContext(
     /** Elements that are visible while the page works. */
     busySelectors?: string[];
     allowedHttpStatuses?: number[];
-    allowQuickViewReloads?: boolean;
+    /** Folders of the portal sources under test, for the `sourceGuard` of an expected entry. */
+    sourceRoots?: string[];
+    /** Fails the report for an entry whose `sourceGuard` no longer holds. */
+    strict?: boolean;
   },
 ): Promise<ContextObservation>;
 export interface ContextObservation {
   /** Await it after you open a page and before you drive it. It rejects when a page does not answer in time. */
   ready(): Promise<void>;
-  /** Waits until no request is open and no busy selector is visible. `settled` is false when `timeout` came first. */
+  /**
+   * Waits until no request is open and no busy selector is visible. `settled` is false when `timeout` came first. The
+   * whole call ends at `timeout`, also when the runtime or a page does not answer. 0 takes one reading without waiting.
+   */
   settle(options?: { timeout?: number }): Promise<{
     settled: boolean;
     waitedMs: number;
     pendingRequests: JsonObject[];
     busy: JsonObject[];
+    /** With open requests at the limit: what a local runtime says of its own. */
+    runtimeRequests?: PortalRequests;
   }>;
-  /** The report as of now, or as of `close()`. */
-  result(): Promise<JsonObject & { passed: boolean; origin: string; failures: string[]; pages: JsonObject[] }>;
   /**
-   * Stops the observation. The context stays open. It ends also when a page answers nothing; `result()` then has an
-   * entry in `observationErrors`.
+   * The report as of now, or after `close()` the final one. Read the verdict after `close()`: only then does the report
+   * hold what went wrong while the observation ended. It rejects when `close()` did.
+   */
+  result(): Promise<
+    JsonObject & {
+      passed: boolean;
+      origin: string;
+      failures: string[];
+      pages: JsonObject[];
+      allowancesNoLongerNeeded?: UnneededAllowance[];
+      allowancesCorrected?: CorrectedAllowance[];
+      corrections?: CorrectionsStamp;
+    }
+  >;
+  /**
+   * Stops the observation. The context stays open. It resolves without a verdict, also when a page answers nothing or
+   * keeps what the observation added to it: `result()` then has an entry in `observationErrors` and does not pass. It
+   * rejects when the final report cannot be made.
    */
   close(): Promise<void>;
 }
@@ -366,6 +475,8 @@ export interface RenderSweepOptions {
   /** `anonymous` (default), `authenticated`, `all-roles`, `configured`, `both` or `all`. */
   persona?: string;
   preset?: string;
+  /** Which local corrections apply; `all` by default. */
+  corrections?: CorrectionSwitch;
   state?: string;
   /** Sweep only the pages whose URL starts with this. */
   path?: string;
@@ -386,6 +497,7 @@ export interface RenderSweepOptions {
 export function renderSweep(options: RenderSweepOptions): Promise<
   JsonObject & {
     ok: boolean;
+    corrections: CorrectionsStamp & JsonObject;
     runs: JsonObject[];
     summary: JsonObject[];
     baseline?: {
@@ -394,6 +506,8 @@ export function renderSweep(options: RenderSweepOptions): Promise<
       unexpected: JsonObject[];
       stale: JsonObject[];
       notChecked: JsonObject[];
+      /** Answers of another class than a baseline entry pins; only when an entry pins a class. */
+      changed?: { url: string; persona: string; was: string; now: string }[];
     };
   }
 >;

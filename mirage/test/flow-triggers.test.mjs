@@ -209,7 +209,11 @@ test('Empty source select list means no filter, a cleared lookup counts as a wri
   parameters['subscriptionRequest/filteringattributes'] = 'unknown';
   await store.update('widget', row.widgetid, { unknown: 'No metadata' }, { admin: true });
   await runner.drain();
-  assert.ok(notes.some((n) => n.code === 'FLOW_TRIGGER_FAILED' && /field kind/.test(n.error.message)));
+  // The subscription of such a trigger fails (recorded 2027-01-01 in a hosted environment, two runs).
+  assert.deepEqual(
+    notes.filter((n) => n.code === 'FLOW_TRIGGER_SUBSCRIPTION_FAILED').map((n) => n.error),
+    [{ code: '0x80040203', message: 'The following filtering attributes are not valid in entity widget: unknown' }],
+  );
   assert.equal(store.snapshot().tables.audit.length, 3);
 });
 
@@ -270,4 +274,155 @@ test('A run whose start cannot be committed runs once when its job is tried agai
     ['Succeeded'],
   );
   assert.equal(store.tableRows('asyncoperation').filter((job) => job.statecode === 0).length, 0);
+});
+
+/**
+ * A store with the tables `tables` and a runner of one row-trigger flow per entry of `flows`, `[table, message]`. The
+ * catalogue and the workflows stay the same objects until `replace()`, as a host keeps them between changes of definitions.
+ */
+function manyFlows(t, tables, flows, overrides = {}) {
+  const store = new DataStore({
+    state: {
+      version: 1,
+      mappings: Object.fromEntries(
+        tables.map((name) => [name, { entitySet: name + 's', idColumn: name + 'id', fields: {} }]),
+      ),
+      tables: Object.fromEntries(tables.map((name) => [name, []])),
+      permissions: [],
+      plugins: [],
+      settings: { permissionMode: 'enforce' },
+    },
+  });
+  const key = (index) => `10000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+  const grants = tables.map((entity) => ({ entity, operations: ['read'] }));
+  let workflows, items, identities;
+  const replace = (next, choices = {}) => {
+    workflows = new Map(
+      next.map(([table, message], index) => {
+        const definition = source(message, '');
+        const { triggers } = definition.properties.definition;
+        triggers.row.inputs.parameters['subscriptionRequest/entityname'] = table;
+        triggers.row.inputs.parameters['subscriptionRequest/filteringattributes'] = '';
+        definition.properties.definition.actions = { Note: { type: 'Compose', inputs: 1 } };
+        return [key(index), { active: true, definition }];
+      }),
+    );
+    identities = new Map([...workflows.keys()].map((flow) => [flow, { ...profile, grants }]));
+    const named = Object.fromEntries(Object.entries(choices).map(([index, one]) => ['cloud-flow:' + key(index), one]));
+    items = operationCatalogue({ portal: {}, workflows, handlers: { flowIdentities: identities }, overrides: named });
+  };
+  replace(flows, overrides);
+  const notes = [];
+  const asked = { mappings: 0 };
+  const resolveMapping = store.resolveMapping.bind(store);
+  const addCommitStager = store.addCommitStager.bind(store);
+  let staging = false;
+  store.resolveMapping = (...args) => {
+    if (staging) asked.mappings++;
+    return resolveMapping(...args);
+  };
+  store.addCommitStager = (stage) =>
+    addCommitStager((...args) => {
+      staging = true;
+      try {
+        return stage(...args);
+      } finally {
+        staging = false;
+      }
+    });
+  const runner = createFlowTriggerRunner({
+    store,
+    workflows: () => workflows,
+    identities: () => identities,
+    items: () => items,
+    diagnostic: (note) => note.code.startsWith('FLOW_TRIGGER_') && notes.push(note),
+  });
+  t.after(() => runner.close());
+  /** What the flows did after `write`, as [code without its prefix, index of the flow], in order. */
+  const after = async (write) => {
+    notes.length = 0;
+    await write();
+    await runner.drain();
+    return notes.map((note) => [
+      note.code.replace('FLOW_TRIGGER_', ''),
+      [...workflows.keys()].indexOf(note.operationKey.replace('cloud-flow:', '')),
+    ]);
+  };
+  const create = (table) => after(() => store.create(table, { title: 'Invented' }, { admin: true }));
+  return { store, runner, asked, after, create, replace };
+}
+// @test-kind contract: a write asks only the flows that its table and operation can start, however many others there are
+test('flows on other tables and operations cost a write nothing', async (t) => {
+  const others = Array.from({ length: 20 }, (_, index) => `x_other${index}`);
+  const counts = [];
+  for (const unrelated of [[], others.map((table) => [table, 7]), others.map(() => ['x_main', 2])]) {
+    const { asked, create } = manyFlows(t, ['x_main', ...others], [['x_main', 1], ...unrelated]);
+    for (let write = 0; write < 11; write++) assert.deepEqual(await create('x_main'), [['COMPLETED', 0]]);
+    counts.push(asked.mappings);
+  }
+  assert.deepEqual(counts, [11, 11, 11]);
+});
+// @test-kind contract: the flows of a write keep the order of the catalogue, whichever name their trigger has for the table
+test('flows start in catalogue order, and a trigger without a known table is reported in its place', async (t) => {
+  const disabled = { 0: { mode: 'disabled' }, 2: { mode: 'disabled' }, 5: { mode: 'disabled' } };
+  const flows = [
+    ['x_mains', 1],
+    ['x_lost', 2],
+    ['x_main', 4],
+    ['x_other', 1],
+    ['x_main', 3],
+    ['x_mains', 7],
+  ];
+  const { create, after, store } = manyFlows(t, ['x_main', 'x_other'], flows, disabled);
+  const expected = [
+    ['DISABLED', 0],
+    ['UNSUPPORTED', 1],
+    ['DISABLED', 2],
+    ['DISABLED', 5],
+  ];
+  assert.deepEqual(await create('x_main'), expected);
+  const { x_mainid } = store.snapshot().tables.x_main[0];
+  const removed = await after(() => store.remove('x_main', x_mainid, { admin: true }));
+  assert.deepEqual(removed, [
+    ['UNSUPPORTED', 1],
+    ['DISABLED', 5],
+  ]);
+});
+// @test-kind contract: a changed catalogue, flow choice or table counts from the next write on
+test('a new flow, another choice for a flow and a table that is registered later count at once', async (t) => {
+  const { store, create, replace } = manyFlows(t, ['x_main'], [['x_late', 1]]);
+  assert.deepEqual(await create('x_main'), [['UNSUPPORTED', 0]]);
+  await store.transact(() => {
+    store.state.mappings.x_late = { entitySet: 'x_lates', idColumn: 'x_lateid', fields: {} };
+    store.state.tables.x_late = [];
+  });
+  assert.deepEqual(await create('x_main'), []);
+  replace(
+    [
+      ['x_late', 2],
+      ['x_main', 1],
+    ],
+    { 1: { mode: 'mock' } },
+  );
+  assert.deepEqual(await create('x_main'), [['MOCK', 1]]);
+  replace([['x_main', 1]]);
+  assert.deepEqual(await create('x_main'), [['COMPLETED', 0]]);
+  replace([]);
+  assert.deepEqual(await create('x_main'), []);
+});
+// @test-kind contract: a stopping runner names every flow that a later write does not start any more, as before
+test('a write after the stop boundary is reported for every row-trigger flow', async (t) => {
+  const { runner, create } = manyFlows(
+    t,
+    ['x_main', 'x_other'],
+    [
+      ['x_other', 1],
+      ['x_main', 2],
+    ],
+  );
+  runner.beginClose();
+  assert.deepEqual(await create('x_main'), [
+    ['STOPPED', 0],
+    ['STOPPED', 1],
+  ]);
 });

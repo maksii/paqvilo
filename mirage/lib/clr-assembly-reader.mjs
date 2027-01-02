@@ -9,6 +9,14 @@ import { inflateRawSync } from 'node:zlib';
 
 const PLUGIN_INTERFACE = 'Microsoft.Xrm.Sdk.IPlugin';
 const ACTIVITY_BASE = 'System.Activities.CodeActivity';
+// The .NET types that send an HTTP request; code that calls a service directly refers to one of them.
+const HTTP_CLIENT_TYPES = new Set([
+  'System.Net.Http.HttpClient',
+  'System.Net.Http.HttpMessageInvoker',
+  'System.Net.WebRequest',
+  'System.Net.HttpWebRequest',
+  'System.Net.WebClient',
+]);
 const TARGET_FRAMEWORK = 'System.Runtime.Versioning.TargetFrameworkAttribute';
 const PE_SIGNATURE = 0x00004550;
 const METADATA_SIGNATURE = 0x424a5342; // "BSJB"
@@ -427,6 +435,9 @@ export function peImage(buffer) {
       : null,
     ...(references && { references: (tables[ASSEMBLY_REF] ?? []).map((row) => stringAt(strings, row[6])) }),
     statesTargetFramework: statesTargetFramework(tables, strings),
+    httpTypes: [...new Set(typeRefs.map((_row, index) => assemblyTypeRefName(typeRefs, strings, index + 1)))]
+      .filter((name) => HTTP_CLIENT_TYPES.has(name))
+      .sort((left, right) => left.localeCompare(right, 'en')),
     strongNamed: publicKey.length > 0 && (cliFlags & STRONG_NAME_SIGNED) !== 0,
     types,
   };

@@ -6,7 +6,7 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { getEnvironmentData, setEnvironmentData } from 'node:worker_threads';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isDeepStrictEqual, types as utilTypes } from 'node:util';
-import { cloneStateData } from './state-clone.mjs';
+import { clonePrivateState, cloneStateData } from './state-clone.mjs';
 import { field, scalar, ownMember, formattedAnnotation, lookupAnnotation } from './record-values.mjs';
 import { coerceValue, holdsSeveral, withColumnLimits } from './record-value-coercion.mjs';
 import { assertRelatedRecords } from './dataverse-payload-reader.mjs';
@@ -23,7 +23,8 @@ import { encodeRecordReferences } from './record-state.mjs';
 import { releaseStamps, stampMs, systemClock, systemIds } from './runtime-clock.mjs';
 import { createSeedTime } from './record-date-seeds.mjs';
 import { createTimeCalendar } from './time-calendar.mjs';
-import { currentRequest } from './request-context.mjs';
+import { currentRequest, nextMoment } from './request-context.mjs';
+import { requestWaits } from './open-requests.mjs';
 import {
   nativeFormPartyRows,
   nativeFormPartyTarget,
@@ -32,10 +33,11 @@ import {
 } from './native-form-association.mjs';
 import { identityOf } from './object-identity.mjs';
 import { recordPresetRules } from './pack-rules.mjs';
-import { nextRowVersion, stampSeededVersions } from './dataverse-changes.mjs';
+import { nextRowVersion, stampSeededVersions, withRowVersion } from './dataverse-changes.mjs';
 import { recordPresetVersion } from './preset-version.mjs';
+import { permissionRules } from './permission-rules.mjs';
 import { PLATFORM_TABLES, SITE_MEMBERSHIPS } from './platform-tables.mjs';
-import { membershipMapping } from './site-tables.mjs';
+import { emptyPermissionParent, membershipMapping } from './site-tables.mjs';
 import { RULE_OPERATORS } from './rule-keys.mjs';
 import { ruleApplies } from './rule-switches.mjs';
 import {
@@ -46,9 +48,9 @@ import {
   identifyPresetRows,
   presetChoices,
 } from './presets.mjs';
-import { emptyState, reconcilePermissionDiagnostics } from './state-import.mjs';
+import { assertStateVersion, emptyState, reconcilePermissionDiagnostics, STATE_VERSION } from './state-import.mjs';
 export { emptyState };
-import { expressionOperator } from './extensions.mjs';
+import { expressionOperator, packStoreScope } from './extensions.mjs';
 
 import { DataError } from './data-error.mjs';
 import { parseEntityReference, parseKeySegment } from './entity-reference.mjs';
@@ -87,7 +89,7 @@ import {
   mappingsDigestedSince,
   mappingsRestoredInPlace,
 } from './metadata-version.mjs';
-import { StateStorage, assertStateVersion } from './state-storage.mjs';
+import { StateStorage } from './state-storage.mjs';
 import {
   lockCompanion,
   recoverWriterLock,
@@ -102,7 +104,6 @@ import {
   isReadersContainer,
   StateTracker,
   detachMember,
-  restorePartInPlace,
   stateTrackingChecks,
   untracked,
   untrackedEntries,
@@ -110,7 +111,13 @@ import {
   untrackedValues,
 } from './state-tracking.mjs';
 import { differsFromFingerprint, jsonChunks, stateDigest, stateFingerprint } from './state-stream.mjs';
-import { belongsToActivity, stampActivityAddresses } from './dataverse-activity-parties.mjs';
+import {
+  asksPartyRights,
+  belongsToActivity,
+  partyCollection,
+  sentParties,
+  stampActivityAddresses,
+} from './dataverse-activity-parties.mjs';
 import { afterStart, isStarting } from './start-writes.mjs';
 import { StartupBaseline } from './startup-baseline.mjs';
 import { deltaTables, durableState, journalEntries, sectionDelta, stateDelta } from './state-delta.mjs';
@@ -155,9 +162,9 @@ import {
   holdsNoPermissionRow,
   holdsOnlyIgnoredCustomAccess,
   liquidJoinPermissions,
+  unlinkedScopeGrant,
   isListedLookupJoin,
-  isRecordedAnonymousLink,
-  isRowJoin,
+  opensForAnonymous,
   isOuterLink,
   openViewJoins,
   DIRECT_PARENT_OF_READ,
@@ -186,6 +193,8 @@ import { zoneOffsetFunction } from './portal-query-time-zone.mjs';
 import { providerFetchQuery, providerODataFetch, providerODataRequest } from './portal-provider-query.mjs';
 import {
   compileODataPermissionQuery,
+  longParentPaths,
+  refuseLongPath,
   authoredScalarODataFetch,
   estimatedLinks,
   permissionGrantColumn,
@@ -207,8 +216,11 @@ import {
   withoutExpansion,
 } from './odata-expand-query.mjs';
 import {
+  emptyExpandFinding,
+  emptyPathFinding,
   passesLinkLimit,
   PERMISSION_LIMIT_CODE,
+  refusedPathFinding,
   reportReadLimit,
   UNCOUNTED_LIST_PATHS,
   uncountedListFinding,
@@ -234,6 +246,7 @@ import {
   executionFrames,
   pluginInvocationDepth,
   pluginInvocationSdkParent,
+  stepChoices,
 } from './plugin-execution-lifetime.mjs';
 import { asyncCallerParent, recordRequestRootChange, workflowOperationParent } from './plugin-sdk-parent.mjs';
 import { runStateMessage } from './plugin-platform-messages.mjs';
@@ -254,10 +267,11 @@ import {
   structuralIntersects,
   xmlEscapeAttribute,
 } from './fetchxml-engine.mjs';
-import { observedValue } from './observed-settings.mjs';
+import { isStepName } from './plugin-step-names.mjs';
 import { fetchColumnReads, odataColumnReads } from './query-column-reads.mjs';
 import {
   columnValue,
+  compileFilter,
   compileODataPredicate,
   evaluateApply,
   expressionPaths,
@@ -303,6 +317,7 @@ function randomSegment(seed, length) {
   }).join('');
 }
 export { DataError };
+export { compileFilter } from './odata-query.mjs';
 
 // Lookups whose target the platform does not check on write (data.mjs bind coercion and validateBindings, the Web API bind
 // check): an administrator registers a step impersonating a systemuser that does not exist (recorded native n6-registration,
@@ -310,6 +325,10 @@ export { DataError };
 const UNCHECKED_LOOKUPS = { sdkmessageprocessingstep: { impersonatinguserid: 'systemuser' } };
 // The platform writes an activity's parties with the activity create: no visitor permission applies to them.
 const PLATFORM_PARTY_WRITER = Object.freeze({ admin: true });
+// The parties that a visitor sends are written by the same navigation names as through Dataverse (partyid_contact).
+const VISITOR_PARTY_WRITER = Object.freeze({ admin: true, dataverse: true });
+// The rights of the recorded permission on activityparty that lets a visitor store parties.
+const PARTY_PERMISSION_RIGHTS = ['read', 'create', 'update', 'append', 'appendTo'];
 // activityparty.participationtypemask: Owner (9) and Regarding (8).
 const ACTIVITY_OWNER_PARTY = 9,
   ACTIVITY_REGARDING_PARTY = 8;
@@ -317,7 +336,6 @@ export const uncheckedLookup = (table, column, target) => UNCHECKED_LOOKUPS[tabl
 const clone = cloneStateData;
 // A table or mapping of the state: handed out to the running transaction, or only read (state-tracking.mjs).
 const memberOf = (container, name, readOnly) => (readOnly ? untrackedMember(container, name) : container[name]);
-const cloneInternal = (value) => cloneStateData(value, { forkTables: true });
 /**
  * The state a journaled transaction began on, once it was promoted (DataStore#promoteRowTransaction) while the store
  * tracked its state: the lazy backup opened at the promotion, with the journal undone on it. Every table the journal
@@ -333,7 +351,7 @@ class PromotedBackup {
   // Undoes the journal on a state of the backup: the tables the journal wrote become private copies first.
   #undone(state) {
     for (const table of new Set(this.transaction.entries.map((entry) => entry.table)))
-      if (own(state.tables, table)) detachMember(state.tables, table, cloneInternal);
+      if (own(state.tables, table)) detachMember(state.tables, table, clonePrivateState);
     return this.transaction.rollback(state);
   }
   restore() {
@@ -367,17 +385,17 @@ function withoutParentBind(relationships, value, column) {
 // run, a worker, a socket. The frame lets go of the state here, so none of them keeps a version of the tables in memory.
 const closeFrame = (frame) => {
   frame.closed = true;
-  frame.working = frame.base = frame.tracker = frame.callbacks = frame.detach = frame.isolate = null;
+  frame.working = frame.base = frame.tracker = frame.callbacks = frame.detach = frame.isolate = frame.adopt = null;
 };
 // The sequence of the last logged metadata write (state.dataverse.metadataLog), which the metadata version is kept for.
-const lastMetadataSeq = (state) => state.dataverse?.metadataLog?.at(-1)?.seq ?? 0;
+const lastMetadataSeq = (state) => untrackedMember(state.dataverse, 'metadataLog')?.at(-1)?.seq ?? 0;
 const lazyBackup = (backup) => backup instanceof LazyBackup || backup instanceof PromotedBackup;
 // Closes the lazy backup a replaced rollback point held (a promoted one closes the backup it wraps); a whole copy has nothing to close.
 const closeBackup = (backup) => {
   const lazy = backup instanceof PromotedBackup ? backup.backup : backup;
   if (lazy instanceof LazyBackup) lazy.close();
 };
-const restoreOf = (backup) => (lazyBackup(backup) ? backup.restore() : cloneInternal(backup));
+const restoreOf = (backup) => (lazyBackup(backup) ? backup.restore() : clonePrivateState(backup));
 // The fingerprint of a plain JSON file whose restored state was changed before any stage: one no state has.
 const NO_FINGERPRINT = Object.freeze({ digest: '', length: -1 });
 // As restoreOf, for a caller that never changes a whole copy.
@@ -449,16 +467,11 @@ function filteredAggregate(steps) {
 // aggregate="true" with no aggregate attribute; dec17-portal spare-more apply-groupby-aggregate and
 // apply-aggregate-sum, runs a and b: a column filter then groupby/$count or sum and max answered the same). Null for
 // any other $apply.
-function portalApplyAnswer(steps, rows, applyContext, options, observed) {
+function portalApplyAnswer(steps, rows, applyContext, options) {
   if (options.portalRequest === true && navigationGroupby(steps)) return navigationGroups(steps, rows, applyContext);
   if (options.portalRequest === true && filteredAggregate(steps))
     return { value: evaluateApply([steps[0]], rows, applyContext).rows.map(() => ({})), rowsOnly: true };
-  if (
-    options.portalRequest === true &&
-    !options.dataSummary &&
-    observedValue(observed, 'webApiApply') === 'rows-only' &&
-    rowsOnlyApply(steps)
-  ) {
+  if (options.portalRequest === true && !options.dataSummary && rowsOnlyApply(steps)) {
     const matched = steps[0].kind === 'filter' ? evaluateApply([steps[0]], rows, applyContext).rows : rows;
     return { value: matched.map(() => ({})), rowsOnly: true };
   }
@@ -504,7 +517,7 @@ function navigationGroups([filter, group], rows, applyContext) {
   }
   return { value: [...groups.values()], rowsOnly: true };
 }
-// observed.webApiApply rows-only: every $apply of groupby or aggregate steps, after an optional filter, answers one empty
+// Every $apply of groupby or aggregate steps, after an optional filter, answers one empty
 // object per matching row (dec17-portal spare-more3-a-1797646605273 and spare-more3-b-1797646665599 apply-plain-groupby
 // filtered and unfiltered and apply-aggregate-without-filter; r2-probe-window-ab-1797640660728 filter then plain groupby).
 function rowsOnlyApply(steps) {
@@ -688,6 +701,17 @@ const callbackQueue = Symbol('callbackQueue');
 // The external request that runs beside a waiting CLR step (runPluginCallback): every transaction it opens uses that
 // step's callback queue.
 const callbackRequests = new AsyncLocalStorage();
+// The message that runs, of DataStore#startAgainAfterWait: a part of a request that can begin again after a wait for a row.
+const messages = new AsyncLocalStorage();
+const openMessage = (store) => {
+  let message = messages.getStore();
+  while (message && (message.closed || message.store !== store)) message = message.outer;
+  return message ?? null;
+};
+// `did`: 'wrote' (rows of the running transaction) or 'acted' (something that cannot be taken back: a commit, a plug-in step).
+const noteInMessage = (did) => {
+  for (let message = messages.getStore(); message; message = message.outer) message[did] = true;
+};
 function callbackConflict() {
   throw new DataError(
     'A concurrent Web API request changed data in use by the waiting plug-in or flow run.',
@@ -696,13 +720,71 @@ function callbackConflict() {
   );
 }
 
+// How long an update or delete waits for a row that another transaction holds: requests to the database usually time out
+// at 120 seconds (Microsoft Learn, "Scalable Customization Design in Dataverse", SQL timeouts).
+const ROW_WAIT_MS = 120_000;
+// The error of a database request that waited too long (Microsoft Learn, "Troubleshoot Dataverse bulk operation errors" and
+// "Troubleshoot Dataverse plug-ins", which names blocking by another transaction as its most common cause).
+const rowWaitExpired = () =>
+  new DataError(
+    ' Sql error: SQL timeout expired. CRM ErrorCode: -2147204783 Sql ErrorCode: -2146232060 Sql Number: -2',
+    500,
+    'RowWaitExpired',
+    { innerCode: '0x80044151', httpStatus: 500 },
+  );
+const conflictAfterWait = () =>
+  new DataError(
+    'A concurrent request changed a row that this message had read before it waited for that row.',
+    409,
+    'StateConflict',
+  );
+// Ends one attempt of a message (DataStore#startAgainAfterWait); nobody outside it receives this error.
+const startsAgain = () => new DataError('The message starts again after its wait for a row.', 503, 'StartsAgain');
+const storedRow = (state, { logicalName, idColumn }, id) => {
+  const wanted = String(scalar(id) ?? '').toLowerCase();
+  for (const row of untracked(state).tables?.[logicalName] ?? [])
+    if (String(scalar(row[idColumn]) ?? '').toLowerCase() === wanted) return row;
+  return null;
+};
+
+// The transaction with a waiting step that `frame` runs beside, or one that this one runs beside, that has begun to write
+// the row `key`. Waiting goes outwards only: such a transaction never waits for one that runs beside it, so no two wait
+// for each other. Nor does a request that `outer` can have asked for wait, for it or for one that it runs beside: that one
+// ends after it.
+function rowHolder(frame, key, caller) {
+  for (let outer = frame.queue?.holder; outer && !outer.closed; outer = outer.queue?.holder) {
+    if (canHaveAsked(outer, caller)) return null;
+    if (outer.rows?.has(key) || hasChanged(outer, key)) return outer;
+  }
+  return null;
+}
+// Whether `frame` changed or removed the row `key`, also where its code edited the row itself and never named it (claimRow).
+function hasChanged({ base, working }, key) {
+  if (!base || !working) return false;
+  const [table, id] = [key.slice(0, key.indexOf('/')), key.slice(key.indexOf('/') + 1)],
+    [before, after] = [base, working].map((state) => untracked(state));
+  if (before.tables?.[table] === after.tables?.[table]) return false;
+  const mapping = { logicalName: table, idColumn: after.mappings?.[table]?.idColumn ?? `${table}id` };
+  const row = storedRow(before, mapping, id);
+  return row !== null && !privateRecordEqual(row, storedRow(after, mapping, id));
+}
+// Whether the request `caller` can be made for the transaction `holder`, by what its step waits for. A request with the
+// correlation id of the wait is. A service can call back without it, so while one is asked any request can be its own,
+// except one that began before and one of a page in a browser.
+function canHaveAsked(holder, { correlationId, fromPage, began }) {
+  if (fromPage) return false;
+  for (const wait of holder.waits ?? [])
+    if (began > wait.began && (wait.service || (correlationId && wait.correlationId === correlationId))) return true;
+  return false;
+}
+
 // The rows of a merged table, private to the merge; the row objects stay the ones of the committed state until replaced.
 function mergedRows({ merged, owned }, table) {
   if (!owned.has(table)) {
     owned.add(table);
     const rows = merged.tables[table];
     if (!rows) merged.tables[table] = [];
-    else merged.tables[table] = pagedRecordsOf(rows) ? cloneInternal(rows) : rows.slice();
+    else merged.tables[table] = pagedRecordsOf(rows) ? clonePrivateState(rows) : rows.slice();
   }
   return merged.tables[table];
 }
@@ -718,7 +800,7 @@ function rebasePluginRow(store, merge, { table, key, keyOf, remove }) {
     store.rowIndexes?.delete(rows);
     return;
   }
-  const row = cloneInternal(pending.tables[table].find(matches));
+  const row = clonePrivateState(pending.tables[table].find(matches));
   merge.shift?.(row);
   const mapping = merged.mappings[table];
   if (mapping?.alternateKeys?.length) store.assertAlternateKeys(mapping, row, rows, index);
@@ -830,6 +912,18 @@ const outlastsSolution = (mapping, row, { entity, column }) =>
   column === 'solutionid' &&
   entity !== 'solutioncomponent';
 const ACTIVITY_VIEW = 'activitypointer';
+// The lookups that every table carries: a write binds them by the name of their column.
+const SYSTEM_BIND_NAVIGATIONS = new Set([
+  'ownerid',
+  'owninguser',
+  'owningteam',
+  'owningbusinessunit',
+  'createdby',
+  'modifiedby',
+  'createdonbehalfby',
+  'modifiedonbehalfby',
+  'transactioncurrencyid',
+]);
 // A table derived from activitypointer, whose rows are activities.
 const platformActivity = (mapping) =>
   mapping.logicalName !== ACTIVITY_VIEW && standardTableDef(mapping.logicalName)?.isActivity === true;
@@ -1227,6 +1321,9 @@ const restoreKeyOrder = (current, keys) => {
  * order of the keys of `saved`.
  */
 const restoreInPlace = (current, saved) => {
+  // A frozen part is shared by the copies of the state (state-clone.mjs clonePrivateState): it is put back, not written to.
+  if (Object.isFrozen(saved)) return saved;
+  if (Object.isFrozen(current)) return clone(saved);
   if (Array.isArray(current) && Array.isArray(saved)) {
     for (let i = 0; i < saved.length; i++) current[i] = restoreInPlace(current[i], saved[i]);
     current.length = saved.length;
@@ -1290,20 +1387,8 @@ const restoreSectionsInPlace = (state, saved) => {
   for (const [key, value] of Object.entries(saved)) state[key] = restoreSectionInPlace(state, key, value);
   return state;
 };
-// One section of a LazyBackup.
-const restoreLazySection = (state, backup, key) => {
-  const part = backup.parts.get(key);
-  if (!part) return restoreSectionInPlace(state, key, backup.sections[key]);
-  const current = state[key];
-  if (!current || typeof current !== 'object' || Array.isArray(current)) return backup.restore()[key];
-  restorePartInPlace(part, current, {
-    fresh: cloneInternal,
-    restoreMember: key === 'tables' ? restoreTableInPlace(state) : restoreInPlace,
-  });
-  return current;
-};
-// restoreInPlace from either kind of rollback backup. A LazyBackup restores the tables and mappings it copied; the
-// others were never handed out, so they are as the backup recorded them.
+// restoreInPlace from either kind of rollback backup. A LazyBackup restores what it copied; anything else was never
+// handed out, so it is as the backup recorded it.
 const restoreBackupInPlace = (state, backup) => {
   if (backup instanceof PromotedBackup) {
     restoreBackupInPlace(state, backup.backup);
@@ -1311,9 +1396,7 @@ const restoreBackupInPlace = (state, backup) => {
     return state;
   }
   if (!(backup instanceof LazyBackup)) return restoreSectionsInPlace(state, backup);
-  for (const key of Object.keys(state)) if (!backup.order.includes(key)) delete state[key];
-  for (const key of backup.order) state[key] = restoreLazySection(state, backup, key);
-  return state;
+  return backup.restoreInto(state, { restoreMember: restoreInPlace, restoreTable: restoreTableInPlace(state) });
 };
 /**
  * A first page (no cursor) or the rows strictly after the cursor, in the same order sortRows
@@ -1542,31 +1625,28 @@ function topQuoteState(quote, next) {
   return { quote: !quote, escaped: false };
 }
 
-// Plugin predicates evaluate a single in-memory record: "/" reads nested
-// object members, not relationships, and the extended dialect keeps the
-// simulator's convenience functions (tolower, length, in, ...).
-const pluginMapping = { logicalName: 'record', idColumn: 'id', relationships: {} };
-const pluginContext = {
-  dialect: 'extended',
-  navigate: (_mapping, row, name) =>
-    row && typeof row === 'object' && own(row, name)
-      ? { mapping: pluginMapping, value: row[name], many: false }
-      : { mapping: pluginMapping, value: undefined, many: false },
-  definition: () => undefined,
-  settings: {},
-  identity: {},
-};
-
-/** Compile rather than eval OData expressions. Unknown syntax always fails visibly. */
-export function compileFilter(source, now = Date.now()) {
-  if (!source) return () => true;
-  const predicate = compileODataPredicate(parseODataExpression(source, { dialect: 'extended' }), pluginMapping, {
-    ...pluginContext,
-    now,
-  });
-  return (row) => predicate(row);
-}
-
+// Standard tables whose rows are business data or records of runs. No definition of a table, form, view, flow, step or
+// connection is read from one (DataStore#definitionsRevision); a standard table that is not named here may hold some.
+const ROW_TABLES = new Set([
+  'account',
+  'activityparty',
+  'activitypointer',
+  'annotation',
+  'appointment',
+  'asyncoperation',
+  'contact',
+  'customeraddress',
+  'email',
+  'flowrun',
+  'incident',
+  'lead',
+  'letter',
+  'opportunity',
+  'phonecall',
+  'plugintracelog',
+  'task',
+  'workflowlog',
+]);
 // The tables of Power Pages and of Microsoft solutions: a site, an app or a definition can be read from their rows.
 const SOURCE_TABLE = /^(?:adx|mspp|msdyn\w*|mserp|mscrm|powerpage\w*)_/;
 
@@ -1581,14 +1661,16 @@ function normalizeState(
   platform = state?.simulator?.platformDefaults,
   owned = false,
 ) {
-  assertStateVersion(state);
+  // A seed in code can name an earlier version: nothing but its author wrote it. Files and imports are checked as they are read.
+  if (state?.version > STATE_VERSION) assertStateVersion(state);
   const empty = emptyState();
   const result = {
     ...empty,
-    ...(owned ? (value) => value : cloneInternal)(
+    ...(owned ? (value) => value : (value) => cloneStateData(value, { forkTables: true }))(
       state ? { ...state, presets: compactBuiltinPresets(state.presets ?? {}, presetLibrary) } : state,
     ),
     settings: { ...empty.settings, ...state?.settings },
+    version: STATE_VERSION,
   };
   // A section written as null starts empty, like one that the state lacks.
   for (const section of Object.keys(empty)) result[section] ??= empty[section];
@@ -1771,6 +1853,7 @@ function validateStatePlugins(result) {
   if (plugin.when) compileFilter(plugin.when);
   if (plugin.validate && !Array.isArray(plugin.validate)) throw new DataError('Plugin validate must be an array');
   for (const validation of plugin.validate ?? []) validatePluginRuleDefinition(validation);
+  validatePluginValues(plugin.values);
   for (const bag of [plugin.defaults, plugin.set]) validatePluginExpressionBag(bag);
   if (plugin.secondary && !Array.isArray(plugin.secondary)) throw new DataError('Plugin secondary must be an array');
   for (const action of plugin.secondary ?? []) validateSecondaryAction(action);
@@ -1778,9 +1861,13 @@ function validateStatePlugins(result) {
     plugin.pluginSteps !== undefined &&
     (!Array.isArray(plugin.pluginSteps) ||
       !plugin.pluginSteps.length ||
-      plugin.pluginSteps.some((id) => typeof id !== 'string' || !GUID_PATTERN.test(id) || id !== id.toLowerCase()))
+      plugin.pluginSteps.some(
+        (id) => !isStepName(id) && (typeof id !== 'string' || !GUID_PATTERN.test(id) || id !== id.toLowerCase()),
+      ))
   )
-    throw new DataError('Plugin pluginSteps must be a non-empty array of lowercase unbraced step GUIDs');
+    throw new DataError(
+      'Plugin pluginSteps must be a non-empty array of lowercase unbraced step GUIDs or step names (type/message/table)',
+    );
   if (plugin.after !== undefined) validateDelayedPlugin(plugin);
 }
 
@@ -1814,6 +1901,17 @@ function validatePluginRuleDefinition(validation) {
   for (const bound of ['min', 'max'])
     if (validation[bound] != null && Number.isNaN(compareNumeric(validation[bound], 0)))
       throw new DataError(`Plugin validation ${bound} must be a number`);
+}
+
+function validatePluginValues(values) {
+  if (values === undefined) return;
+  if (!values || typeof values !== 'object' || Array.isArray(values))
+    throw new DataError('Plugin values must map names to expressions');
+  for (const [name, expr] of Object.entries(values)) {
+    // The name is a segment of the path that reads it.
+    checkPluginPathSegment(name);
+    checkPluginExpression(expr);
+  }
 }
 
 function validatePluginExpressionBag(bag) {
@@ -1948,6 +2046,12 @@ const RECORDED_UNBOUND_CREATES = [
   { scope: 'contact', signedIn: false, rights: EVERY_RIGHT },
   { scope: 'account', signedIn: false, rights: EVERY_RIGHT },
 ];
+/** A party that holds only columns and binds, as the recorded ones. */
+const isPlainParty = (party) =>
+  party !== null &&
+  typeof party === 'object' &&
+  !Array.isArray(party) &&
+  Object.values(party).every((value) => value === null || typeof value !== 'object');
 const exactRights = (rule, rights) => EVERY_RIGHT.every((right) => grantsRight(rule, right) === rights.includes(right));
 const recordedVisitors = (rule, identity) =>
   RECORDED_UNBOUND_CREATES.filter(({ scope, signedIn }) => scope === rule.scope && signedIn === !isAnonymous(identity));
@@ -1957,12 +2061,10 @@ const recordedUnboundCreate = (rule, identity) =>
 // A Create whose row leaves the contact or account lookup of a Contact- or Account-scope grant empty. The portal admits the
 // recorded ones under standard authorization (RECORDED_UNBOUND_CREATES); the scope then limits later reads and writes: the
 // visitor cannot read, change or delete the row. In every other state the row still needs its contact or account.
-// observed.contactScopeUnboundCreate: "admit" admits every such portal create of a Contact scope, "contact-required" none.
+// observed.contactScopeUnboundCreate: "admit" admits every such portal create of a Contact scope.
 function ownerlessCreate(store, rule, { operation, row, column, identity }) {
   if (!creatingRow(store, operation, row) || field(row, column) != null) return false;
-  const mode = store.observed?.contactScopeUnboundCreate;
-  if (mode === 'contact-required') return false;
-  if (mode === 'admit' && rule.scope === 'contact') return true;
+  if (store.observed?.contactScopeUnboundCreate === 'admit' && rule.scope === 'contact') return true;
   return !unrecordedOwnerlessCreate(store, rule, { operation, row, identity }).length;
 }
 
@@ -2065,18 +2167,14 @@ function permissionChainTop(store, rule) {
     if (belowInactiveParent(current)) return { scope: 'inactive', levels: chain.length };
     const parentId = current.parentPermissionId ?? current.parentId;
     current =
-      parentId == null
-        ? null
-        : (store.portalPermissions ?? store.state.permissions).find(
-            (p) => p.enabled !== false && equal(p.id, parentId),
-          );
+      parentId == null ? null : permissionRules(store).find((p) => p.enabled !== false && equal(p.id, parentId));
   }
   return current ? { scope: current.scope ?? 'global', levels: chain.length, chain: [...chain, current] } : {};
 }
 
 const observedContactPath = (store) =>
   store.observed?.enhancedReadGrants?.some((entry) => entry.state === 'missing') && store.enhancedAuthorization()
-    ? contactLookupPaths(store.portalPermissions ?? store.state.permissions)
+    ? contactLookupPaths(permissionRules(store))
     : undefined;
 
 const isGlobal = (rule) => (rule.scope ?? 'global') === 'global';
@@ -2253,6 +2351,9 @@ export class DataStore {
   #transactionsEnded = 0;
   #transactionsStarted = 0;
   #savesEnded = false;
+  // How to end each wait for a row (#waitForRow), and why a new one ends at once (refuseRowWaits).
+  #rowWaits = new Set();
+  #rowWaitRefusals = new Set();
   #pendingSaves = new Set();
   // Those who keep a copy of the committed state (followCommits).
   #followers = new Set();
@@ -2390,11 +2491,50 @@ export class DataStore {
     return key;
   }
   /**
-   * A key that changes whenever the definitions of tables may have changed: every commit but one whose journal proves that
-   * it changed only rows of custom tables (RowTransaction#changedOnlyRows). No definition is read from such a row.
+   * A key that changes whenever the definitions of tables, forms, views, flows and steps may have changed: every commit but
+   * one that is proven to have changed only rows of business tables and records of runs (#changedOnlyRows). No definition is
+   * read from those.
    */
   definitionsRevision() {
     return `${this.definitionCommits}.${this.dataRevision().split('.')[1]}`;
+  }
+  /**
+   * The definitions of the state this caller reads, as a key for what is derived of them: null while a transaction may be
+   * changing that state, so that only the committed definitions have one. A read that wrote nothing yet reads those.
+   */
+  definitionsKey() {
+    const committed = this.#settling || !this.transactionPending() || this.isUnmodifiedRead();
+    return committed ? this.#committedDefinitions() : null;
+  }
+  // What derives something again on the committed definitions, before the next transaction can change them.
+  #whenSettled = new Set();
+  #settling = false;
+  /**
+   * For a memo that derived something of the definitions inside a transaction, where nothing may be kept: `derive` runs
+   * once, on the committed definitions, before the next transaction begins, so that one finds them derived. Its failure
+   * is left to the next reader.
+   */
+  whenSettled(derive) {
+    this.#whenSettled.add(derive);
+  }
+  #settleDefinitions() {
+    if (!this.#whenSettled.size) return;
+    const waiting = [...this.#whenSettled];
+    this.#whenSettled.clear();
+    this.#settling = true;
+    try {
+      for (const derive of waiting)
+        try {
+          derive();
+        } catch {
+          /* the next reader derives it again and reports the failure */
+        }
+    } finally {
+      this.#settling = false;
+    }
+  }
+  #committedDefinitions() {
+    return `${this.definitionsRevision()}|${identityOf(this.state)}`;
   }
   /**
    * Advance revision after a commit; `tables` names what an incremental commit touched (null: anything), `onlyRows` says
@@ -2525,6 +2665,7 @@ export class DataStore {
   }
   /** Only the simulator that owns this store ends its writes. A shared host and an embedded store may outlive a drain. */
   async closeHostStorage() {
+    this.refuseRowWaits();
     if (!this.#savesEnded && this.transactionPending()) await this.finishWrites();
     this.#savesEnded = true;
     // A manual compact or save can still be publishing outside the transaction queues.
@@ -2564,8 +2705,9 @@ export class DataStore {
       if (!temporaryRecordDirectories.size) process.off('exit', removeTemporaryRecordDirectories);
     }
   }
-  /** Release record pages and remove a temporary record directory (closeRecordStorage). */
+  /** Release record pages and remove a temporary record directory (closeRecordStorage). A request that waits for a row ends. */
   close() {
+    this.refuseRowWaits();
     this.closeRecordStorage();
   }
   /**
@@ -2829,7 +2971,8 @@ export class DataStore {
       }
       // A projected section (companionScope) is not the one the transaction began on.
       const value = state[entry.key],
-        before = value === entry.value ? transaction.sectionBefore(entry.key) : undefined;
+        projected = Boolean(this.companionScope?.project) && value !== entry.value,
+        before = projected ? undefined : transaction.sectionBefore(entry.key);
       yield* sectionDelta(entry.key, before, value, this.storage.sections);
     }
   }
@@ -2838,7 +2981,8 @@ export class DataStore {
    * whole tables, and the transaction may change them meanwhile. True when there was such a transaction.
    */
   #settleReaders() {
-    const shared = [this._state.tables, this._state.mappings].filter(isReadersContainer);
+    const state = this._state,
+      shared = [state, state.tables, state.mappings, state.dataverse, state.simulator].filter(isReadersContainer);
     for (const container of shared) for (const name of Object.keys(container)) Reflect.get(container, name);
     return shared.length > 0;
   }
@@ -2858,7 +3002,7 @@ export class DataStore {
   /** The journal operations of the commit in progress, or null when it writes a checkpoint. */
   #journalOperations(state) {
     if (this.#wholeSaveDue || this.pluginRollbackBoundary?.checkpoint) return null;
-    if (!this.storage.journal || !this.storage.canAppend(state)) return null;
+    if (!this.storage.journal) return null;
     const rows = this.rowTransaction;
     // Until a start completes, only its baseline knows what the file holds.
     if (!this.#startup) {
@@ -3057,7 +3201,7 @@ export class DataStore {
   }
   #tracking() {
     return {
-      clone: cloneInternal,
+      clone: clonePrivateState,
       equal: privateRecordEqual,
       count: (kind, value) => this.countBackupCopy(kind, value),
     };
@@ -3077,9 +3221,12 @@ export class DataStore {
       });
       return;
     }
+    const started = this.#transactionsStarted;
     this.#compactionTimer = setTimeout(() => {
       this.#compactionTimer = null;
-      if (this.transactionPending()) this.#scheduleCompaction();
+      // A write since then, also one that has ended, starts the idle time again: a pause between the writes of a flow is not
+      // an idle moment, and the next of them would end a rewrite that has already copied the sections of the state.
+      if (this.transactionPending() || started !== this.#transactionsStarted) this.#scheduleCompaction();
       else this.#compacting = this.#compactWhenIdle();
     }, this.storage.compactionIdleMs);
     this.#compactionTimer.unref();
@@ -3594,7 +3741,7 @@ export class DataStore {
     if (operation !== 'read' || !plan.links.length) return joined;
     const parents = new Map();
     const root = this.resolveMapping(plan.root.attrs.name).logicalName;
-    const permissions = this.portalPermissions ?? this.state.permissions;
+    const permissions = permissionRules(this);
     for (const { parent, direct } of this.portalPermissionSteps(identity, [[root, operation]])) {
       if (!parent || !direct) continue;
       const [table, , permissionId] = parent;
@@ -3734,6 +3881,7 @@ export class DataStore {
         !this.#pendingSaves.size
       ) {
         this.#savesEnded = true;
+        this.refuseRowWaits();
         return false;
       }
     }
@@ -3754,7 +3902,7 @@ export class DataStore {
   /** A whole copy of the state (the current one by default), counted in the store's work (stateCopies). */
   copyState(state = this.state) {
     countWork(this, 'stateCopies', 1);
-    return cloneInternal(state);
+    return clonePrivateState(state);
   }
   /**
    * Whether the transaction that commits, one that wrote the state where it is, leaves the mappings other than it found
@@ -3821,9 +3969,17 @@ export class DataStore {
   // A CLR step can call a service that reads the organization before returning. Keep the existing working
   // objects (the pipeline holds references into them) and expose the transaction's starting state to other readers.
   // A flow run does the same before it waits for a service, a pack handler or a retry (connector-runtime.mjs).
-  isolatePluginTransaction() {
+  // `correlationId` is the one that the step gives to what it calls; `service`: it waits for a service that can call back
+  // without any. Such a request does not wait for the rows of this transaction (claimRow). Answers how to end the wait.
+  isolatePluginTransaction({ correlationId = null, service = false } = {}) {
     this.ensureReadSnapshot();
-    transactionFrameOf(this)?.isolate?.();
+    const frame = transactionFrameOf(this);
+    frame?.isolate?.();
+    if (!frame || (!service && !correlationId)) return () => {};
+    const wait = { correlationId: String(correlationId ?? '').toLowerCase(), service, began: nextMoment() };
+    const waits = (frame.waits ??= new Set());
+    waits.add(wait);
+    return () => void waits.delete(wait);
   }
   // Only external record requests can use this queue. Each gets the normal transaction, with a private
   // working copy and its own commit. The waiting transaction owns the main queue until its callbacks drain.
@@ -3841,7 +3997,8 @@ export class DataStore {
   runPluginCallback(fn) {
     const writes = this.#callbackWrites;
     if (!writes || writes.closed || this.inTransaction()) return;
-    const request = { store: this, writes, closed: false };
+    // The parts of a request (a $batch) began when it did.
+    const request = { store: this, writes, closed: false, began: nextMoment() };
     return callbackRequests
       .run(request, async () => fn())
       .finally(() => {
@@ -3852,6 +4009,13 @@ export class DataStore {
   #requestCallbackQueue() {
     const request = callbackRequests.getStore();
     return request?.store === this && !request.closed && !request.writes.closed ? request.writes : null;
+  }
+  /** When the request that runs began, for all its parts and messages (a $batch); null outside one. */
+  #requestBegan() {
+    const arrived = currentRequest()?.began;
+    if (arrived) return arrived;
+    const request = callbackRequests.getStore();
+    return request?.store === this && !request.closed ? request.began : null;
   }
   // The next number of each autonumber column that a waiting transaction took numbers from and has not committed. It and
   // the requests beside it take their numbers from one row, as in Dataverse, where a number is not given out again.
@@ -3864,17 +4028,277 @@ export class DataStore {
   }
   async #finishPluginCallbacks(writes) {
     writes.closed = true;
-    await writes.queue;
+    // A request can have joined the queue meanwhile.
+    for (let queue = null; queue !== writes.queue;) {
+      queue = writes.queue;
+      await queue;
+    }
     this.#callbackWrites = writes.previous;
   }
+  /**
+   * Names a row that the running transaction updates or deletes. As in Dataverse, where a transaction keeps the write lock
+   * of a row until it ends (Microsoft Learn, "Scalable Customization Design: Database transactions"), a request beside a
+   * waiting step that writes a row of that step's transaction waits until the transaction has ended: then this answers a
+   * promise, else null. A request that the step itself can have asked for never waits for it (rowHolder): it is answered at
+   * once, and the transaction of the step fails with the conflict. The caller reads the row after it. A write inside another write or a step does not wait, because
+   * its caller holds objects of the working state; there the conflict of rebaseAfterCallbacks stays.
+   */
+  claimRow(entity, id, { readsAgain = false } = {}) {
+    const frame = transactionFrameOf(this);
+    if (!frame || frame.readOnly || frame.initializing) return null;
+    // An attempt that has ended writes no more, also when its code caught the error.
+    const ended = openMessage(this)?.ended;
+    if (ended) throw ended;
+    const mapping = this.resolveMapping(entity, { readOnly: true });
+    const key = `${mapping.logicalName}/${String(scalar(id) ?? '').toLowerCase()}`;
+    const nested = frame.writing > 0 || this.pluginParentContext || pluginInvocationDepth(this) > 0;
+    if (!nested && !frame.callbacks && rowHolder(frame, key, this.#callerOf(frame)))
+      return this.#waitForRow(frame, { key, mapping, id, readsAgain });
+    frame.rows ??= new Set();
+    frame.rows.add(key);
+    return null;
+  }
+  // Code that caught the end of its attempt, to record a failure for instance, commits nothing: the message starts again.
+  #assertAttemptOpen(service) {
+    const ended = openMessage(this)?.ended;
+    if (ended && !service) throw ended;
+  }
+  /**
+   * Before its commit: waits for the rows that the transaction changed without naming them (claimRow), because its code
+   * edited a row itself. Then its message starts again as after any other wait, or a change of the same row is the conflict.
+   */
+  async #claimChangedRows(frame) {
+    if (!frame.queue.holder || !frame.base || frame.readOnly || frame.callbacks) return;
+    const caller = this.#callerOf(frame);
+    const heldRow = () => {
+      const [base, working] = [frame.base, frame.working].map((state) => untracked(state));
+      for (const { table, key, create } of laneChanges(base, working)) {
+        const row = `${table}/${isElastic(working.mappings[table]) ? JSON.parse(key)[0] : key}`;
+        if (!create && !frame.rows?.has(row) && rowHolder(frame, row, caller)) return row;
+      }
+      return null;
+    };
+    for (let held = heldRow(); held; held = heldRow()) await this.waitForChangedRow(frame, held);
+  }
+  /** The wait for a row that the transaction `frame` has changed already. */
+  waitForChangedRow(frame, key) {
+    return this.#waitForRow(frame, { key, readsAgain: true });
+  }
+  /** What tells for whom the request of `frame` is made. */
+  #callerOf(frame) {
+    const request = currentRequest();
+    return {
+      correlationId: request?.correlationId?.toLowerCase(),
+      fromPage: request?.fromPage === true,
+      began: openMessage(this)?.began ?? this.#requestBegan() ?? frame.began,
+    };
+  }
+  /** Runs an asynchronous update or delete of a row once no other transaction holds it (claimRow). */
+  #writeClaimed(entity, id, steps) {
+    let held;
+    try {
+      held = this.claimRow(entity, typeof id === 'function' ? id() : id);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    // After a wait an alternate key may name another row, which something else can hold.
+    return held ? held.then(() => this.#writeClaimed(entity, id, steps)) : this.awaitRecordSteps(steps);
+  }
+  /**
+   * Ends every wait for a row (claimRow) now with the error that `failure()` makes, and each later one at once, until the
+   * returned function is called: for a host that ends, or a reset that drops what these requests would write.
+   */
+  refuseRowWaits(failure = hostEnded) {
+    const refusal = () => failure();
+    this.#rowWaitRefusals.add(refusal);
+    for (const stop of this.#rowWaits) stop(refusal());
+    return () => this.#rowWaitRefusals.delete(refusal);
+  }
+  /**
+   * Waits for the rows `rows`, each [table, id], until no other transaction holds one: a wait can change those that were free
+   * before it. Answers whether it waited. A caller that then reads and decides again says so with `readsAgain`; for another
+   * one a change of the row is a conflict where the message cannot start again (startAgainAfterWait).
+   */
+  async claimRows(rows, { readsAgain = false } = {}) {
+    let waited = false;
+    for (let again = true; again;) {
+      again = false;
+      for (const [entity, id] of rows) {
+        const held = this.claimRow(entity, id, { readsAgain });
+        if (!held) continue;
+        again = waited = true;
+        await held;
+      }
+    }
+    return waited;
+  }
+  /**
+   * Runs `fn(attempt)`, one message: it reads rows, decides, and then writes. When a write has to wait for a row (claimRow)
+   * and the message has done nothing yet that cannot be taken back, this attempt ends and `fn` runs again after the wait, so
+   * everything that it read, authorized and computed is read and decided again. `fn` must accept to be run more than once.
+   * A message that has run a plug-in step or committed goes on instead; with `strict` it fails with a conflict when the
+   * row it waited for has changed.
+   */
+  startAgainAfterWait(fn, { strict = false } = {}) {
+    const frame = transactionFrameOf(this),
+      outer = openMessage(this);
+    if (outer && Object.is(outer.frame, frame) && !outer.wrote && !outer.acted) {
+      outer.strict ||= strict;
+      return fn(0);
+    }
+    const began = outer?.began ?? this.#requestBegan() ?? nextMoment();
+    const attempt = (number, waited) => {
+      const message = { store: this, frame, outer, began, strict: strict || outer?.strict === true, waited };
+      const settle = (failed, outcome) => {
+        message.closed = true;
+        if (!message.ended) {
+          if (failed) throw outcome;
+          return outcome;
+        }
+        // Its code caught the error and did something else.
+        if (message.acted || (message.wrote && Object.is(message.endedIn, frame))) throw conflictAfterWait();
+        return attempt(number + 1, message.waited);
+      };
+      let answer;
+      try {
+        answer = messages.run(message, () => fn(number));
+      } catch (error) {
+        return settle(true, error);
+      }
+      if (typeof answer?.then !== 'function') return settle(false, answer);
+      return answer.then(
+        (value) => settle(false, value),
+        (error) => settle(true, error),
+      );
+    };
+    return attempt(0, 0);
+  }
+  /**
+   * The running message does something outside the store, so it does not start again (startAgainAfterWait). With
+   * `projectCode` a handler of the project runs: what it reads and then writes is its own decision, never a conflict.
+   */
+  noteOutsideEffect({ projectCode = false } = {}) {
+    noteInMessage('acted');
+    if (!projectCode) return;
+    for (let message = messages.getStore(); message; message = message.outer) message.strict = false;
+  }
+  /** The message that can start again when `frame` waits for a row, or null. */
+  #messageToRepeat(frame, boundary) {
+    if (boundary.elasticWrites?.size || boundary.independentCommit) return null;
+    for (let message = openMessage(this); message; message = message.outer)
+      if (!message.closed && !message.acted && (!Object.is(message.frame, frame) || !message.wrote)) return message;
+    return null;
+  }
+  /** The last entry of the main queue that `frame` belongs to. */
+  #placeOf(frame) {
+    let top = frame;
+    while (top.queue?.holder) top = top.queue.holder;
+    return top.place;
+  }
+  /**
+   * Gives an isolated transaction copies of its own of the state it began on and of its working state, which share what it
+   * did not touch with the committed state: then others may change that state where it is before this one goes on.
+   */
+  #ownState(boundary, frame) {
+    this.promoteRowTransaction();
+    const working = this.copyState(frame.working),
+      independent = boundary.independentCommit ? this.copyState(backupView(boundary.backup)) : null;
+    frame.tracker?.release();
+    frame.tracker = this.stateTracker = null;
+    this.rowIndexes = null;
+    frame.working = working;
+    frame.base = boundary.persistenceBackup = this.copyState(frame.base);
+    boundary.backup = independent ?? frame.base;
+  }
+  async #waitForRow(frame, { key, mapping, id, readsAgain }) {
+    const { pluginRollbackBoundary: boundary } = this,
+      message = this.#messageToRepeat(frame, boundary),
+      // Its transaction ends with the attempt, and nothing of it is kept.
+      discarded = message !== null && !Object.is(message.frame, frame),
+      compares = !message && !readsAgain && openMessage(this)?.strict,
+      before = compares ? storedRow(frame.base, mapping, id) : null,
+      began = performance.now();
+    // An error of the database ends the whole transaction, also when the caller catches it.
+    const fail = (error) => {
+      boundary.transactionFailure = error;
+      throw error;
+    };
+    const failure = await this.#untilFree(frame, key, boundary, { discarded, waited: message?.waited ?? 0 });
+    if (failure) fail(failure);
+    if (message) {
+      message.waited += performance.now() - began;
+      message.ended = startsAgain();
+      message.endedIn = frame;
+      if (discarded) fail(message.ended);
+    }
+    frame.adopt();
+    frame.rows ??= new Set();
+    frame.rows.add(key);
+    if (message) throw message.ended;
+    if (compares && !privateRecordEqual(before, storedRow(frame.base, mapping, id))) fail(conflictAfterWait());
+  }
+  /** Waits for the holders of the row `key`; answers the error that ended the wait, or null. */
+  async #untilFree(frame, key, boundary, { discarded, waited }) {
+    const stopped = Promise.withResolvers(),
+      timer = setTimeout(() => stopped.resolve(rowWaitExpired()), Math.max(0, ROW_WAIT_MS - waited));
+    this.#rowWaits.add(stopped.resolve);
+    const refusal = [...this.#rowWaitRefusals][0];
+    if (refusal) stopped.resolve(refusal());
+    // The listener that the request came in by has closed: nobody gets the answer.
+    const signal = currentRequest()?.signal,
+      closed = () => stopped.resolve(hostEnded());
+    if (signal?.aborted) closed();
+    signal?.addEventListener('abort', closed, { once: true });
+    const caller = this.#callerOf(frame);
+    const free = requestWaits(`the lock of a row of ${key.split('/', 1)[0]}`);
+    try {
+      for (let holder = rowHolder(frame, key, caller); holder; holder = rowHolder(frame, key, caller)) {
+        // It leaves its own queue, so requests that the holder's step waits for still run.
+        const turn = discarded ? holder.ended.then(() => null) : this.#turnAfter(holder, boundary, frame);
+        if (discarded) frame.leaveQueue?.();
+        const failure = await Promise.race([stopped.promise, turn]);
+        if (failure || discarded) return failure;
+      }
+      return null;
+    } finally {
+      free();
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', closed);
+      this.#rowWaits.delete(stopped.resolve);
+    }
+  }
+  /**
+   * The turn of `frame` after `holder`, which it waits for; its own place lasts until it has ended (frame.leaveQueue).
+   *
+   * It goes on right after the holder. The place of the holder in its queue stays taken until then (transact): a transaction
+   * queued behind the holder may change the committed state in place, and this one still compares with the rows it began on.
+   * The holder can have waited itself. Then work that is queued meanwhile goes first, or requests for one row that keep
+   * coming would hold it back without end: this one takes the last place of the main queue, with a state of its own.
+   */
+  #turnAfter(holder, boundary, frame) {
+    const ended = Promise.withResolvers(),
+      place = this.#placeOf(holder),
+      queues = holder.waited && this.queue !== place;
+    if (queues) this.#ownState(boundary, frame);
+    const turn = (queues ? this.queue : (holder.waiters ?? holder.ended)).then(() => null),
+      own = turn.then(() => ended.promise);
+    if (queues) this.queue = own;
+    else holder.waiters = own;
+    frame.leaveQueue?.();
+    frame.leaveQueue = ended.resolve;
+    frame.queue = queues ? this : holder.queue;
+    frame.place = queues ? own : place;
+    frame.waited = !queues;
+    return turn;
+  }
   /** Puts a transaction on the state that others committed beside it, or only its rollback point when it failed. */
-  #rebase(boundary, frame, succeeded) {
+  #rebase(boundary, frame, succeeded, { goesOn = false } = {}) {
     if (!frame.base) return;
     // replaceState saves the new state whole, also when a service made its transaction leave the committed state.
     if (frame.lazy && frame.replaced) boundary.deltaCommit = false;
     if (this._state === frame.base) return;
-    // A read that changed nothing keeps what it read.
-    const mayOnlyRead = succeeded && frame.lazy && frame.unsavedIfUnchanged && !boundary.independentCommit;
+    // A read that changed nothing keeps what it read, once it has ended: one that goes on may write.
+    const mayOnlyRead = succeeded && !goesOn && frame.lazy && frame.unsavedIfUnchanged && !boundary.independentCommit;
     if (mayOnlyRead && !this.committedEventCandidates.length && unchangedSince(this.state, boundary.backup)) return;
     if (succeeded) this.promoteRowTransaction();
     this.rowIndexes = null;
@@ -3993,7 +4417,9 @@ export class DataStore {
     // While the store tracks its state the promotion copies what the transaction reached so far, and from then on
     // what it reaches; otherwise the whole state, with the journal undone on that copy.
     if (lazy) {
-      const whole = stateTrackingChecks.verify ? cloneInternal(transaction.rollback(cloneInternal(this.state))) : null;
+      const whole = stateTrackingChecks.verify
+        ? clonePrivateState(transaction.rollback(clonePrivateState(this.state)))
+        : null;
       this.pluginRollbackBoundary.backup = new PromotedBackup(lazy, transaction, whole);
     } else this.pluginRollbackBoundary.backup = transaction.rollback(this.copyState());
     this.pluginRollbackBoundary.persistenceBackup ??= this.pluginRollbackBoundary.backup;
@@ -4078,18 +4504,22 @@ export class DataStore {
       if (!isolated) pluginVisible = false;
       isolated = true;
     }
+    this.#assertAttemptOpen(service);
     this.contendReadLeases();
     const frame = { store: this, working: null, initializing: privateInitialization, deferSave, tracker: null };
-    Object.assign(frame, { lazy: lazyReadSnapshot, unsavedIfUnchanged: skipSaveIfUnchanged });
+    frame.queue = owner;
+    Object.assign(frame, { began: nextMoment(), lazy: lazyReadSnapshot, unsavedIfUnchanged: skipSaveIfUnchanged });
     let releaseCommits = null;
     const composing = isolated && concurrentReads ? { frame, ...Promise.withResolvers() } : null;
     if (composing) this.#composing = composing;
     // Queued and running transactions (transactionPending): an independent read does not queue behind one.
     this.transactionsQueued = (this.transactionsQueued ?? 0) + 1;
     this.#transactionsStarted++;
+    const hasTurn = requestWaits('an earlier transaction of the local data');
     const run = owner.queue.then(() =>
       this.withOperationContext(
         /* NOSONAR: single-pass routine, splitting it would change shared state */ async () => {
+          hasTurn();
           while (this.#commitHold) await this.#commitHold.promise;
           if (service) {
             releaseCommits = this.#holdCommits();
@@ -4105,6 +4535,7 @@ export class DataStore {
             throw error;
           }
           frame.parent = enclosingFrame(this);
+          if (owner === this && !this.inTransaction() && !privateInitialization) this.#settleDefinitions();
           transactionFrames.enterWith(frame);
           composing?.resolve();
           // An isolated transaction works on a private copy of the committed state and publishes it at commit: a fork that
@@ -4112,24 +4543,34 @@ export class DataStore {
           // independent plugin commit inside it persists the working copy.
           const previousTracker = this.stateTracker;
           this.stateTracker = null;
+          // Nothing changes the committed state where it is now: this transaction has the queue, and one that waits left it
+          // (detach). What is known of these definitions holds for what a tracker finds untouched (StateTracker#began).
+          // One that changes it where it is runs alone: whatever began beside an earlier transaction, and compares with
+          // rows shared with this state (frame.base), has ended (#finishPluginCallbacks, #waitForRow).
+          const began = this.#committedDefinitions();
+          const begin = (tracker) => {
+            if (tracker) tracker.began = began;
+            return tracker;
+          };
           frame.revision = this.revision;
           frame.recordCommits = this.#recordCommits;
           frame.mappingsRead = mappingsClock();
           if (isolated && !privateInitialization) frame.base = this._state;
           if (privateInitialization) frame.working = this._state;
-          else if (isolated) frame.working = this.#workingCopy(frame, this._state);
+          else if (isolated) {
+            frame.working = this.#workingCopy(frame, this._state);
+            begin(frame.tracker);
+          }
           // A tracked or journaled transaction on the committed state records what it hands out (state-tracking.mjs):
           // a tracked one backs up only the tables and mappings it reached, a journaled one only the mappings (its rows
           // are journaled). Every other transaction copies as before.
           else if (!lazyReadSnapshot && (tracked || incremental))
-            frame.tracker = this.stateTracker = StateTracker.install(this._state, this.#tracking());
+            frame.tracker = this.stateTracker = begin(StateTracker.install(this._state, this.#tracking()));
           // Arbitrary extension callbacks retain the established full rollback
           // boundary. Core CRUD/declarative handlers use the bounded undo journal.
           // The isolated state getter activates inside the callback below. Journal the same working copy from
           // the start so section edits survive a restart without exposing pending values to outside readers.
-          const rowTransaction = incremental
-            ? new RowTransaction(this, { reuse: !isolated, state: frame.working ?? this._state })
-            : null;
+          const rowTransaction = incremental ? new RowTransaction(this, { state: frame.working ?? this._state }) : null;
           const previousRows = this.rowTransaction;
           this.rowTransaction = rowTransaction;
           // The committed graph is already the rollback copy of an isolated
@@ -4153,7 +4594,7 @@ export class DataStore {
             boundary.ensureSnapshot = () => {
               if (boundary.backup !== null) return;
               // Code that may write runs from here on: what it takes is copied first.
-              frame.tracker ??= this.stateTracker = StateTracker.install(this._state, this.#tracking());
+              frame.tracker ??= this.stateTracker = begin(StateTracker.install(this._state, this.#tracking()));
               boundary.backup = this.backupState();
               boundary.persistenceBackup = boundary.backup;
               boundary.deltaCommit = true;
@@ -4187,6 +4628,13 @@ export class DataStore {
             frame.detach = () => inContext(detach);
             this.#inPlace = frame;
           }
+          // Goes on from what is committed now, with the changes made so far (#waitForRow).
+          frame.adopt = () => {
+            this.#rebase(boundary, frame, true, { goesOn: true });
+            frame.base = this._state;
+            frame.revision = this.revision;
+            frame.recordCommits = this.#recordCommits;
+          };
           frame.isolate = () => {
             if (frame.callbacks || privateInitialization || !boundary.persistenceBackup) return;
             detach();
@@ -4194,6 +4642,7 @@ export class DataStore {
               previous: this.#callbackWrites,
               queue: Promise.resolve(),
               numbers: this.#takenNumbers(frame.working),
+              holder: frame,
             };
             this.#callbackWrites = frame.callbacks;
           };
@@ -4203,6 +4652,7 @@ export class DataStore {
               succeeded = false;
             try {
               result = await fn();
+              if (!boundary.transactionFailure) await this.#claimChangedRows(frame);
               succeeded = !boundary.transactionFailure;
             } finally {
               if (frame.callbacks) await this.#finishPluginCallbacks(frame.callbacks);
@@ -4238,27 +4688,29 @@ export class DataStore {
               (boundary.backup !== null && !unchangedSince(this.state, boundary.backup))
             ) {
               frame.committing = true;
+              // A commit beside a waiting step that changes nothing leaves the message free to start again.
+              const empty =
+                frame.queue?.holder && !staged.length && !boundary.independentCommit && boundary.backup !== null;
+              if (!empty || !unchangedSince(this.state, boundary.backup)) noteInMessage('acted');
               publish = isolated;
               const unsaved = derivedTables && !staged.length && !boundary.independentCommit;
               if (!unsaved || !this.#leaveUnsaved(derivedTables, rowTransaction)) await this.#saveCommit();
               // A journaled commit names the tables it wrote; a tracked one the tables that differ from its backup.
-              let changed = null;
+              let changed = null,
+                difference = null;
               if (rowTransaction && !rowTransaction.promoted && !isolated) changed = rowTransaction.touchedTables();
-              else if (!rowTransaction && boundary.persistenceBackup instanceof LazyBackup)
-                changed = boundary.persistenceBackup.changedTables(this.state);
-              else if (this.deltaTables) changed = this.deltaTables;
+              else if (!rowTransaction && boundary.persistenceBackup instanceof LazyBackup) {
+                difference = boundary.persistenceBackup.difference(this.state);
+                changed = difference?.sections.size === 0 ? difference.tables : null;
+              } else if (this.deltaTables) changed = this.deltaTables;
               this.deltaTables = null;
               // A mapping that was changed where it is, with no metadata write logged, reads differently from here on.
               if (writesInPlace && this.#mappingsEdited(boundary, rowTransaction, !rowTransaction && changed !== null))
                 mappingsChangedInPlace(this);
               followed = await this.#followedChanges();
-              const onlyRows =
-                !isolated && rowTransaction?.changedOnlyRows((table) => this.#holdsCustomRows(table)) === true;
+              const onlyRows = !isolated && this.#changedOnlyRows(rowTransaction?.difference() ?? difference);
               this.committed(changed, { onlyRows });
               if (followed) Object.assign(followed, { tables: changed, onlyRows });
-              // Section copies the journal commit proved unchanged seed the next row transaction (RowTransaction reuse).
-              const reusable = rowTransaction && !isolated ? rowTransaction.reusableSections() : null;
-              if (reusable) this.sectionSnapshot = { ...reusable, revision: this.revision };
             } else if (privateInitialization && this.file) await this.storage.assertUnchanged();
             if (publish) this.#publish(frame, service);
             for (const follower of followed?.by ?? []) follower.committed(followed);
@@ -4342,7 +4794,6 @@ export class DataStore {
         { fresh: true },
       ),
     );
-    owner.queue = run.catch(() => {});
     const settled = () => {
       releaseCommits?.();
       this.transactionsQueued--;
@@ -4352,8 +4803,35 @@ export class DataStore {
       // A later transaction of this kind can have been queued meanwhile.
       if (Object.is(this.#composing, composing)) this.#composing = null;
     };
-    run.then(settled, settled);
+    frame.ended = run.then(settled, settled);
+    // Those that waited for one of its rows go on in its place (#waitForRow).
+    const done = frame.ended.then(async () => {
+      await frame.waiters;
+      frame.leaveQueue?.();
+    });
+    if (owner.holder) {
+      const left = Promise.withResolvers();
+      frame.leaveQueue = left.resolve;
+      owner.queue = Promise.race([done, left.promise]);
+    } else {
+      owner.queue = done;
+      frame.place = done;
+    }
     return run;
+  }
+  /**
+   * Whether `difference`, what a commit is proven to have changed (null: nothing is proven), is nothing but rows of business
+   * tables and records of runs: no mapping, choice, setting or other section, and no row that a definition is read from.
+   */
+  #changedOnlyRows(difference) {
+    if (!difference) return false;
+    const { tables, sections, before } = difference;
+    const withoutRuns = (simulator) => ({ ...simulator, flowRuns: null });
+    const runsOnly = () => privateRecordEqual(withoutRuns(this.state.simulator), withoutRuns(before('simulator')));
+    return (
+      [...sections].every((key) => key === 'simulator' && runsOnly()) &&
+      [...tables].every((table) => ROW_TABLES.has(table) || this.#holdsCustomRows(table))
+    );
   }
   // A table of a publisher that the state maps and no standard or site definition describes.
   #holdsCustomRows(table) {
@@ -4368,7 +4846,6 @@ export class DataStore {
   /** Makes the working copy of an isolated transaction the committed state. */
   #publish(frame, service = false) {
     this._state = frame.working;
-    this.sectionSnapshot = null; // copies of sections of the state that this one replaces
     if (!service) this.#recordCommits++;
   }
   async #saveCommit() {
@@ -4423,6 +4900,7 @@ export class DataStore {
     return [...new Set([...events, ...(boundary.elasticEvents ?? [])])];
   }
   async #commitRetained(frame, isolated, events) {
+    noteInMessage('acted');
     const staged = this.stageOnCommit(events);
     frame.tracker?.release();
     await this.save();
@@ -4496,7 +4974,6 @@ export class DataStore {
       published = true;
       this.recordSession = compacted.session;
       if (this.storage) this.storage.recordSession = compacted.session;
-      this.sectionSnapshot = null;
       this.startupDigest = null;
       this.retiredRecordSessions ??= new Set();
       this.retiredRecordSessions.add(oldSession);
@@ -4586,6 +5063,7 @@ export class DataStore {
   // row index of that array (rowIndexes: rows -> Map<name, RowKeyIndex>) current.
   writeRow(table, rows, index, row) {
     validateRowIndex(rows, index);
+    noteInMessage('wrote');
     this.stateTracker?.reach('tables', table, rows);
     const indexes = this.rowIndexes?.get(rows),
       previous = indexes?.size ? rows[index] : undefined;
@@ -4597,6 +5075,7 @@ export class DataStore {
   mutateRow(table, rows, index, values) {
     assertPluginExecutionActive(this);
     validateRowIndex(rows, index);
+    noteInMessage('wrote');
     // A row operation hands its table out first: an open backup copies it before the write, also when the caller
     // holds `rows` from before the transaction.
     this.stateTracker?.reach('tables', table, rows);
@@ -4609,6 +5088,7 @@ export class DataStore {
   }
   insertRow(table, rows, row) {
     assertPluginExecutionActive(this);
+    noteInMessage('wrote');
     this.stateTracker?.reach('tables', table, rows);
     const complete = this.beforeRowMembershipChange?.(table, rows, row, rows.length);
     if (this.rowTransaction) this.rowTransaction.insert(table, rows, rows.length, row);
@@ -4617,6 +5097,10 @@ export class DataStore {
     if (indexes?.size) for (const [name, entry] of indexes) if (!entry.appended(rows, row)) indexes.delete(name);
     complete?.();
   }
+  /** A row that a write creates. It takes the organization's next version, unless the writer has given it one. */
+  insertCreatedRow(table, rows, row) {
+    this.insertRow(table, rows, withRowVersion(this, row));
+  }
   /**
    * The object that `rows` holds for `row`, which was just written at `index`. A paged table holds a copy: only a change of
    * that one is stored, so it takes over what the running operation noted about `row`.
@@ -4624,7 +5108,7 @@ export class DataStore {
   storedRow(rows, row, index = -1) {
     if (!pagedRecordsOf(rows)) return row;
     const stored = rows.at(index);
-    for (const noted of [executionFrames, this.pluginFrames, this.pluginMainTargets])
+    for (const noted of [executionFrames, stepChoices, this.pluginFrames, this.pluginMainTargets])
       if (noted?.has(row)) noted.set(stored, noted.get(row));
     return stored;
   }
@@ -4657,6 +5141,7 @@ export class DataStore {
   removeRow(table, rows, index) {
     assertPluginExecutionActive(this);
     validateRowIndex(rows, index);
+    noteInMessage('wrote');
     this.stateTracker?.reach('tables', table, rows);
     const indexes = this.rowIndexes?.get(rows),
       removed = rows[index];
@@ -4690,6 +5175,7 @@ export class DataStore {
   insertRowAt(table, rows, index, row) {
     if (index === rows.length) return this.insertRow(table, rows, row);
     assertPluginExecutionActive(this);
+    noteInMessage('wrote');
     this.stateTracker?.reach('tables', table, rows);
     const complete = this.beforeRowMembershipChange?.(table, rows, row, index);
     if (this.rowTransaction) this.rowTransaction.insert(table, rows, index, row);
@@ -5200,6 +5686,29 @@ export class DataStore {
   noteRowChange(entity, row, attributes) {
     runMutationObservers(this, { entity, operation: 'update', row: clone(row), submittedAttributes: attributes }, {});
   }
+  /** The stored row of `row` now: a step of the same operation that updates the row stores another object. */
+  currentRow(entity, row) {
+    const mapping = this.resolveMapping(entity, { readOnly: true }),
+      rows = this.tableRows(mapping.logicalName, { readOnly: true }),
+      index = this.rowIndex(mapping, rows, row[mapping.idColumn], { partitionId: row.partitionid });
+    return index < 0 ? row : rows[index];
+  }
+  // `rowAfterSteps` of a committed event: the row with what synchronous PostOperation steps wrote to it, only when they
+  // changed it. `row` stays the operation's own result, which asynchronous steps read.
+  #rowAfterSteps(entity, operation, row, { messageEvent } = {}) {
+    if (messageEvent || !this.commitStagers?.size || !['create', 'update'].includes(operation)) return {};
+    const current = this.currentRow(entity, row);
+    return current === row || isDeepStrictEqual(current, row) ? {} : { rowAfterSteps: clone(current) };
+  }
+  // The modes that steps with cases chose for the record, which its asynchronous jobs and delayed rules keep.
+  #stepCasesOf(row, records) {
+    const choices = stepChoices.get(row);
+    const rows = (records ?? []).map((record) => stepChoices.get(record) ?? {});
+    return {
+      ...(choices && Object.keys(choices).length ? { stepCases: clone(choices) } : {}),
+      ...(rows.some((entry) => Object.keys(entry).length) ? { rowStepCases: clone(rows) } : {}),
+    };
+  }
   recordCommittedEvent(entity, operation, row, attributes, details = {}) {
     if (
       !this.mutationObservers?.size &&
@@ -5213,8 +5722,10 @@ export class DataStore {
       entity,
       operation,
       row: clone(row),
+      ...this.#rowAfterSteps(entity, operation, row, details),
       submittedAttributes: [...attributes],
       ...clone(details),
+      ...this.#stepCasesOf(row, details.records),
       frame: clone(details.frame ?? this.pluginFrames?.get(row) ?? {}),
       chain: this.flowChain ? clone(this.flowChain) : null,
       correlationId: currentRequest()?.correlationId ?? null,
@@ -5357,7 +5868,13 @@ export class DataStore {
   /** Exported registrations use the explicitly selected trusted execution mode. */
   setPluginPipeline(provider, active = () => true, requiresCheckpoint = () => true) {
     if (typeof provider !== 'function') throw new DataError('Plugin pipeline must be a function.');
-    this.pluginPipeline = provider;
+    // What a step does outside the store cannot be taken back (startAgainAfterWait).
+    this.pluginPipeline = new Proxy(provider, {
+      apply(target, self, context) {
+        noteInMessage('acted');
+        return Reflect.apply(target, self, context);
+      },
+    });
     this.pluginPipelineActive = (context = {}) => {
       const runs =
         !provider.steps && pluginStepBypassed(provider, context, provider.diagnostic) ? false : active(context);
@@ -5393,20 +5910,27 @@ export class DataStore {
   }
   async awaitRecordSteps(steps) {
     if (!this.hasOperationContext()) return this.withOperationContext(() => this.awaitRecordSteps(steps));
-    let next = steps.next();
-    while (!next.done) {
-      let answer,
-        failed = false;
-      try {
-        answer = typeof next.value === 'function' ? next.value(true) : this.exportedPluginPhase(...next.value, true);
-        if (typeof answer?.then === 'function') answer = await answer;
-      } catch (error) {
-        answer = error;
-        failed = true;
+    // Counted for claimRow: these steps keep rows of the working state while they wait.
+    const frame = transactionFrameOf(this) ?? {};
+    frame.writing = (frame.writing ?? 0) + 1;
+    try {
+      let next = steps.next();
+      while (!next.done) {
+        let answer,
+          failed = false;
+        try {
+          answer = typeof next.value === 'function' ? next.value(true) : this.exportedPluginPhase(...next.value, true);
+          if (typeof answer?.then === 'function') answer = await answer;
+        } catch (error) {
+          answer = error;
+          failed = true;
+        }
+        next = failed ? steps.throw(answer) : steps.next(answer);
       }
-      next = failed ? steps.throw(answer) : steps.next(answer);
+      return next.value;
+    } finally {
+      frame.writing--;
     }
-    return next.value;
   }
   /** Runs fn(error) when the outermost open transaction rolls back: the note for a post that already left the process and
    * cannot be withdrawn (dataverse-webhooks.mjs SERVICE_ENDPOINT_SENT_BEFORE_ROLLBACK). Outside a transaction it does nothing. */
@@ -5485,6 +6009,11 @@ export class DataStore {
     // (recorded 2026-12-24 for an Upsert, two runs).
     if (stage !== 10 && !isElastic(mapping)) this.pluginInTransaction = true;
     if (operation === 'update') changedAttributes = Object.keys(target ?? {});
+    if (stage === 10) {
+      // A Delete runs on the stored row itself, which can still hold the choices of an earlier operation.
+      if (operation === 'delete') stepChoices.delete(row);
+      if (options.stepChoices) stepChoices.set(row, options.stepChoices);
+    }
     // The merged bulk driver already ran every selected source step. Public
     // custom-logic bypass instead remains a per-step ownership decision.
     if (options.skipPluginPipeline) return;
@@ -5652,7 +6181,7 @@ export class DataStore {
         [parties.idColumn]: this.ids.uuid(),
       };
       this.validateBindings(parties, input, partyRow, PLATFORM_PARTY_WRITER);
-      this.insertRow(parties.logicalName, table, partyRow);
+      this.insertCreatedRow(parties.logicalName, table, partyRow);
     }
   }
   /**
@@ -5673,6 +6202,48 @@ export class DataStore {
         this.removeRow(parties.logicalName, table, index);
     }
     this.insertServiceParties(mapping, row, [], { owned: false });
+  }
+  /**
+   * The parties of an email that a visitor creates through the portal Web API, which are no column of it. Recorded 2027-01-01,
+   * two runs, for a signed-in visitor: without a table permission on activityparty the email is refused, and with a Global one
+   * that has PARTY_PERMISSION_RIGHTS they are stored. Null for every other permission, which is not recorded.
+   */
+  visitorParties(mapping, data, identity, options) {
+    if (options.webApiCreate !== true || !asksPartyRights(mapping.logicalName)) return null;
+    const parties = data?.[partyCollection(mapping.logicalName)];
+    if (!Array.isArray(parties) || !parties.length || !parties.every(isPlainParty)) return null;
+    if (identity?.admin || identity?.dataverse || !this.associationEnforced()) return null;
+    const held = (right) => this.rules('activityparty', right, identity);
+    const whole = PARTY_PERMISSION_RIGHTS.every((right) => held(right).some(({ scope }) => scope === 'global'));
+    return whole || !EVERY_RIGHT.some((right) => held(right).length) ? parties : null;
+  }
+  /** Stores them with the row, after the association of the two tables and that of each row they bind was checked. */
+  insertVisitorParties(mapping, row, sent, identity) {
+    const parties = this.resolveMapping('activityparty');
+    const activityid = { id: row[mapping.idColumn], logical_name: mapping.logicalName };
+    this.assertAssociationPermissions(mapping, row, parties, { activityid }, identity);
+    const table = (this.state.tables[parties.logicalName] ??= []);
+    for (const party of sentParties(mapping.logicalName, sent)) {
+      const input = { ...party, activityid };
+      const partyRow = {
+        ...this.normalizeRecord(parties, input, VISITOR_PARTY_WRITER),
+        [parties.idColumn]: this.ids.uuid(),
+      };
+      this.validateBindings(parties, input, partyRow, VISITOR_PARTY_WRITER);
+      if (partyRow.partyid) this.assertPartyBind(parties, partyRow, identity);
+      this.insertCreatedRow(parties.logicalName, table, partyRow);
+    }
+  }
+  /** The row that a visitor's party names is an association like any other bind (validateBindings). */
+  assertPartyBind(parties, partyRow, identity) {
+    const target = this.resolveMapping(partyRow.partyid.logical_name);
+    const bound = this.findByKey(target, partyRow.partyid.id, { readOnly: true });
+    this.assertAssociationPermissions(parties, partyRow, target, bound, identity);
+    const rights = [
+      [target, 'appendTo', bound],
+      [parties, 'append', null],
+    ];
+    this.assertMappedUserLink(rights, identity);
   }
   applyPluginTarget(mapping, operation, stage, target, row, options, { id, targetPrimary }) {
     const normalized = this.normalizePluginTarget(mapping, target, options, row);
@@ -5978,7 +6549,7 @@ export class DataStore {
     else if (identity.id || identity.contactId) implicitRoles = ['Authenticated Users'];
     const roles = new Set([...(identity.roles ?? []), ...implicitRoles]);
     const anonymous = isAnonymous(identity);
-    const permissions = this.portalPermissions ?? this.state.permissions;
+    const permissions = permissionRules(this);
     const onTable = (p) => p.enabled !== false && (p.entity === entity || p.entity === '*');
     const held = (p) =>
       identity.roleSource === 'memberships' && (p.imported || p.roleIds?.length)
@@ -6029,9 +6600,7 @@ export class DataStore {
     seen.add(rule.id);
     const parentId = rule.parentPermissionId ?? rule.parentId;
     const parent =
-      parentId == null
-        ? null
-        : (this.portalPermissions ?? this.state.permissions).find((p) => p.enabled !== false && equal(p.id, parentId));
+      parentId == null ? null : permissionRules(this).find((p) => p.enabled !== false && equal(p.id, parentId));
     return Boolean(parent) && this.grantsWithoutContact(parent, operation, visitor, seen);
   }
   /**
@@ -6143,7 +6712,7 @@ export class DataStore {
   ownerlessCreateHint(mapping, operation, row, identity) {
     if (!creatingRow(this, operation, row) || !row || this.observed?.contactScopeUnboundCreate != null) return '';
     // Also a permission that gives this visitor nothing (rules leaves it out), as a Contact one without a contact.
-    const held = (this.portalPermissions ?? this.state.permissions).filter(
+    const held = permissionRules(this).filter(
       (rule) =>
         rule.enabled !== false &&
         grantsRight(rule, 'create') &&
@@ -6168,7 +6737,7 @@ export class DataStore {
   }
   assertAllowed(entity, operation, row, identity, related) {
     const memo = this.permissionMemo({ portalRead: operation === 'read' }),
-      mapping = this.resolveMapping(entity);
+      mapping = this.resolveMapping(entity, { readOnly: true });
     if (this.allowed(entity, operation, row, identity, new Set(), null, memo))
       this.tracePermission(entity, operation, identity, memo, { result: 'allow' });
     else {
@@ -6505,7 +7074,7 @@ export class DataStore {
     return yield* awaitPluginIo(this.pluginPipeline(context));
   }
   /* NOSONAR */ *readRecordSteps(entity, id, identity, options) {
-    const m = this.resolveMapping(entity);
+    const m = this.resolveMapping(entity, { readOnly: true });
     // The answer is a copy of the stored row, so this read alone gives a step's transaction nothing to copy or compare.
     const sourceRows = () =>
       options.portalRequest
@@ -6877,7 +7446,6 @@ export class DataStore {
       fetchLimits: fetchLimitsOf(platform),
       // "strict" rejects FetchXML columns that complete Solution metadata lacks.
       fetchColumnValidation: settings.fetchColumnValidation,
-      fetchAllWithoutFilter: observedValue(this.observed, 'fetchAllWithoutFilter'),
     };
   }
   /**
@@ -7607,7 +8175,7 @@ export class DataStore {
     return compileODataPermissionQuery(
       authoredScalarODataFetch(mapping.logicalName, scalarParams, { resolveAttribute, isText }),
       {
-        permissions: this.portalPermissions ?? this.state.permissions,
+        permissions: permissionRules(this),
         identity,
         mappings: this.state.mappings,
         rules: this.rules.bind(this),
@@ -8396,7 +8964,7 @@ export class DataStore {
       },
       targetLogicalName: (segments) => this.pathMapping(ctx, m, segments).logicalName,
     };
-    const portalAnswer = portalApplyAnswer(steps, rows, applyContext, options, this.observed);
+    const portalAnswer = portalApplyAnswer(steps, rows, applyContext, options);
     if (portalAnswer) return portalAnswer;
     const applied = evaluateApply(steps, rows, applyContext);
     let values = applied.rows;
@@ -8505,7 +9073,7 @@ export class DataStore {
       m,
       parseExpand(p.$expand, 0, queryOptions.dataverseExpand ? 'dataverse' : undefined),
       { ...queryOptions, lambdaReads: this.expandLambdaReads(ctx, m, options) },
-      options.portalRequest === true && observedValue(this.observed, 'webApiReadResponse') === 'jsonnet-indented',
+      options.portalRequest === true,
     );
     const values = rows.map((row) =>
       this.projectRow(ctx, m, row, select, expand, options.includeKeys === true, options.moreChildren),
@@ -8551,56 +9119,51 @@ export class DataStore {
       Object.defineProperty(answer, 'sdkRootIds', { value: rows.map((row) => row[m.idColumn]) });
     return answer;
   }
+  /**
+   * The navigation that a `<navigation>@odata.bind` of a write names, as { relationship, field }: refuses one that the table does not
+   * have and one that leads to a collection. `relationship` is undefined for a lookup column without one.
+   */
+  bindNavigation(mapping, navigation, identity = {}, metadata = null) {
+    const relationships = this.relationshipsFor(mapping, identity),
+      relationship = relationships[navigation] ?? inheritedNavigation(this, mapping.logicalName, navigation);
+    // Navigation names are case-sensitive: a bind on a name no relationship declares (a column name, another casing) is
+    // the OData undeclared-property error, as the Web API payload check answers it. The system lookups every table
+    // carries (owner, audit, currency) bind on their column name. ponytail: a mapping that declares no relationship for
+    // a lookup column (no navigation metadata to judge by) keeps binding on that column's exact name; a relationship
+    // over the column makes its navigation the only name.
+    // A lookup column: typed so in the mapping, or named by a partner one-to-many relationship of another table.
+    const lookupKind =
+      !relationship &&
+      (['lookup', 'customer', 'owner'].includes(
+        String(mapping.fields?.[navigation]?.dataverseType ?? mapping.fields?.[navigation]?.type ?? '').toLowerCase(),
+      ) ||
+        fieldKind(metadata?.(mapping.logicalName)?.[navigation]) === 'lookup' ||
+        untrackedValues(this.state.mappings ?? {}).some((other) =>
+          Object.values(other?.relationships ?? {}).some(
+            (rel) =>
+              rel?.many === true && !rel.intersect && rel.to === navigation && rel.entity === mapping.logicalName,
+          ),
+        ));
+    const undeclaredLookup = lookupKind && !Object.values(relationships).some((rel) => rel?.from === navigation);
+    if (!relationship && !SYSTEM_BIND_NAVIGATIONS.has(navigation) && !undeclaredLookup)
+      throw new DataError(
+        `Error identified in Payload provided by the user for Entity :'${mapping.entitySet ?? mapping.logicalName}'  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property '${navigation}' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values`,
+        400,
+        'InvalidLookup',
+        { innerCode: '0x80048d19' },
+      );
+    if (relationship?.many)
+      throw new DataError(`Collection binding ${navigation}@odata.bind is not supported`, 400, 'InvalidLookup');
+    return { relationship, field: relationship?.from ?? navigation };
+  }
   // `metadata` are the column definitions of a Dataverse write, the standard columns included.
   /* NOSONAR */ normalizeRecord(mapping, data, identity = {}, metadata = null, pendingParent) {
-    const SYSTEM_BIND_NAVIGATIONS = new Set([
-      'ownerid',
-      'owninguser',
-      'owningteam',
-      'owningbusinessunit',
-      'createdby',
-      'modifiedby',
-      'createdonbehalfby',
-      'modifiedonbehalfby',
-      'transactioncurrencyid',
-    ]);
     const row = clone(data);
     for (const [key, value] of Object.entries(row)) {
       safeName(key.replace(/@odata\.bind$/, ''));
       if (key.endsWith('@odata.bind')) {
         const navigation = key.slice(0, -11),
-          relationships = this.relationshipsFor(mapping, identity),
-          relationship = relationships[navigation] ?? inheritedNavigation(this, mapping.logicalName, navigation),
-          field = relationship?.from ?? navigation;
-        // Navigation names are case-sensitive: a bind on a name no relationship declares (a column name, another casing) is
-        // the OData undeclared-property error, as the Web API payload check answers it. The system lookups every table
-        // carries (owner, audit, currency) bind on their column name. ponytail: a mapping that declares no relationship for
-        // a lookup column (no navigation metadata to judge by) keeps binding on that column's exact name; a relationship
-        // over the column makes its navigation the only name.
-        // A lookup column: typed so in the mapping, or named by a partner one-to-many relationship of another table.
-        const lookupKind =
-          !relationship &&
-          (['lookup', 'customer', 'owner'].includes(
-            String(
-              mapping.fields?.[navigation]?.dataverseType ?? mapping.fields?.[navigation]?.type ?? '',
-            ).toLowerCase(),
-          ) ||
-            fieldKind(metadata?.(mapping.logicalName)?.[navigation]) === 'lookup' ||
-            untrackedValues(this.state.mappings ?? {}).some((other) =>
-              Object.values(other?.relationships ?? {}).some(
-                (rel) =>
-                  rel?.many === true && !rel.intersect && rel.to === navigation && rel.entity === mapping.logicalName,
-              ),
-            ));
-        const undeclaredLookup = lookupKind && !Object.values(relationships).some((rel) => rel?.from === navigation);
-        if (!relationship && !SYSTEM_BIND_NAVIGATIONS.has(navigation) && !undeclaredLookup)
-          throw new DataError(
-            `Error identified in Payload provided by the user for Entity :'${mapping.entitySet ?? mapping.logicalName}'  ---->  InnerException : Microsoft.OData.ODataException: An undeclared property '${navigation}' which only has property annotations in the payload but no property value was found in the payload. In OData, only declared navigation properties and declared named streams can be represented as properties without values`,
-            400,
-            'InvalidLookup',
-            { innerCode: '0x80048d19' },
-          );
-        if (relationship?.many) throw new DataError(`Collection binding ${key} is not supported`, 400, 'InvalidLookup');
+          { relationship, field } = this.bindNavigation(mapping, navigation, identity, metadata);
         if (Object.hasOwn(row, field))
           throw new DataError(
             `Lookup field ${field} and navigation binding cannot both be supplied`,
@@ -8929,6 +9492,7 @@ export class DataStore {
     if (operator)
       return operator({
         store: this,
+        storeScope: packStoreScope(this),
         context,
         args,
         expression: expr,
@@ -8938,7 +9502,15 @@ export class DataStore {
       });
     throw new DataError(`Unsupported plugin expression ${expr.op}`, 400, 'InvalidPlugin');
   }
-  applyPlugins(entity, operation, row, previous, identity) {
+  /**
+   * `target` is the Target of the write; `written` is the row object that its steps run on, when `row` is a copy of it;
+   * `options` are those of the write, for the steps that it bypasses.
+   */
+  applyPlugins(entity, operation, row, previous, identity, { target = {}, written = row, options = {} } = {}) {
+    const { bypassCustomPlugins, bypassStepIds } = options;
+    const subject = { entity, operation, record: written, target, bypassCustomPlugins, bypassStepIds };
+    // The steps that run after the rules choose their mode first, so no rule changes the choice it stands aside for.
+    this.settlePluginStepCases?.(subject);
     const context = {
       entity,
       record: row,
@@ -8947,7 +9519,7 @@ export class DataStore {
       now: new Date(stampMs(this, this.clock)).toISOString(),
     };
     const secondary = [];
-    for (const p of this.state.plugins.filter(
+    for (const p of untrackedMember(this.state, 'plugins').filter(
       (p) =>
         ruleApplies(this, p) &&
         // A delayed rule applies from its own job once the write committed (rule-followups.mjs).
@@ -8974,20 +9546,32 @@ export class DataStore {
       }
       // A rule that models registered plug-in steps stands aside while every one of them runs an implementation of its
       // own (decided per evaluation: a /_sim/ mode choice changes it at once). Without an organization hook it applies.
-      if (p.pluginSteps?.length && p.pluginSteps.every((id) => this.pluginStepExecutes?.(id) === true)) {
+      if (p.pluginSteps?.length && p.pluginSteps.every((id) => this.pluginStepExecutes?.(id, subject) === true)) {
         evaluated('skipped', { reason: 'pluginStepsExecuting', pluginSteps: [...p.pluginSteps] });
         continue;
       }
+      let scoped;
       try {
-        this.applyRule(p, row, context, changes, entity);
+        scoped = this.ruleContext(p, context);
+        this.applyRule(p, row, scoped, changes, entity);
       } catch (error) {
         evaluated('rejected', { error: { code: error.code ?? 'PLUGIN_ERROR', message: error.message } });
         throw error;
       }
       evaluated('applied');
-      secondary.push(...(p.secondary ?? []).map((action) => ({ action, context })));
+      secondary.push(...(p.secondary ?? []).map((action) => ({ action, context: scoped })));
     }
     return secondary;
+  }
+  /**
+   * The context one rule evaluates in. A rule with `values` gets its own copy that holds them ($values.<name>), so no
+   * other rule reads them and nothing stores them. A later value can read an earlier one.
+   */
+  ruleContext(rule, context) {
+    if (!rule.values) return context;
+    const scoped = { ...context, values: {} };
+    for (const [name, expr] of Object.entries(rule.values)) scoped.values[name] = this.evaluate(expr, scoped);
+    return scoped;
   }
   /**
    * One declarative plugin rule's evaluation { rule, table, operation, result: applied|skipped|rejected, changes,
@@ -9021,6 +9605,7 @@ export class DataStore {
   applyRule(p, row, context, changes, entity) {
     this.applyRuleDefaults(p, row, context, changes);
     this.applyRuleSet(p, row, context, changes);
+    if (changes.includes('ownerid')) this.applyRuleOwner(row, changes, entity);
     for (const validation of p.validate ?? []) this.validatePluginRule(p, validation, row, entity);
   }
   applyRuleDefaults(p, row, context, changes) {
@@ -9037,6 +9622,11 @@ export class DataStore {
       row[key] = this.evaluate(expr, context);
       if (!changes.includes(key)) changes.push(key);
     }
+  }
+  // The owning user or team and business unit follow the owner that the rule named, except a column it wrote itself.
+  applyRuleOwner(row, changes, entity) {
+    const columns = this.recordPipeline?.owningColumns?.(this.resolveMapping(entity), row.ownerid, row) ?? {};
+    for (const [name, value] of Object.entries(columns)) if (!changes.includes(name)) row[name] = value;
   }
   /* NOSONAR */ validatePluginRule(p, validation, row, entity) {
     const value = field(row, validation.field ?? '');
@@ -9072,16 +9662,28 @@ export class DataStore {
         !equal(candidate[mapping.idColumn], row[mapping.idColumn]) && equal(field(candidate, validation.field), value),
     );
   }
-  applySecondary(effects) {
-    for (const { action, context } of effects) this.applySecondaryAction(action, context);
+  /**
+   * Who the rows of a rule's secondary actions are written as: a function (mapping, values, previous) that gives the system
+   * columns of a direct create (no `previous`) or update by the user of this write. A writer that passes only the columns of
+   * its own row has stamped that user on the row. Undefined where the write names no user, as for a write of the store alone.
+   */
+  effectColumnsOf(options, row) {
+    if (own(options, 'effectColumns') || !options.systemColumns) return options.effectColumns;
+    return this.recordPipeline?.effectColumnsAs?.(row.modifiedby, row.modifiedonbehalfby);
   }
-  applySecondaryAction(action, context) {
+  applySecondary(effects, effectColumns) {
+    for (const { action, context } of effects) this.applySecondaryAction(action, context, effectColumns);
+  }
+  applySecondaryAction(action, context, effectColumns) {
     if (action.foreach) {
       const items = this.evaluate(action.foreach, context);
       if (!Array.isArray(items) || items.length > 1024)
         throw new DataError('Plugin foreach requires an array of at most 1024 items', 400, 'InvalidPlugin');
       const { foreach, ...nested } = action;
-      this.applySecondary(items.map((item, index) => ({ action: nested, context: { ...context, item, index } })));
+      this.applySecondary(
+        items.map((item, index) => ({ action: nested, context: { ...context, item, index } })),
+        effectColumns,
+      );
       return;
     }
     const mapping = this.resolveMapping(action.entity);
@@ -9091,12 +9693,12 @@ export class DataStore {
     const values = Object.fromEntries(
       Object.entries(action.set ?? {}).map(([key, value]) => [safeName(key), this.evaluate(value, context)]),
     );
-    if (action.operation === 'create') this.applySecondaryCreate(action, context, mapping, targets, values);
-    else if (action.operation === 'update' || action.operation === 'delete')
-      this.applySecondaryUpdate(action, context, mapping, targets, values);
+    const write = { action, context, mapping, targets, values, effectColumns };
+    if (action.operation === 'create') this.applySecondaryCreate(write);
+    else if (action.operation === 'update' || action.operation === 'delete') this.applySecondaryUpdate(write);
     else throw new DataError(`Unsupported secondary operation ${action.operation}`, 400, 'InvalidPlugin');
   }
-  applySecondaryCreate(action, context, mapping, targets, values) {
+  applySecondaryCreate({ action, context, mapping, targets, values, effectColumns }) {
     if (action.match) {
       const matches = Object.fromEntries(
         Object.entries(action.match).map(([key, value]) => [key, this.evaluate(value, context)]),
@@ -9104,7 +9706,37 @@ export class DataStore {
       if (targets.some((target) => Object.entries(matches).every(([key, value]) => equal(field(target, key), value))))
         return;
     }
-    this.insertRow(mapping.logicalName, targets, { [mapping.idColumn]: this.ids.uuid(), ...values });
+    this.insertCreatedRow(mapping.logicalName, targets, {
+      [mapping.idColumn]: this.ids.uuid(),
+      ...this.createdEffectColumns(mapping, values, effectColumns),
+      ...values,
+    });
+  }
+  // The system columns of a row that a secondary action creates, as createSteps gives them to a row of its own. The link
+  // rows of a many-to-many relationship have none. What the action sets itself is written over them.
+  createdEffectColumns(mapping, values, effectColumns) {
+    if (mapping.intersect) return {};
+    const columns = { ...effectColumns?.(mapping, values, null) };
+    const state = values.statecode ?? columns.statecode ?? mapping.recordDefaults?.statecode;
+    const status = mapping.stateStatusDefaults?.[scalar(state)] ?? mapping.recordDefaults?.statuscode;
+    if (state !== undefined) columns.statecode ??= clone(state);
+    if (status !== undefined) columns.statuscode ??= clone(status);
+    const appUser = this.observed?.portalApplicationUser;
+    if (appUser)
+      columns.createdby ??= {
+        id: this.observed.portalApplicationUserId ?? null,
+        logical_name: 'systemuser',
+        name: appUser,
+      };
+    columns.createdon = values.createdon ?? this.recordStamp();
+    columns.modifiedon = columns.createdon;
+    return columns;
+  }
+  updatedEffectColumns(mapping, values, effectColumns, previous) {
+    if (mapping.intersect) return {};
+    const columns = this.touchRow(previous, {}, effectColumns?.(mapping, values, previous));
+    const status = own(values, 'statecode') ? mapping.stateStatusDefaults?.[scalar(values.statecode)] : undefined;
+    return status === undefined ? columns : { ...columns, statuscode: clone(status) };
   }
   // Whether a row is one the action's `match` names.
   secondaryMatcher(action, context, targets) {
@@ -9140,12 +9772,16 @@ export class DataStore {
       bytes: encoded === undefined ? Buffer.from(String(value('content') ?? '')) : Buffer.from(encoded, 'base64'),
     };
   }
-  applySecondaryUpdate(action, context, mapping, targets, values) {
+  applySecondaryUpdate({ action, context, mapping, targets, values, effectColumns }) {
     const matched = this.secondaryMatcher(action, context, targets);
     for (let index = targets.length - 1; index >= 0; index--)
       if (matched(targets[index])) {
         if (action.operation === 'delete') this.removeRow(mapping.logicalName, targets, index);
-        else this.mutateRow(mapping.logicalName, targets, index, values);
+        else
+          this.mutateRow(mapping.logicalName, targets, index, {
+            ...this.updatedEffectColumns(mapping, values, effectColumns, targets[index]),
+            ...values,
+          });
       }
   }
   /**
@@ -9347,7 +9983,7 @@ export class DataStore {
   associationEnforced() {
     const mode = this.state.settings?.associationPermissions;
     if (mode !== undefined) return mode === 'enforce';
-    return (this.portalPermissions ?? this.state.permissions ?? []).some((rule) => rule.imported === true);
+    return (permissionRules(this) ?? []).some((rule) => rule.imported === true);
   }
   /**
    * Binding a lookup (create, update or $ref) or associating records checks the table permissions of both tables.
@@ -9512,7 +10148,7 @@ export class DataStore {
   /** Dataverse row version for @odata.etag and If-Match checks. */
   etag(row) {
     if (row?.versionnumber != null) return `W/"${scalar(row.versionnumber)}"`;
-    // Rows without a stored version get a content-derived version that changes
+    // Rows without a stored version (an organization gives its seeded rows one: dataverse-changes.mjs) get a content-derived version that changes
     // whenever the row changes (Dataverse increments versionnumber instead).
     // The content holds columns the caller may not read: the key keeps a guess
     // of their values from being checked outside this process.
@@ -9713,7 +10349,20 @@ export class DataStore {
   }
   /** createRecord on the asynchronous pipeline (awaitRecordSteps): a promise of the created row. */
   createRecordAsync(entity, data, identity = {}, options = {}) {
-    return this.awaitRecordSteps(this.createSteps(entity, data, identity, options));
+    const steps = () => this.awaitRecordSteps(this.createSteps(entity, data, identity, options));
+    // A row that a collection binds gets its lookup written, so another transaction can hold it.
+    const collections = Object.keys(data ?? {}).filter(
+      (name) => name.endsWith('@odata.bind') && Array.isArray(data[name]),
+    );
+    if (!collections.length || !transactionFrameOf(this)) return steps();
+    const relationships = this.relationshipsFor(this.resolveMapping(entity), identity);
+    const bound = collections.flatMap((name) => {
+      const relationship = relationships[name.slice(0, -'@odata.bind'.length)];
+      if (!relationship || relationship.many === false || relationship.intersect) return [];
+      const ids = data[name].map((value) => parseEntityReference(value)?.id).filter(Boolean);
+      return ids.map((id) => [relationship.entity, id]);
+    });
+    return this.claimRows(bound, { readsAgain: true }).then(steps);
   }
   *createSteps(entity, data, identity = {}, options = {}) {
     const inherited = this.pluginInTransaction;
@@ -9737,6 +10386,8 @@ export class DataStore {
     delete childOptions.activityParties;
     delete childOptions.pendingParent;
     delete childOptions.bulkRow;
+    delete childOptions.stepChoices;
+    delete childOptions.emptyText;
     // Resolve against the submitted child before a collection insert adds its parent lookup to a copy.
     const optionsForChild = (child) => {
       const derived = options.derivedChildColumns?.(child);
@@ -9747,12 +10398,18 @@ export class DataStore {
     const serviceParties = Array.isArray(options.activityParties) ? options.activityParties : [];
     this.assertWritable(m.logicalName, identity);
     const rows = (this.state.tables[m.logicalName] ??= []);
+    const visitorParties = this.visitorParties(m, data, identity, options);
+    if (visitorParties) {
+      data = { ...data };
+      delete data[partyCollection(m.logicalName)];
+    }
     const { input, nested, collectionBinds } = this.splitDeepInsert(m, data, identity);
     let row = { ...this.normalizeRecord(m, input, identity, dataverseFields(options), options.pendingParent) };
     const blanks = blankTextColumns(this, m, row, options, 'create');
     if (options.coerce) this.coerceRecord(m, row, options);
     const pluginTarget = clone(row);
-    for (const name of blanks) pluginTarget[name] = '';
+    const emptyText = (options.emptyText ?? []).filter((name) => pluginTarget[name] === null);
+    for (const name of [...blanks, ...emptyText]) pluginTarget[name] = '';
     for (const [name, value] of Object.entries(options.derivedCreateColumns ?? {}))
       if (isDeepStrictEqual(pluginTarget[name], value)) delete pluginTarget[name];
     // A basic form's current-contact activity party travels in the create's Target as the party list column (hosted F2);
@@ -9887,6 +10544,8 @@ export class DataStore {
     options.afterPreValidation?.(m.logicalName, 'create', pluginTarget, null);
     this.authorizeAddedLookups(m, pluginTarget, originalTarget, options);
     this.orderChoices(m, options, pluginTarget, row);
+    // Dataverse turns the empty text of a form into null before PreOperation (recorded 2027-01-01, two runs).
+    for (const name of emptyText) if (pluginTarget[name] === '') pluginTarget[name] = null;
     // Showing authored inputs before platform stamps must not change their
     // established stored values when no observer edits that input column.
     for (const [name, value] of Object.entries(systemColumns ?? {}))
@@ -9944,6 +10603,7 @@ export class DataStore {
     yield [m, 'create', 20, pluginTarget, row, null, identity, changedAttributes, options];
     this.authorizeStepColumns(m, 'create', pluginTarget, null, options);
     this.orderChoices(m, options, row);
+    emptyPermissionParent(m.logicalName, 'create', row, pluginTarget);
     options.mainOperation?.(m, 'create', row, null, pluginTarget, { identity, options });
     // The platform's customer address rows of an account or contact: their ids are on the row, never in a Create
     // Target (native mergeAccount). ponytail: the address rows are stored directly, without a pipeline of their own.
@@ -9951,7 +10611,8 @@ export class DataStore {
       ? []
       : customerAddressColumns(m.logicalName).filter(({ column }) => row[column] == null && !own(pluginTarget, column));
     for (const { column } of addresses) row[column] = this.ids.uuid();
-    const effects = this.applyPlugins(m.logicalName, 'create', row, null, identity);
+    const effectColumns = this.effectColumnsOf(options, row);
+    const effects = this.applyPlugins(m.logicalName, 'create', row, null, identity, { target: pluginTarget, options });
     stampActivityAttachment(
       m.logicalName,
       row,
@@ -9966,7 +10627,7 @@ export class DataStore {
     this.assertAlternateKeys(m, row, rows, -1);
     options.authorizeEffectiveWrite?.(m.logicalName, 'create', row, null);
     for (const verify of parentBindChecks) verify();
-    this.insertRow(m.logicalName, rows, row);
+    this.insertCreatedRow(m.logicalName, rows, row);
     row = this.storedRow(rows, row);
     // The activity's parties belong to its create, as the platform writes them: no message of their own (hosted F2: the
     // create is the only Create the pipeline sees).
@@ -9985,14 +10646,14 @@ export class DataStore {
         };
         // A party that names no existing record fails the activity create, as a bound lookup does.
         this.validateBindings(parties, input, partyRow, PLATFORM_PARTY_WRITER);
-        this.insertRow(parties.logicalName, table, partyRow);
+        this.insertCreatedRow(parties.logicalName, table, partyRow);
       }
     }
     if (serviceParties.length) this.insertServiceParties(m, row, serviceParties);
     if (addresses.length && this.state.mappings?.customeraddress) {
       const table = (this.state.tables.customeraddress ??= []);
       for (const { column, n } of addresses)
-        this.insertRow('customeraddress', table, {
+        this.insertCreatedRow('customeraddress', table, {
           customeraddressid: row[column],
           parentid: { id: row[m.idColumn], logical_name: m.logicalName },
           parentidtypecode: m.logicalName,
@@ -10000,7 +10661,7 @@ export class DataStore {
           addressnumber: n,
         });
     }
-    this.applySecondary(effects);
+    this.applySecondary(effects, effectColumns);
     const assertCreateScope = () => {
       if (throughParent) return;
       try {
@@ -10057,6 +10718,7 @@ export class DataStore {
       this.deferredRowBindingChecks = outerRowBindingChecks;
       this.bindingCreatedRow = outerCreatedRow;
     }
+    if (visitorParties) this.insertVisitorParties(m, row, visitorParties, identity);
     // Deep insert/bind into collection-valued navigation properties.
     for (const item of nested.filter((entry) => entry.rel.many !== false)) {
       const target = this.resolveMapping(item.rel.entity);
@@ -10111,12 +10773,16 @@ export class DataStore {
           options,
         );
       }
-    // A Web API activity create gets the platform's Owner and Regarding parties beside the caller's, and an email its addresses
+    // A Web API activity create, one of a flow or a plug-in (platformParties), or an email created through the portal Web API
+    // (recorded 2027-01-01, two runs), gets the platform's Owner and Regarding parties beside the caller's, and an email its
+    // addresses
     // (live cov9-writes/1797673579065 writes.r9-task-create-regarding-contact.parties: Owner 9 and Regarding 8;
     // writes.r9-email-draft-with-activity-parties.expand: the three given parties and Owner). An email a platform process
     // writes has only its own parties (power-pages-invitation-processes, hosted F4).
     if (
-      options.dataverseHttpReader &&
+      (options.dataverseHttpReader ||
+        options.platformParties ||
+        (options.webApiCreate === true && asksPartyRights(m.logicalName))) &&
       !nativeContactAssociation?.party &&
       !serviceParties.length &&
       platformActivity(m) &&
@@ -10194,7 +10860,7 @@ export class DataStore {
   }
   /** updateRecord on the asynchronous pipeline: a promise of the updated row. */
   updateRecordAsync(entity, id, data, identity = {}, options = {}) {
-    return this.awaitRecordSteps(this.updateSteps(entity, id, data, identity, options));
+    return this.#writeClaimed(entity, id, this.updateSteps(entity, id, data, identity, options));
   }
   *updateSteps(entity, id, data, identity = {}, options = {}) {
     const inherited = this.pluginInTransaction;
@@ -10229,7 +10895,7 @@ export class DataStore {
       ...changes,
       [m.idColumn]: rows[index][m.idColumn],
     };
-    const row = this.touchRow(rows[index], input, this.systemColumnsFor(options.systemColumns, m, input));
+    const row = this.touchRow(rows[index], input, this.systemColumnsFor(options.systemColumns, m, input, rows[index]));
     if (m.logicalName === 'annotation') markDocument(row, data);
     stampDefaultStatus(m, row, data);
     stampActivityUpdate(row, changes, rows[index], m.logicalName, platformActivity(m));
@@ -10238,18 +10904,21 @@ export class DataStore {
     this.validateBindings(m, withoutPlatformLookups(data, options, identity), row, identity, rows[index], {
       lookupReference: options.lookupReference,
     });
-    for (const name of blanks) changes[name] = '';
+    // The form's emptied texts (form-service.mjs keepChangedColumns) show as a blank text does.
+    const emptied = (options.emptyText ?? []).filter((name) => changes[name] === null);
+    for (const name of [...blanks, ...emptied]) changes[name] = '';
     // A file or image route changes columns of the row that its Target can leave out (dataverse-files.mjs updateFile).
     Object.assign(row, options.fileChange?.row);
     Object.assign(changes, options.fileChange?.target);
     for (const name of options.fileChange?.hidden ?? []) delete changes[name];
     return yield* this.commitUpdateSteps(m, rows, index, row, identity, changes, options, data);
   }
-  /** The systemColumns option: a plain object, or a function (mapping, row) => columns evaluated per row. */
-  systemColumnsFor(option, mapping, row) {
-    return typeof option === 'function' ? option(mapping, row) : option;
+  /** The systemColumns option: a plain object, or a function (mapping, row, previous) => columns evaluated per row; `previous` is
+   * the stored row that an update changes. */
+  systemColumnsFor(option, mapping, row, previous) {
+    return typeof option === 'function' ? option(mapping, row, previous) : option;
   }
-  /** Older checkpoint rows keep their content-derived ETags until the first write. */
+  /** A row without a version (a store without an organization, or a portal write) gets none here while the store has no counter: see etag(). */
   touchRow(previous, row, systemColumns = null) {
     row.modifiedon = this.recordStamp();
     if (systemColumns) Object.assign(row, systemColumns);
@@ -10344,6 +11013,8 @@ export class DataStore {
     )
       target.timezoneruleversionnumber = clone(row.timezoneruleversionnumber);
     yield [mapping, 'update', 20, target, row, previous, identity, changedAttributes, options];
+    // An emptied text stays an empty text in the Target; the row stores null, as it does on every other write.
+    for (const name of options.emptyText ?? []) if (row[name] === '') row[name] = null;
     this.authorizeStepColumns(mapping, 'update', target, previous, options);
     this.orderChoices(mapping, options, row);
     // A nested SDK request may patch or delete this row, or shift its position.
@@ -10367,7 +11038,7 @@ export class DataStore {
     for (const key of Object.keys(row)) delete row[key];
     Object.assign(row, merged);
     if (!isDeepStrictEqual(latest, previous))
-      this.touchRow(latest, row, this.systemColumnsFor(options.systemColumns, mapping, row));
+      this.touchRow(latest, row, this.systemColumnsFor(options.systemColumns, mapping, row, latest));
     if (onBehalf) row.modifiedonbehalfby = clone(row.modifiedby);
     if (authorizedWrite && this.pluginPipeline) {
       if (checked) this.assertUpdatedRow(mapping, reached, row, identity);
@@ -10378,6 +11049,7 @@ export class DataStore {
       const { lookupReference } = options;
       this.validateBindings(mapping, bindings, row, identity, latest, { lookupReference });
     }
+    emptyPermissionParent(mapping.logicalName, 'update', row, target);
     options.mainOperation?.(mapping, 'update', row, latest, target, { identity, options });
     // The derived currency columns the main operation wrote reach the stage-40 and asynchronous Targets of a written money
     // column (native currency and nullSemantics: Update/40 and async end with them; stages 10 and 20 do not).
@@ -10400,7 +11072,8 @@ export class DataStore {
     )
       derivedTarget.exchangerate = clone(row.exchangerate);
     Object.assign(target, derivedTarget);
-    const effects = this.applyPlugins(mapping.logicalName, 'update', row, rows[index], identity);
+    const effectColumns = this.effectColumnsOf(options, row);
+    const effects = this.applyPlugins(mapping.logicalName, 'update', row, rows[index], identity, { target, options });
     storeNoteName(mapping.logicalName, row, previous);
     // Declarative plugins mutate the row directly, independently of Target. Only changed columns reach the
     // attachment policy, so files already stored are not revalidated.
@@ -10413,9 +11086,9 @@ export class DataStore {
     options.authorizeEffectiveWrite?.(mapping.logicalName, 'update', row, latest);
     this.writeRow(mapping.logicalName, rows, index, row);
     row = this.storedRow(rows, row, index);
-    this.applySecondary(effects);
+    this.applySecondary(effects, effectColumns);
     if (
-      options.dataverseHttpReader &&
+      (options.dataverseHttpReader || options.platformParties) &&
       platformActivity(mapping) &&
       this.state.mappings?.activityparty &&
       idOf(row.regardingobjectid) !== idOf(previous.regardingobjectid)
@@ -10523,7 +11196,9 @@ export class DataStore {
   }
   /** upsertRecord on the asynchronous pipeline: a promise of { created, row }. */
   upsertRecordAsync(entity, id, data, identity = {}, options = {}) {
-    return this.awaitRecordSteps(this.upsertSteps(entity, id, data, identity, options));
+    // The steps begin after a wait, so they decide between a create and an update on the rows of that moment.
+    const steps = this.upsertSteps(entity, id, data, identity, options);
+    return this.#writeClaimed(entity, () => this.upsertKey(this.resolveMapping(entity), id).id, steps);
   }
   *upsertSteps(entity, id, data, identity = {}, options = {}) {
     const m = this.resolveMapping(entity);
@@ -10636,7 +11311,7 @@ export class DataStore {
     this.authorizeStepColumns(mapping, previous ? 'update' : 'create', target, previous, options);
     this.validateBindings(mapping, data, row, identity, previous);
     this.assertAlternateKeys(mapping, row, rows, index);
-    if (index < 0) this.insertRow(mapping.logicalName, rows, row);
+    if (index < 0) this.insertCreatedRow(mapping.logicalName, rows, row);
     else {
       this.updateRowVersion(previous, row, systemColumns);
       this.writeRow(mapping.logicalName, rows, index, row);
@@ -10672,7 +11347,7 @@ export class DataStore {
   }
   /** removeRecord on the asynchronous pipeline: a promise of the deleted row. */
   removeRecordAsync(entity, id, identity = {}, options = {}) {
-    return this.awaitRecordSteps(this.removeSteps(entity, id, identity, options));
+    return this.#writeClaimed(entity, id, this.removeSteps(entity, id, identity, options));
   }
   *removeSteps(entity, id, identity = {}, options = {}) {
     const inherited = this.pluginInTransaction;
@@ -10739,7 +11414,11 @@ export class DataStore {
       if (currentIndex < 0) throw new DataError('Record not found', 404, 'NotFound');
       options.authorizeEffectiveWrite.preflight(mapping.logicalName, 'delete', currentRows[currentIndex], null);
     }
-    const effects = this.applyPlugins(mapping.logicalName, 'delete', clone(row), row, identity);
+    const effects = this.applyPlugins(mapping.logicalName, 'delete', clone(row), row, identity, {
+      target,
+      written: row,
+      options,
+    });
     yield* this.deleteReferencedRowSteps(mapping, row, identity, deleting, options);
     this.deleteIntersectRows(mapping, row, identity, deleting);
     const rows = this.state.tables[mapping.logicalName] ?? [];
@@ -10751,7 +11430,7 @@ export class DataStore {
       options.deleted?.push({ logicalName: mapping.logicalName, row: clone(row) });
       this.rowDeleted?.(mapping.logicalName, row[mapping.idColumn]);
     }
-    this.applySecondary(effects);
+    this.applySecondary(effects, options.effectColumns);
     if (isElastic(mapping)) {
       const event = () =>
         this.recordCommittedEvent(mapping.logicalName, 'delete', row, attributes, {
@@ -10841,13 +11520,19 @@ export class DataStore {
     if (behaviour === 'Cascade') {
       yield* this.deleteRowSteps(childMapping, rows[index], identity, deleting, {
         systemColumns: options.systemColumns,
+        effectColumns: options.effectColumns,
         deleted: options.deleted,
       });
       return;
     }
     const input = { ...rows[index], [reference.column]: null };
-    const next = this.touchRow(rows[index], input, this.systemColumnsFor(options.systemColumns, childMapping, input));
-    yield* this.commitUpdateSteps(childMapping, rows, index, next, identity);
+    const next = this.touchRow(
+      rows[index],
+      input,
+      this.systemColumnsFor(options.systemColumns, childMapping, input, rows[index]),
+    );
+    const { effectColumns } = options;
+    yield* this.commitUpdateSteps(childMapping, rows, index, next, identity, undefined, { effectColumns });
   }
   deleteIntersectRows(mapping, row, identity, deleting) {
     const graph = this.relationshipGraph(deleting);
@@ -10974,9 +11659,11 @@ export class DataStore {
   /** changeAssociationRecord on the asynchronous pipeline (awaitRecordSteps): the referencing row's update steps await a
    * synchronous service endpoint step's post (a flow Relate/Unrelate rows action, the Web API $ref). */
   changeAssociationRecordAsync(entity, id, navigation, targetId, identity, associate, options = {}) {
-    return this.awaitRecordSteps(
-      this.changeAssociationSteps(entity, id, navigation, targetId, identity, associate, options),
-    );
+    const steps = this.changeAssociationSteps(entity, id, navigation, targetId, identity, associate, options),
+      relationship = this.relationshipsFor(this.resolveMapping(entity), identity)[safeName(navigation)];
+    // A one-to-many link is written into the related row.
+    if (!relationship || relationship.many === false || relationship.intersect) return this.awaitRecordSteps(steps);
+    return this.#writeClaimed(relationship.entity, targetId, steps);
   }
   *changeAssociationSteps(entity, id, navigation, targetId, identity, associate, options = {}) {
     const context = this.authorizedAssociation(entity, id, navigation, targetId, identity, options);
@@ -11077,9 +11764,7 @@ export class DataStore {
       (rule) => isGlobal(rule) && holds(rule, PERMISSION_OPERATIONS),
     );
     if (!parents.length) return false;
-    const onChild = (this.portalPermissions ?? this.state.permissions).filter(
-      (rule) => !holdsNoPermissionRow([rule], childTable, identity),
-    );
+    const onChild = permissionRules(this).filter((rule) => !holdsNoPermissionRow([rule], childTable, identity));
     const besidesCreate = PERMISSION_OPERATIONS.filter((right) => right !== 'create');
     return (
       onChild.length === 0 ||
@@ -11101,9 +11786,7 @@ export class DataStore {
     const rights = PERMISSION_OPERATIONS.filter((right) => right !== 'create');
     // The one permission of the visitor on a table, with the scope and the rights of the recording.
     const only = (table, scope) => {
-      const own = (this.portalPermissions ?? this.state.permissions).filter(
-        (rule) => !holdsNoPermissionRow([rule], table, identity),
-      );
+      const own = permissionRules(this).filter((rule) => !holdsNoPermissionRow([rule], table, identity));
       const recorded =
         own.length === 1 && own[0].scope === scope && rights.every((right) => grantsRight(own[0], right));
       return recorded && this.rules(table, 'read', identity).includes(own[0]) ? own[0] : null;
@@ -11126,6 +11809,34 @@ export class DataStore {
     if (identity.admin || !this.enforcesPermissions()) return;
     if (!this.createRules(mapping, row, identity).length)
       this.assertAllowed(mapping.logicalName, 'create', row, identity);
+  }
+  /** Create on the table, or Write on the stored `row` of an update: what a write asks before it looks at its body. */
+  assertWriteOffered(mapping, row, identity) {
+    if (identity.admin || !this.enforcesPermissions()) return;
+    if (row) this.assertAllowed(mapping.logicalName, 'update', row, identity);
+    else if (!this.rules(mapping.logicalName, 'create', identity, { ownerless: true }).length)
+      this.assertAllowed(mapping.logicalName, 'create', {}, identity);
+  }
+  /**
+   * Whether a create without Append To is refused only after the steps of the table ran: every permission that gives Create
+   * has Parent scope, and a step of the create may write the row that connects it. Not recorded with a bind.
+   */
+  bindRefusedAfterSteps(mapping, identity) {
+    const create = this.rules(mapping.logicalName, 'create', identity, { ownerless: true });
+    return (
+      create.length > 0 &&
+      create.every((rule) => rule.scope === 'parent') &&
+      !this.rules(mapping.logicalName, 'appendTo', identity).length
+    );
+  }
+  /**
+   * Append To on the table whose row a bind changes, which the portal asks before it looks for the row that the bind names;
+   * with `ofRow` on `row` as it is stored. Where associations are enforced only (associationEnforced).
+   */
+  assertBindOffered(mapping, row, targetMapping, identity, { ofRow = false } = {}) {
+    if (identity.admin || !this.enforcesPermissions() || !this.associationEnforced()) return;
+    if (!ofRow && this.rules(mapping.logicalName, 'appendTo', identity).length) return;
+    this.assertAssociationPermissions(mapping, row ?? {}, targetMapping, null, identity, { sourceOnly: true });
   }
   /**
    * Whether a write creates a row through the collection of a parent that decides it: with Write on the parent, and without
@@ -11252,7 +11963,7 @@ export class DataStore {
     if (associate) {
       const edge = { [edgeMapping.idColumn]: this.ids.uuid(), ...values };
       if (!nativeIntersect) this.assertAllowed(edgeMapping.logicalName, 'create', edge, identity);
-      if (!existing.length) this.insertRow(edgeMapping.logicalName, edges, edge);
+      if (!existing.length) this.insertCreatedRow(edgeMapping.logicalName, edges, edge);
       return;
     }
     if (!nativeIntersect && !existing.length) this.assertAllowed(edgeMapping.logicalName, 'delete', values, identity);
@@ -11283,7 +11994,11 @@ export class DataStore {
     if (value === undefined) return;
     const rows = this.state.tables[targetMapping.logicalName];
     const input = { ...target, [relationship.to]: value };
-    const next = this.touchRow(target, input, this.systemColumnsFor(options.systemColumns, targetMapping, input));
+    const next = this.touchRow(
+      target,
+      input,
+      this.systemColumnsFor(options.systemColumns, targetMapping, input, target),
+    );
     if (!throughParent) this.assertUpdatedRow(targetMapping, context.target, next, identity);
     if (!throughParent) this.assertMappedUserReads(targetMapping, context.target, next, identity);
     const relinkTarget = {
@@ -11291,6 +12006,7 @@ export class DataStore {
       [targetMapping.idColumn]: target[targetMapping.idColumn],
     };
     const update = this.commitUpdateSteps(targetMapping, rows, rows.indexOf(target), next, identity, relinkTarget, {
+      effectColumns: this.effectColumnsOf(options, next),
       bypassCustomPlugins: options.bypassCustomPlugins === true,
       bypassCustomAsync: options.bypassCustomAsync === true,
       bypassStepIds: options.bypassStepIds,
@@ -11387,6 +12103,13 @@ export class DataStore {
       tableOf: (name) => this.resolveMapping(name).logicalName,
       opensLink: (link, root) => this.opensLiquidLink(link, root, identity, options),
       opensInAnyLink: (link) => this.opensInAnyLink(link, identity, options),
+      opensSelfLink: (link, root) => this.opensSelfLink(link, root, identity, options),
+      leavesSelfOut: (link, root) => this.leavesSelfOut(link, root, identity, options),
+      emptyAccount:
+        options.liquidTag === true &&
+        !isAnonymous(identity) &&
+        this.readsByStandardModel(options) &&
+        this.portalAuthorization?.enhancedDataModel?.() !== true,
       principalExists: (table, id) => {
         if (!own(this.state.mappings, table)) return false;
         const mapping = this.resolveMapping(table);
@@ -11406,6 +12129,42 @@ export class DataStore {
   opensUncheckedReads(options, identity) {
     return !isAnonymous(identity) && this.readsByStandardModel(options);
   }
+  /**
+   * Whether the contacts that a query joins by a lookup of the listed table are read whole although the visitor holds a Self
+   * permission only: in Liquid and a Web API fetchXml without a sign-in, and in Liquid on the enhanced data model for a
+   * signed-in contact too (leavesSelfOut), below a Global permission on the listed table (recorded 2027-01-01, two runs).
+   */
+  opensSelfLink(link, root, identity, options) {
+    const isApi = options.authoredPortalFetchXml === true && options.profile === 'webapi';
+    const withoutSignIn =
+      isAnonymous(identity) && (options.liquidTag === true || isApi) && this.readsByStandardModel(options);
+    const opens = withoutSignIn
+      ? this.joinsListedContact(link, root, identity)
+      : this.leavesSelfOut(link, root, identity, options);
+    const grants = opens ? this.rules('contact', 'read', identity) : [];
+    return grants.length > 0 && grants.every(({ scope }) => scope === 'self');
+  }
+  /**
+   * Whether Liquid leaves a Self permission on contact out of this join, so that only the visitor's other permissions filter
+   * it: on the enhanced data model, by a lookup of a listed table under a Global permission. The standard data model writes the
+   * Self permission into the join (both recorded 2027-01-01, two runs each, signed in).
+   */
+  leavesSelfOut(link, root, identity, options) {
+    return (
+      options.liquidTag === true &&
+      this.readsByStandardModel(options) &&
+      this.portalAuthorization?.enhancedDataModel?.() === true &&
+      this.joinsListedContact(link, root, identity)
+    );
+  }
+  /** Whether a link joins contacts by a lookup of the listed table, which the visitor reads by a Global permission. */
+  joinsListedContact(link, root, identity) {
+    return (
+      this.resolveMapping(link.attrs.name).logicalName === 'contact' &&
+      this.joinsByLookup(link, root) &&
+      this.rules(this.resolveMapping(root.attrs.name).logicalName, 'read', identity).some(isGlobal)
+    );
+  }
   /** The links of a portal query that get no permission filter and no row check because of a link-type="any" link. */
   uncheckedAnyLinks(tree, identity, options) {
     if (!this.opensUncheckedReads(options, identity)) return [];
@@ -11421,7 +12180,7 @@ export class DataStore {
     if (!authored || !this.opensUncheckedReads(options, identity)) return false;
     if ((link.attrs['link-type'] ?? 'inner') !== 'inner') return false;
     const table = this.resolveMapping(link.attrs.name).logicalName;
-    if (holdsNoPermissionRow(this.portalPermissions ?? this.state.permissions, table, identity)) return true;
+    if (holdsNoPermissionRow(permissionRules(this), table, identity)) return true;
     const grants = this.rules(table, 'read', identity);
     return grants.length > 0 && grants.every((grant) => grant.scope === 'contact');
   }
@@ -11430,59 +12189,42 @@ export class DataStore {
    * Custom Access permission, one below it, or one whose parent is missing.
    */
   holdsReadRow(table, identity) {
-    const permissions = (this.portalPermissions ?? this.state.permissions).filter((rule) => grantsRight(rule, 'read'));
+    const permissions = permissionRules(this).filter((rule) => grantsRight(rule, 'read'));
     return !holdsNoPermissionRow(permissions, table, identity);
   }
   /**
    * Whether a Liquid query reads the table of `link` without a permission. Recorded for a signed-in contact without a
-   * permission on the table, or without Read on it (2026-12-23, two runs). Recorded below a Global permission on the listed
-   * table (2026-12-24, two runs): an ignored Custom Access permission on the table of a lookup, and for a visitor who is not
-   * signed in a table without a permission of their web role (liquidJoinPermissions), also of every join inside such a join
-   * (isInOpenJoin, 2026-12-25, two runs).
+   * permission on the table, or without Read on it (2026-12-23, two runs), and with an ignored Custom Access permission on
+   * the table of a lookup, below a Global permission on the listed table (2026-12-24, two runs). For a visitor who is not
+   * signed in, a table without a permission of their web role (liquidJoinPermissions) is open in the joins of
+   * opensForAnonymous.
    */
   opensLiquidLink(link, root, identity, options) {
     if (options.liquidTag !== true || !this.readsByStandardModel(options)) return false;
-    const joined = this.resolveMapping(link.attrs.name);
-    const table = joined.logicalName;
-    const permissions = liquidJoinPermissions(this.portalPermissions ?? this.state.permissions, identity);
-    const readable = permissions.filter((rule) => grantsRight(rule, 'read'));
-    if (!isAnonymous(identity) && holdsNoPermissionRow(readable, table, identity)) return true;
-    const listed = this.resolveMapping(root.attrs.name);
-    if (!this.rules(listed.logicalName, 'read', identity).some(isGlobal)) return false;
-    const byLookup = isListedLookupJoin(link, root, { listed, joined });
-    if (!isAnonymous(identity)) return byLookup && holdsOnlyIgnoredCustomAccess(permissions, table, identity);
-    if (!holdsNoPermissionRow(permissions, table, identity)) return false;
-    return (
-      byLookup ||
-      isRecordedAnonymousLink(link, root, { listed, joined }) ||
-      root.children.some(
-        (near) =>
-          near.name === 'link-entity' &&
-          this.isInOpenJoin(link, near, permissions, identity) &&
-          this.opensLiquidLink(near, root, identity, options),
-      )
-    );
-  }
-  /**
-   * Whether `link` stands inside the join `near`, at any depth, and it and every join between them is an outer or inner join,
-   * by a lookup or to child rows, of a table without a permission for the visitor (recorded 2026-12-25, two runs; an inner
-   * lookup inside child rows was not). `near` itself has to be open too.
-   */
-  isInOpenJoin(link, near, permissions, identity) {
-    const isPlainJoin = ({ attrs }) => /^(?:inner|outer)$/i.test(attrs['link-type'] ?? 'inner');
-    const opens = (child) => {
-      if (child.name !== 'link-entity' || !isPlainJoin(child)) return false;
-      const [from, to] = [near, child].map(({ attrs }) => this.resolveMapping(attrs.name));
-      // The rows of a many-to-many pair are not child rows: such a join was not recorded here.
+    const mappingOf = ({ attrs }) => this.resolveMapping(attrs.name);
+    const table = mappingOf(link).logicalName;
+    const permissions = liquidJoinPermissions(permissionRules(this), identity);
+    const isUnheld = (name) => holdsNoPermissionRow(permissions, name, identity);
+    if (isAnonymous(identity)) {
+      const scopesOf = (node) =>
+        this.rules(mappingOf(node).logicalName, 'read', identity).map((rule) =>
+          isGlobal(rule) ? 'global' : rule.scope,
+        );
       return (
-        !to.isIntersect && isRowJoin(child, from, to) && holdsNoPermissionRow(permissions, to.logicalName, identity)
+        isUnheld(table) &&
+        opensForAnonymous(link, root, {
+          mappingOf,
+          scopesOf: (node) => (node !== root && isUnheld(mappingOf(node).logicalName) ? null : scopesOf(node)),
+        })
       );
-    };
+    }
+    const readable = permissions.filter((rule) => grantsRight(rule, 'read'));
+    if (holdsNoPermissionRow(readable, table, identity)) return true;
+    const [listed, joined] = [root, link].map(mappingOf);
     return (
-      isPlainJoin(near) &&
-      near.children.some(
-        (child) => opens(child) && (child === link || this.isInOpenJoin(link, child, permissions, identity)),
-      )
+      this.rules(listed.logicalName, 'read', identity).some(isGlobal) &&
+      isListedLookupJoin(link, root, { listed, joined }) &&
+      holdsOnlyIgnoredCustomAccess(permissions, table, identity)
     );
   }
   /** Whether a query is a portal read under the standard permission model. Enhanced authorization was not recorded. */
@@ -11505,12 +12247,12 @@ export class DataStore {
       mappings: this.state.mappings,
       grid: reads ? 'unchecked' : null,
       nestedJoins: reads?.chain || reads?.innerChain ? 'unchecked' : null,
-      recorded: (link, place) => this.recordedViewJoin(reads, link, place, identity),
+      recorded: (link, place) => this.recordedViewJoin(reads, link, { ...place, root }, identity),
       opens: (link) => this.readsWithoutRowCheck(link, identity),
     });
   }
   /** Whether what is recorded for a grid holds for this link of its view, its visitor and the permission on its table. */
-  recordedViewJoin(reads, link, { nested, outerChain, kind, path }, identity) {
+  recordedViewJoin(reads, link, { nested, outerChain, kind, path, root }, identity) {
     const direct = isOuterLink(link) ? 'outer' : 'inner';
     // Of a visitor who is not signed in, only joins of the listed table are recorded.
     if (isAnonymous(identity)) return kind === 'direct' && this.recordedForAnonymous(reads, link, direct, identity);
@@ -11519,10 +12261,17 @@ export class DataStore {
     // With a join below it or a filter in it, such an inner join is left to a Global permission.
     const plain = !link.children.some(({ name }) => name === 'link-entity' || name === 'filter');
     if (direct === 'inner' && reads.innerAlone && !plain) states = [];
+    if (kind === 'direct' && plain && reads.byLookup && this.joinsByLookup(link, root))
+      states = [...states, ...reads.byLookup];
     // These kinds of join are recorded for fewer grids, under their own names.
     if (kind === 'listedTable' || kind === 'manyToMany') states = reads[kind]?.[direct];
     if (kind === 'anyFilter') states = reads.anyFilter;
     return this.holdsViewState(states, link, identity);
+  }
+  /** Whether a link joins the listed table to the row of one of its lookups. */
+  joinsByLookup(link, root) {
+    const [listed, joined] = [root, link].map(({ attrs }) => this.resolveMapping(attrs.name));
+    return isListedLookupJoin(link, root, { listed, joined });
   }
   /**
    * Whether the last join of a chain, `path` from the listed table on, is recorded as open for a signed-in visitor. A chain of
@@ -11562,16 +12311,17 @@ export class DataStore {
   }
   /** Whether any web role has a table permission row for a table. */
   holdsAnyRow(table) {
-    return (this.portalPermissions ?? this.state.permissions).some(({ entity }) => [table, '*'].includes(entity));
+    return permissionRules(this).some(({ entity }) => [table, '*'].includes(entity));
   }
   /** Whether the visitor holds on the table of `link` one of `states` (JOINED_TABLE_READS), or a Global permission. */
   holdsViewState(states, link, identity) {
     if (!states) return false;
     const table = this.resolveMapping(link.attrs.name).logicalName;
-    if (holdsNoPermissionRow(this.portalPermissions ?? this.state.permissions, table, identity))
-      return states.includes('none');
+    if (holdsNoPermissionRow(permissionRules(this), table, identity)) return states.includes('none');
     const grants = this.rules(table, 'read', identity);
     if (grants.some(opensEveryRow)) return true;
+    if (!grants.length && unlinkedScopeGrant(permissionRules(this), table, identity))
+      return states.includes('unlinked');
     const scopes = [...new Set(grants.map((grant) => grant.scope))].sort((a, b) => a.localeCompare(b));
     return states.includes(scopes.join('+'));
   }
@@ -11622,7 +12372,7 @@ export class DataStore {
       linkTypes: identity.admin ? undefined : linkTypes,
       profile: webapi ? 'webapi' : 'liquid',
       dropsTop: options.authoredPortalFetchXml ? !identity.admin : options.liquidTag === true,
-      authoring: identity.admin ? null : observedValue(this.observed, 'portalFetchXmlAuthoring'),
+      objectModel: !identity.admin,
     });
   }
   /** The author's links whose rows the portal reads without a table permission. */
@@ -11633,7 +12383,10 @@ export class DataStore {
     const any = new Set(this.uncheckedAnyLinks(plan.fetch, identity, options));
     return plan.links.filter(
       (link) =>
-        !permissionLinkNodes.has(link) && (any.has(link) || this.opensLiquidLink(link, plan.root, identity, options)),
+        !permissionLinkNodes.has(link) &&
+        (any.has(link) ||
+          this.opensSelfLink(link, plan.root, identity, options) ||
+          this.opensLiquidLink(link, plan.root, identity, options)),
     );
   }
   /**
@@ -11665,10 +12418,7 @@ export class DataStore {
     const own = this.ownLinkLimit(permissionQuery);
     const passed = own ?? error.details;
     const limit = passed.limit ?? this.querySettings().fetchLimits.links;
-    const repeatedJoins = repeatedPermissionJoins(
-      permissionQuery.grantPaths,
-      this.portalPermissions ?? this.state.permissions,
-    );
+    const repeatedJoins = repeatedPermissionJoins(permissionQuery.grantPaths, permissionRules(this));
     const repeated = repeatedJoins
       .map((group) => ` These permissions each add the same join: ${group.permissions.join(', ')}.`)
       .join('');
@@ -11699,12 +12449,60 @@ export class DataStore {
    */
   assertListQuery(entity, identity = {}, expands = [], report) {
     if (!this.sendsListQuery(entity, identity)) return;
+    this.assertParentPaths(entity, identity);
     const joins = this.permissionJoins(expands, identity);
     const tables = [...new Set(allJoins(joins).map((join) => this.resolveMapping(join.entity).logicalName))].join(', ');
     const note = tables
       ? ` The portal sends an OData list with filter links for each permission of the table and of the tables in $expand (${tables}), so this list fails.`
       : ' The portal sends an OData list with filter links for each permission, so the table cannot be listed.';
     this.assertListLinks(entity, identity, joins, { note, report });
+  }
+  /**
+   * The visitor's Parent paths that are too long for a list of the table over the portal Web API (longParentPaths). None
+   * with enhanced authorization, for which no such list is recorded.
+   */
+  parentPathsOfList(entity, identity) {
+    if (this.enhancedAuthorization()) return { refused: [], empty: [], alone: false };
+    return longParentPaths(this.resolveMapping(entity).logicalName, {
+      permissions: permissionRules(this),
+      identity,
+      rules: this.rules.bind(this),
+      contactPath: observedContactPath(this),
+      globalGrantParentPaths: this.observed?.odataGlobalGrantParentPaths,
+    });
+  }
+  /** Dataverse refuses a list whose $filter follows four or more lookups for one Parent path. */
+  assertParentPaths(entity, identity, options) {
+    const { refused } = this.parentPathsOfList(entity, identity);
+    if (!refused.length) return;
+    try {
+      refuseLongPath(refused);
+    } catch (error) {
+      const table = this.resolveMapping(entity).logicalName;
+      error.details = { ...error.details, permissionDiagnostic: refusedPathFinding(table, refused, options) };
+      throw error;
+    }
+  }
+  /**
+   * Whether a list of the table answers no row because the visitor reads it only through Parent paths of three lookups to a
+   * Global permission. `report` gets a finding, also when another permission stands beside such a path.
+   */
+  listsNoRow(entity, identity, report) {
+    if (!this.sendsListQuery(entity, identity)) return false;
+    const { empty, alone } = this.parentPathsOfList(entity, identity);
+    if (empty.length) report?.(emptyPathFinding(this.resolveMapping(entity).logicalName, empty, alone));
+    return alone;
+  }
+  /**
+   * Whether an $expand shows no row of the table: its rows follow the paths of the table as a list of it does, in a list and in
+   * a read by ID, and a path that Dataverse refuses fails the request (recorded 2027-01-01, two runs on each of two sites).
+   */
+  expandsNoRow(entity, identity, report) {
+    if (!this.sendsListQuery(entity, identity)) return false;
+    this.assertParentPaths(entity, identity, { expanded: true });
+    const { empty, alone } = this.parentPathsOfList(entity, identity);
+    if (alone) report?.(emptyExpandFinding(this.resolveMapping(entity).logicalName, empty));
+    return alone;
   }
   /** `joins` with the query of the permissions of each table, without the tables that a provider answers. */
   permissionJoins(joins, identity) {
@@ -11786,7 +12584,7 @@ export class DataStore {
     const uncounted = grants.map((grant) => ({
       permission: grant.name ?? grant.id,
       reason,
-      links: estimatedLinks(grant, this.portalPermissions ?? this.state.permissions),
+      links: estimatedLinks(grant, permissionRules(this)),
     }));
     this.reportUncountedLists([{ table, paths: grants.length, uncounted, countedLinks: 0 }], report);
   }
@@ -11857,7 +12655,7 @@ export class DataStore {
     return compilePermissionFetchXml(
       `<fetch><entity name="${xmlEscapeAttribute(mapping.logicalName)}"><attribute name="${key}"/><filter type="and"><condition attribute="${key}" operator="eq" value="${xmlEscapeAttribute(String(id))}"/></filter></entity></fetch>`,
       {
-        permissions: this.portalPermissions ?? this.state.permissions,
+        permissions: permissionRules(this),
         identity,
         mappings: this.state.mappings,
         rules: this.rules.bind(this),
@@ -11870,7 +12668,7 @@ export class DataStore {
       native = !identity.admin && this.observed?.tablePermissionQueryPipeline === 'native-classic';
     xml = this.preparePortalFetchXml(xml, identity, options);
     const preview = compilePermissionFetchXml(xml, {
-      permissions: this.portalPermissions ?? this.state.permissions,
+      permissions: permissionRules(this),
       identity,
       mappings: this.state.mappings,
       rules: this.rules.bind(this),
@@ -11999,7 +12797,7 @@ export class DataStore {
     // Web API returned a row once that two permission paths reach (recorded 2026-10-16 and 2026-12-22).
     // A Web API read and the Liquid tag keep the authored value under a Global grant (recorded 2026-10-16, 2026-12-22).
     const permissionQuery = compilePermissionFetchXml(xml, {
-      permissions: this.portalPermissions ?? this.state.permissions,
+      permissions: permissionRules(this),
       identity,
       mappings: this.state.mappings,
       rules: this.rules.bind(this),
@@ -12338,7 +13136,12 @@ export class DataStore {
       relationships: ctx.relationships,
       nativeGridIntersection: options.nativeGridIntersection,
       gridParent: options.gridParent,
-      readableRows: options.noBackendAdmission ? () => [] : ctx.readRows,
+      // An outer join to the virtual table of web roles leaves its columns empty, for an administrator too (recorded
+      // 2026-12-31, two runs). An inner join was not recorded.
+      readableRows: (logical, node, ...more) =>
+        options.noBackendAdmission || (logical === 'mspp_webrole' && node?.name === 'link-entity' && isOuterLink(node))
+          ? []
+          : ctx.readRows(logical, node, ...more),
       noBackendAdmission: options.noBackendAdmission === true,
       // The portal writes the permission of a many-to-many target into the target's link and nothing into the link of the
       // intersect table, so an outer join keeps the pair (recorded 2026-12-23, two runs).
@@ -12397,7 +13200,7 @@ export class DataStore {
       allowAggregateNameOrder: options.allowAggregateNameOrder,
       lookupName: ctx.lookupName,
       identity: applicationUser ? { ...identity, portalApplicationUser: applicationUser } : identity,
-      settings: options.noBackendAdmission ? { ...ctx.settings, fetchAllWithoutFilter: undefined } : ctx.settings,
+      settings: ctx.settings,
       now: ctx.now,
       platformLanguageCode: options.platformLanguageCode,
       equalRows: options.fetchCache

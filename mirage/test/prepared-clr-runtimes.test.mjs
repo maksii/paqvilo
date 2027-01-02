@@ -8,6 +8,7 @@ import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { pluginCatalogue } from '../lib/exported-plugins.mjs';
 import { createOrganizationBackend } from '../lib/organization-backend.mjs';
+import { clrHostFileName, clrRuntime } from '../lib/clr-toolchain.mjs';
 import { createPreparedClrRuntimePreparer } from './fixtures/prepared-clr-runtimes.mjs';
 import { attachClrSteps } from './fixtures/plugin-pipeline.mjs';
 
@@ -59,7 +60,7 @@ function makeRuntime(root, name, { dependencies = [], autoProxy = false, rootAli
     write(path.join(directory, path.basename(sourcePath))),
   );
   const proxySnapshot = proxy ? write(path.join(directory, 'Microsoft.Crm.Sdk.Proxy.dll')) : null;
-  const executable = write(path.join(directory, 'paqvilo-plugin-host.exe'));
+  const executable = write(path.join(directory, clrHostFileName(clrRuntime())));
   const files = [
     { sourcePath: assemblySource, path: assembly, sha256: 'captured-assembly' },
     { sourcePath: sdkPath, path: sdk, sha256: 'captured-sdk' },

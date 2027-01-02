@@ -6,7 +6,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { runAcceptance } from '../acceptance.mjs';
 import { createSimulator } from '../server.mjs';
-import { ACCEPTANCE_HANG_GUARD_MS, sharedBrowser, loopbackServer } from './shared-browser.mjs';
+import {
+  ACCEPTANCE_HANG_GUARD_MS,
+  answerAcceptanceStateStub,
+  sharedBrowser,
+  loopbackServer,
+} from './shared-browser.mjs';
 import { authoredRichText } from '../test/support/rich-text-value.mjs';
 import { ownedFixture, makeTemporaryDirectory } from '../testing/owned-fixture.mjs';
 
@@ -26,6 +31,57 @@ const clean = (flow) => {
   assert.deepEqual(flow.pageErrors, []);
   assert.deepEqual(flow.failedResponses, []);
 };
+
+// @test-kind contract: frame-scoped editor actions use the selected form and clearing checks the committed field.
+test('rich text steps target the named frame and cannot clear a field by leaving its old value', async (t) => {
+  const { origin } = await loopbackServer(t, (req, res) => {
+    if (answerAcceptanceStateStub(new URL(req.url, 'http://fixture').pathname, res)) return;
+    res.setHeader('content-type', 'text/html');
+    const text = req.url === '/form' ? 'Inner' : 'Outer';
+    const bind = req.url === '/stale' ? '' : "document.getElementById('note').value=JSON.stringify(this.textContent)";
+    const editor = `<div class="control" data-logical-name="note">
+      <div class="ck-editor__editable" role="textbox" contenteditable="true" onblur="${bind}">${text}</div>
+      <input id="note" type="hidden" value='"${text}"'></div><button>Next</button>`;
+    if (req.url === '/wrapper') return res.end('<iframe title="Form" src="/form"></iframe>');
+    res.end(editor + (req.url === '/' ? '<iframe id="wrapper" src="/wrapper"></iframe>' : ''));
+  });
+  const frame = ['#wrapper', 'iframe[title="Form"] >> nth=0'];
+  const clear = { action: 'richtext', field: 'note', value: '' };
+  const result = await runAcceptance({
+    browser: browser.browser,
+    timeout: ACTION_BUDGET_MS,
+    localUrl: origin,
+    outputDir: await output(t),
+    flows: [
+      {
+        name: 'Nested form',
+        steps: [
+          { action: 'navigate', path: '/' },
+          { action: 'richtextText', frame, field: 'note', value: 'Inner' },
+          { action: 'richtext', frame, field: 'note', value: 42 },
+          { action: 'value', frame, selector: '#note', value: '"42"' },
+          { action: 'value', selector: '#note', value: '"Outer"' },
+        ],
+      },
+      {
+        name: 'Clear the original value',
+        steps: [{ action: 'navigate', path: '/clear' }, clear, { action: 'value', selector: '#note', value: '""' }],
+      },
+      {
+        name: 'An editor that never commits',
+        steps: [
+          { action: 'navigate', path: '/stale' },
+          { ...clear, timeout: 2000 },
+        ],
+      },
+    ],
+  });
+  const [nested, cleared, stale] = result.flows;
+  assert.equal(stale.passed, false, 'An unchanged hidden input cannot confirm a clear.');
+  assert.match(stale.error, /Rich text note did not commit/);
+  clean(cleared);
+  clean(nested);
+});
 
 test('valid script-disabled srcdoc acceptance matches an ordinary browser and still fails authored errors', async (t) => {
   const root = await output(t);
@@ -192,6 +248,10 @@ test('acceptance edits, saves and reopens two real compatibility editors twice w
   });
   clean(result.flows[0]);
   assert.equal(result.passed, true);
+  assert.deepEqual(
+    result.flows[0].steps.filter(({ action }) => action === 'richtext').map(({ richTextMode }) => richTextMode),
+    ['page', 'page'],
+  );
   assert.equal(app.store.snapshot().tables.example[0].narrative, authoredRichText('<p>Second &amp; final edit</p>'));
   assert.equal(app.store.snapshot().tables.example[0].details, detailValues[1]);
 });

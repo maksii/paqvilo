@@ -7,6 +7,7 @@ import {
   isManagedIdentityResourceId,
   spaRedirectUris,
 } from './dataverse-settings.mjs';
+import { createRequestLog } from './dataverse-request-log.mjs';
 import { createApplicationUser, assignRoles, uuidV5 } from './dataverse-security.mjs';
 import { hashSecret, newClientSecret, certificateThumbprints } from './dataverse-auth.mjs';
 import { seedManagedIdentityRows } from './dataverse-managed-identity.mjs';
@@ -70,13 +71,37 @@ export function createDataverseAdmin({
   jsonObjectBody,
   change,
 }) {
+  // A time as the log writes it (milliseconds) or as ISO 8601 with its offset; the + of an offset can arrive as a space.
+  const timeOf = (params, name) => {
+    const text = params.get(name);
+    if (text === null) return null;
+    let time = Number.NaN;
+    if (/^\d{1,15}(?:\.\d+)?$/.test(text)) time = Number(text);
+    else if (/^\d{4}-\d\d-\d\dT[\d:.]+(?:Z|[+ -]\d\d:\d\d)$/i.test(text)) time = Date.parse(text.replace(' ', '+'));
+    if (Number.isNaN(time))
+      throw error(
+        `${name} must be a time in milliseconds since 1970 or in ISO 8601 with Z or an offset.`,
+        400,
+        'INVALID_QUERY_PARAMETER',
+      );
+    return time;
+  };
+  const appIdOf = (params) => {
+    const text = params.get('appId');
+    if (text !== null && !DATAVERSE_GUID.test(text))
+      throw error('appId must be a GUID.', 400, 'INVALID_QUERY_PARAMETER');
+    return text;
+  };
   const DATAVERSE_GUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
   const changeBody = (req, work) => changeWithBody(change, () => jsonObjectBody(req), work);
+  // An organization without the HTTP API has no listener, so no requests.
+  const noRequests = createRequestLog({ clock: () => getDataverse().elapsedClock() });
   /* NOSONAR: Route dispatch shares request-local validators. */ return async (req, res, relative, options = {}) => {
-    const { summary = false } = options;
+    const { summary = false, params = new URLSearchParams() } = options;
     const dataverse = getDataverse();
     const method = req.method;
     if (!dataverse) throw error('The Dataverse API is disabled for this runtime.', 404, 'DATAVERSE_DISABLED');
+    const { requestLog = noRequests } = dataverse;
     const lower = (value) => String(value ?? '').toLowerCase();
     const refId = (value) => (value !== null && typeof value === 'object' ? value.id : value);
     const registrations = () => store.state.dataverse.applications;
@@ -229,7 +254,6 @@ export function createDataverseAdmin({
     };
 
     if (method === 'GET' && relative === '/dataverse') {
-      const requests = dataverse.requests();
       return json(res, 200, {
         ...dataverseSummary(),
         // A HEAD mirrored onto this GET (server.mjs admin) never spends the once-shown identity header.
@@ -242,14 +266,7 @@ export function createDataverseAdmin({
         users: userRows().map(userView),
         roles: roleRows().map(({ roleid, name }) => ({ roleid, name })),
         workflows: classicWorkflowsView(store, store.state.dataverse.workflowOverrides ?? {}),
-        ...(summary
-          ? {
-              requestCounts: {
-                retained: requests.length,
-                failed: requests.filter((entry) => entry.status >= 400).length,
-              },
-            }
-          : { requests: requests.slice(-50) }),
+        ...(summary ? { requestCounts: requestLog.counts() } : { requests: dataverse.requests().slice(-50) }),
       });
     }
     // The CA certificate alone, for a client's CA bundle setting; a dry run has no file, so this is its only copy.
@@ -267,7 +284,22 @@ export function createDataverseAdmin({
       return;
     }
     if (method === 'GET' && relative === '/dataverse/requests')
-      return json(res, 200, { requests: dataverse.requests() });
+      return json(res, 200, requestLog.read({ since: timeOf(params, 'since'), appId: appIdOf(params) }));
+    if (method === 'GET' && relative === '/dataverse/requests/groups') {
+      const { groups, applications, ...result } = requestLog.groups({
+        appId: appIdOf(params),
+        requestLimit: environmentView().requestsPer300s,
+      });
+      const names = new Map([
+        ...userRows().map((user) => [lower(user.applicationid), user.fullname]),
+        ...managedIdentityList()
+          .map(managedIdentityView)
+          .map((identity) => [lower(identity.clientId), identity.displayName]),
+        ...registrations().map((app) => [lower(app.appId), app.displayName]),
+      ]);
+      const named = ({ appId, ...rest }) => ({ appId, displayName: names.get(lower(appId)) || null, ...rest });
+      return json(res, 200, { ...result, applications: applications.map(named), groups: groups.map(named) });
+    }
     if (method === 'POST' && relative === '/dataverse/token')
       throw NOT_AVAILABLE('Create a secret and use the token endpoint.');
 

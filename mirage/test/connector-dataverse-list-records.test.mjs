@@ -23,6 +23,7 @@ function setup(extraGrants = [], secrets = []) {
     x_parentid: id(1000 + i),
     x_name: 'p' + String(i).padStart(5, '0'),
   }));
+  parents[0].x_bossid = id(1001);
   const children = [
     { x_childid: id(201), x_name: 'c-shown', x_parentid: id(1000) },
     { x_childid: id(202), x_name: 'c-hidden', x_parentid: id(1000) },
@@ -34,7 +35,7 @@ function setup(extraGrants = [], secrets = []) {
         x_parent: {
           entitySet: 'x_parents',
           idColumn: 'x_parentid',
-          fields: { x_name: { type: 'string' } },
+          fields: { x_name: { type: 'string' }, x_bossid: { type: 'lookup', target: 'x_parent' } },
           relationships: {
             x_parent_children: {
               schemaName: 'x_parent_children',
@@ -57,6 +58,7 @@ function setup(extraGrants = [], secrets = []) {
           entitySet: 'x_children',
           idColumn: 'x_childid',
           fields: { x_name: { type: 'string' }, x_parentid: { type: 'lookup' } },
+          relationships: { parent: { entity: 'x_parent', from: 'x_parentid', to: 'x_parentid', many: false } },
         },
         x_secret: { entitySet: 'x_secrets', idColumn: 'x_secretid', fields: { x_name: { type: 'string' } } },
       },
@@ -76,7 +78,7 @@ function setup(extraGrants = [], secrets = []) {
       context: { principal },
       ...extra,
     });
-  return { connectors, list };
+  return { connectors, list, store };
 }
 
 test('List rows answers 5,000 rows with an @odata.nextLink whose skip token reads the next page; pagination follows it', async () => {
@@ -131,7 +133,176 @@ test('fetchXml runs through the secured SDK fetch with the same paging', async (
     async () => list({ entityName: 'x_secrets', fetchXml: '<fetch><entity name="x_secret"/></fetch>' }),
     { status: 403, code: 'LocalBackendPermissionDenied' },
   );
-  await assert.rejects(async () => list({ fetchXml: xml, $filter: "x_name eq 'p1'" }), { status: 400 });
+  assert.deepEqual((await list({ fetchXml: xml, $filter: "x_name eq 'p1'" })).body.value, []);
+  await assert.rejects(async () => list({ fetchXml: xml, $filter: 'x_name eq' }), { status: 400 });
+});
+
+// @test-kind observation: Power Automate List rows, two runs on 2027-01-02, list-options Control, SelectSame, FilterNone, SelectFilter and TopReverse
+test('List rows adds columns to FetchXML, intersects filters and orders before taking the top rows', async () => {
+  const { list } = setup();
+  const fetchXml =
+    '<fetch><entity name="x_parent"><attribute name="x_name"/><order attribute="x_name"/>' +
+    '<filter><condition attribute="x_name" operator="lt" value="p00003"/></filter></entity></fetch>';
+  const rows = async (options) => (await list({ fetchXml, ...options })).body.value;
+  const names = async (options) => (await rows(options)).map((row) => row.x_name);
+  assert.deepEqual(await names({}), ['p00000', 'p00001', 'p00002']);
+  assert.deepEqual(await names({ $filter: "x_name eq 'p00003'" }), []);
+  assert.deepEqual(await names({ $filter: "x_name eq 'p00001'", $select: 'x_name' }), ['p00001']);
+  assert.deepEqual(await names({ $orderby: 'x_name desc', $top: 1 }), ['p00002']);
+});
+
+// @test-kind observation: Power Automate List rows, two runs on 2027-01-02, list-options-extra OrderMissing, FilterMissing, SelectMissing, WithTopInXml, WithCount, EmptySelect and ExpandMany
+test('List rows can order, select and filter by columns outside FetchXML and rejects an empty selection or a collection expansion', async () => {
+  const { list } = setup();
+  const fetchXml = '<fetch><entity name="x_parent"><attribute name="x_parentid"/></entity></fetch>';
+  const rows = async (options) => (await list({ fetchXml, ...options })).body.value;
+  assert.deepEqual(
+    (await rows({ $orderby: 'x_name desc', $top: 1 })).map((row) => row.x_name),
+    ['p05000'],
+  );
+  const $filter = "x_name eq 'p00001'";
+  assert.deepEqual(
+    (await rows({ $filter })).map((row) => [row.x_parentid, row.x_name]),
+    [[id(1001), undefined]],
+  );
+  assert.deepEqual(
+    (await rows({ $filter, $select: 'x_name' })).map((row) => row.x_name),
+    ['p00001'],
+  );
+  for (const attr of ['top', 'count']) {
+    const result = await list({ fetchXml: fetchXml.replace('<fetch>', `<fetch ${attr}="2">`), $top: 1 });
+    assert.deepEqual([result.body.value.length, result.nextLink], [1, undefined]);
+  }
+  for (const options of [{ $select: '' }, { $expand: 'x_parent_children($select=x_name)' }])
+    await assert.rejects(rows(options), { status: 400, details: { innerCode: '0x80060888' } });
+});
+
+test('a mixed query keeps the read predicate and projects a selected lookup as a Web API property', async () => {
+  const { list } = setup();
+  const children = await list({
+    entityName: 'x_children',
+    fetchXml: '<fetch><entity name="x_child"><attribute name="x_name"/></entity></fetch>',
+    $select: '_x_parentid_value',
+    $expand: 'parent($select=x_name)',
+    $top: 2,
+  });
+  assert.deepEqual(
+    children.body.value.map((row) => [row.x_name, row._x_parentid_value, row['_LinkEntityAliasPrefixparent.x_name']]),
+    [['c-shown', id(1000), 'p00000']],
+  );
+});
+
+test('List rows adds a root selection even when a linked table selects every column', async () => {
+  const { list } = setup();
+  const fetchXml =
+    '<fetch><entity name="x_child"><attribute name="x_childid"/>' +
+    '<link-entity name="x_parent" from="x_parentid" to="x_parentid" alias="p"><all-attributes/></link-entity>' +
+    '</entity></fetch>';
+  const { body } = await list({ entityName: 'x_children', fetchXml, $select: 'x_name' });
+  assert.deepEqual(
+    body.value.map((row) => [row.x_name, row['p.x_name']]),
+    [['c-shown', 'p00000']],
+  );
+});
+
+test('List rows inserts the requested options in the entity even beside comments and whitespace', async () => {
+  const { list } = setup();
+  const fetchXml =
+    '<fetch><!-- <entity name="x_child"/> --><entity name="x_child"><attribute name="x_childid"/></entity ></fetch>';
+  const { body } = await list({
+    entityName: 'x_children',
+    fetchXml,
+    $select: 'x_name',
+    $expand: 'parent($select=x_name)',
+  });
+  assert.deepEqual(
+    body.value.map((row) => [row.x_name, row['_LinkEntityAliasPrefixparent.x_name']]),
+    [['c-shown', 'p00000']],
+  );
+});
+
+test('List rows maps a lookup property in the expansion of a self-closing FetchXML entity', async () => {
+  const { list } = setup();
+  const { body } = await list({
+    entityName: 'x_children',
+    fetchXml: '<fetch><entity name="x_child"/></fetch>',
+    $select: 'x_name',
+    $expand: 'parent($select=_x_bossid_value)',
+  });
+  assert.deepEqual(
+    body.value.map((row) => [row.x_name, row['_LinkEntityAliasPrefixparent.x_bossid']]),
+    [['c-shown', id(1001)]],
+  );
+});
+
+test('List rows preserves quoted conjunctions in a FetchXML expansion filter', async () => {
+  const { list } = setup();
+  const fetchXml = '<fetch><entity name="x_child"><attribute name="x_name"/></entity></fetch>';
+  const parent = async (filter) => {
+    const $expand = `parent($select=x_name;$filter=${filter})`;
+    const { body } = await list({ entityName: 'x_children', fetchXml, $expand });
+    return body.value.map((row) => row['_LinkEntityAliasPrefixparent.x_name']);
+  };
+  assert.deepEqual(await parent("x_name ne 'alpha and beta'"), ['p00000']);
+  assert.deepEqual(await parent("x_name eq 'it''s this and that' or x_name eq 'p00000'"), ['p00000']);
+  assert.deepEqual(await parent("x_name ne 'alpha or beta' and x_name ne 'p00000'"), [undefined]);
+});
+
+test('List rows stops following FetchXML pages as soon as the combined query reaches $top', async () => {
+  const { list } = setup();
+  const fetchXml =
+    '<fetch count="2"><entity name="x_parent"><attribute name="x_name"/><order attribute="x_name"/></entity></fetch>';
+  const result = await list({ fetchXml, $top: 3 }, { pagination: { minimumItemCount: 6 } });
+  assert.deepEqual(
+    result.body.value.map((row) => row.x_name),
+    ['p00000', 'p00001', 'p00002'],
+  );
+  assert.equal(result.nextLink, undefined);
+});
+
+test('List rows applies $top across the 500-row FetchXML pages of an elastic table', async () => {
+  const rows = Array.from({ length: 510 }, (_, i) => ({
+    x_secretid: id(i + 1),
+    x_name: String(i),
+    partitionid: 'one',
+  }));
+  const { list, store } = setup([{ entity: 'x_secret', operations: ['read'] }], rows);
+  const mapping = store.state.mappings.x_secret;
+  mapping.tableType = 'Elastic';
+  mapping.fields.partitionid = { type: 'string' };
+  const query = {
+    entityName: 'x_secrets',
+    fetchXml:
+      '<fetch><entity name="x_secret"><attribute name="x_name"/><order attribute="x_secretid"/></entity></fetch>',
+    $top: 505,
+  };
+  const first = await list(query);
+  assert.equal(first.body.value.length, 500);
+  const $skiptoken = new URL(first.nextLink, 'http://localhost/').searchParams.get('$skiptoken');
+  const second = await list({ ...query, $skiptoken });
+  assert.deepEqual(
+    second.body.value.map((row) => row.x_name),
+    ['500', '501', '502', '503', '504'],
+  );
+  assert.equal(second.nextLink, undefined);
+  const all = await list(query, { pagination: { minimumItemCount: 600 } });
+  assert.deepEqual(
+    all.body.value.map((row) => row.x_name),
+    rows.slice(0, 505).map((row) => row.x_name),
+  );
+  assert.equal(all.nextLink, undefined);
+});
+
+test('List rows pages the actual FetchXML root after a commented fetch tag', async () => {
+  const { list } = setup();
+  const fetchXml =
+    '<!-- <fetch> --><fetch count="2"><entity name="x_parent"><attribute name="x_name"/><order attribute="x_name"/></entity></fetch>';
+  const result = await list({ fetchXml, $top: 5 }, { pagination: { minimumItemCount: 6 } });
+  assert.deepEqual(
+    result.body.value.map((row) => row.x_name),
+    ['p00000', 'p00001', 'p00002', 'p00003', 'p00004'],
+  );
+  assert.equal(result.nextLink, undefined);
 });
 
 test('$expand reads related rows through the SDK service grants and keeps $select', async () => {
@@ -144,7 +315,7 @@ test('$expand reads related rows through the SDK service grants and keeps $selec
   const full = await list(query);
   const expanded = full.body.value[0].x_parent_children;
   assert.equal(expanded.length, 1);
-  assert.equal(expanded[0]['@odata.id'], `/api/data/v9.2/x_children(${id(201)})`);
+  assert.equal(expanded[0]['@odata.id'], `/api/data/v9.1/x_children(${id(201)})`);
   assert.equal(expanded[0]['@odata.type'], '#Microsoft.Dynamics.CRM.x_child');
   assert.equal(Object.hasOwn(expanded[0], '_x_parentid_value'), false);
   const answer = await list({ ...query, 'x-ms-odata-metadata-full': false });

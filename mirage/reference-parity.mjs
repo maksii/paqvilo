@@ -13,6 +13,9 @@ import { LiveBridge, validateLivePath } from './lib/live.mjs';
 import { createPortalSession } from './testing/sessions.mjs';
 import { fetchLocalState } from './lib/local-state-fetch.mjs';
 import { readJsonOption } from './lib/path-options.mjs';
+import { assertKeepsInputs } from './lib/report-output.mjs';
+
+const REPORT_FILE = 'reference-parity.json';
 
 const hash = (value) =>
   createHash('sha256')
@@ -333,7 +336,7 @@ export function normalizeContract(body, contract) {
     }
   }
   await fs.mkdir(outputDir, { recursive: true });
-  report.report = path.resolve(outputDir, 'reference-parity.json');
+  report.report = path.resolve(outputDir, REPORT_FILE);
   await fs.writeFile(report.report, JSON.stringify(report, null, 2));
   return report;
 }
@@ -352,6 +355,7 @@ if (process.argv[1] && isEntryPoint(import.meta.url)) {
             configuredPersona: values['local-configured-persona'],
           }
         : undefined;
+    if (values.output) await assertKeepsInputs(path.resolve(values.output, REPORT_FILE), [values.plan]);
     const report = await compareReferenceContracts({
       localUrl: values.local,
       origin: values.origin,

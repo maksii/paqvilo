@@ -25,10 +25,20 @@ relationships, actions and saved results against an explicitly registered datase
 - **Labels.** The selected metadata LCID applies to form names, field labels, tabs, sections, nested quick forms and the
   label fallback after tab-name matching; without a label in that LCID the first exported label is used. A quick view
   document uses the language of its host page.
-- **Inline Bootstrap 3 forms.** An authored `{% webform %}` lays out stacked progress and form content at the
-  enclosing template's inset. Page-attached forms and side progress columns use the Bootstrap grid row. A stock
-  display-only lookup from FormXml in an inline basic edit form renders a read-only name box with no picker launcher
-  or `readonly` CSS class. The HTML `readonly` attribute, accessible name and submission field restrictions still apply.
+- **Inline Bootstrap 3 forms.** An authored `{% webform %}` lays out its progress indicator and form content at the
+  enclosing template's inset, without a grid row, at every position of the indicator; page-attached forms have the row.
+  Below 992px an indicator at the side stands above the panel.
+- **Layout settings of a form.** `data-form-layout` holds the empty GUID in `Id` on both Bootstrap versions, never the ID
+  of the form (recorded 2027-01-01 and 02, two runs each, for basic and multistep forms). The ID of the form is in the
+  `id` of its wrapper.
+- **Progress indicator.** A title list, a numeric indicator and a bar have the recorded markup at the top, bottom, left
+  and right on both Bootstrap versions: Bootstrap 5 wraps the indicator and the panel in a `row`, and the title list at the
+  left alone has `div-left order-0` (recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5
+  site, two runs each, on a form of two steps). The page's script adds the title of the active step after the title list,
+  as a hidden live region, in the same recording. Not recorded: the numeric total of a Bootstrap 3 form that has redirect or
+  condition steps; Mirage counts its form steps.
+- **Display-only lookups.** A stock display-only lookup from FormXml in an inline
+  basic edit form renders a read-only name box with no picker launcher or `readonly` CSS class. The HTML `readonly` attribute, accessible name and submission field restrictions still apply.
 - **Record sources.** An associated-record source checks authorized related rows first; several matches produce the
   observed server error. An attribute-query source binds the first authorized result, and no match leaves the lookup
   blank; use an exported unique key when one row must be identified.
@@ -36,13 +46,57 @@ relationships, actions and saved results against an explicitly registered datase
   ignores defaults; stored values and prepopulation win, and the stored row is unchanged. DateOnly controls filled from
   the clock keep the observed UTC suffix in their hidden postback value; the submitter accepts it and the zone-free
   edited value.
-- **Changing a date format.** The local picker accepts `picker.format('DD/MM/YYYY')`,
-  `picker.options({ format: 'DD/MM/YYYY' })` and repeated `$(group).datetimepicker({ format: 'DD/MM/YYYY' })` calls.
-  For a bound field named `effectiveon`, get the instance with
-  `$('#effectiveon').next('.datetimepicker').data('DateTimePicker')`. Changing the Moment pattern redisplays the existing date
-  and updates parsing for typed edits. A typed DateOnly value appears in the bound box as `YYYY-MM-DD`. Both form
-  transports send it as midnight with seven fractional digits for the server validator. The native chooser and
-  programmatic writes retain the full timestamp. UserLocal values still use UTC.
+- **Changing a date picker.** Get the picker of a bound field named `effectiveon` with
+  `$('#effectiveon').next('.datetimepicker').data('DateTimePicker')` and call its setters, such as
+  `picker.format('DD/MM/YYYY')`, or `picker.options({ format: 'DD/MM/YYYY' })`. A repeated
+  `$(group).datetimepicker({ format: 'DD/MM/YYYY' })` changes nothing, as on a site: the picker exists already. To make a
+  new one call `picker.destroy()` first. All options and methods of the platform's picker work, and an unknown option
+  throws `option … is not recognized!`. `options()` applies every option again, as the platform's picker does: one made
+  with `disabledDates` or `disabledHours` therefore refuses a later `options()` call, and its setters do not.
+- **What a date field stores.** The bound box has the full timestamp, `2027-01-12T00:00:00.0000000` for a date without a
+  time, also for a typed date. UserLocal values use UTC. The format with which the page opened decides what is stored: a
+  later `format('DD/MM/YYYY HH:mm:ss')` shows seconds, and the bound box still has none. Change
+  `event.config.format` in the init event to store them.
+- **Text that is no date.** It stays in the visible box and the bound box gets `Invalid date`, which the server refuses.
+  Typing the date that the picker had before raises no event and leaves `Invalid date` there; another date, or clearing
+  the box first, repairs it.
+- **Dates outside the limits.** After a visitor has typed a date, `picker.date(…)` with a date that the limits refuse
+  leaves the visible box and the picker alone and still raises `dp.change` and `dp.error`: the bound box gets the refused
+  date and the form posts it, as on a site. Before any typed date it raises `dp.error` only. With `useCurrent`, a picker
+  that is made while today lies outside its limits starts at the nearest limit, even over an allowed date in an authored
+  box; give `useCurrent: false` to keep it.
+- **Events of a date field.** The bound box raises no `change` event. Through jQuery it raises
+  `adx:datetimepicker:init` before its picker is made, with `event.element` and the picker options in `event.config`, and
+  `adx:datetimepicker:change` before its value changes, with `event.element` and a `Date` or `null` in `event.date`. Both
+  reach the document, and `preventDefault()` cancels the picker or the new value. A date that a page writes to
+  `event.date` is the one that the bound box gets, while the visible box keeps the chosen one. The change event works the
+  same when a field falls back to the browser's own date box because the page has no picker library. Setting the bound box from a script does
+  not move the calendar: call `picker.date(…)`.
+- **The calendar of a date field.** Its button opens a calendar below the field with the markup, the classes, the views
+  (days, months, years, decades), the focus and the values recorded on 2027-01-01 on a hosted Bootstrap 3 site, so styles
+  that a site has for it apply. What the keys, the limits, the clock and typed text do follows the platform's own
+  picker and field script, which were given the same steps, those of a Bootstrap 3 page and those of a Bootstrap 5 page
+  (recorded 2027-01-01). A chosen day closes the calendar; Today and Clear leave it open. On a Bootstrap 5 page the
+  calendar has the classes of the platform's picker for it: `table-sm` in place of `table-condensed`, `show` in place of
+  `in` on the open part of a calendar with a clock, and Font Awesome in place of Glyphicons.
+- **Clicks and an open calendar.** A click elsewhere closes the calendar of a form field. What counts is the class of the
+  clicked element itself: with `input-group-addon` or `icon-calendar` in it the calendar stays, so the button of a second
+  field leaves the first calendar open. With two calendars open an arrow key acts on both, as on a site.
+- **Symbols of a date field.** `data-datetimepicker-date-icon` and `data-datetimepicker-time-icon` on an element around the
+  field give the classes of its button. With a date icon without `icon-calendar` a click on the symbol itself opens the
+  calendar and closes it at once, as on a site; a click beside the symbol opens it.
+- **A page with Bootstrap's collapse.** The switch between days and clock calls `$.fn.collapse` when the page has it, so
+  its `show.bs.collapse` and `hide.bs.collapse` events reach the page.
+- **The last allowed day.** A day chosen in an empty date field has the time of day at which the page made the picker.
+  With `maxDate` at midnight the platform therefore refuses the last day: the box stays empty, the calendar closes and
+  `dp.error` is raised. Here too. Set the limit to the end of the day, `maxDate(day.endOf('day'))`. A field that has a
+  value takes the day.
+- **Typed dates.** A date field takes its own format only. Other text stays in the box and the form does not submit. In a
+  picker that a page script makes on a box without a `DateFormatValidator`, the platform's script throws on a typed date:
+  a `ReferenceError` on a page without `Page_Validators`, else a `TypeError`. No `dp.change` is raised until the calendar
+  opens, `change` handlers that the page bound to the box after the picker do not run, and a script that calls
+  `.val(…).trigger('change')` stops there. Here too, after a warning in the browser console. Use `picker.date(…)` in
+  scripts, or bind your handler before you make the picker.
 - **Global choices.** A native choice or choices (multi-select) field whose column is bound to a global choice lists
   the published options in the page language; an explicit authored options array keeps its own. A posted choice value
   outside the list fails event validation; a posted choices value outside it is refused as Dataverse refuses it
@@ -56,6 +110,30 @@ relationships, actions and saved results against an explicitly registered datase
   (one run). A fixed filter set on such a column is drawn. With `contain-values` or `not-contain-values` its request
   answers 500 `{"InternalServerError":500,"Message":"The value passed for ConditionOperator.ContainValues is empty. …"}`
   (`DoesNotContainValues` for the second).
+- **Lookup filter through a many-to-many relationship.** The exported definition keeps the name, the view and the condition
+  of such a filter on the link inside the link to the intersect table, and Mirage reads them there: the name and the boxes
+  are recorded (2027-01-02, a Bootstrap 3 site, one run). The rows are matched through the intersect table, as the links
+  of the definition say; the hosted rows and query are not recorded.
+- **Date ranges in a FetchXML filter.** With `adx:uiinputtype="date"` the list shows a date input for each condition.
+  Page scripts can find it by `dp-id="dp_<group ID>_<condition ID>"`. The inputs share the group name and submit their
+  dates in definition order. For example, `0=&0=2028-02-29` leaves the first bound open and applies the second. The Liquid
+  filter `metafilters` gives each option type `date` and its own text. This is a local model without a hosted recording.
+- **Fixed joins below a linked filter.** Choosing an option or entering text on a linked table keeps the nested joins
+  and their fixed conditions. Leaving the group empty omits the whole join. This is a local model without a hosted recording.
+- **Typed conditions of a FetchXML filter.** A condition with `adx:uiinputtype="text"` is a text box in the filter panel
+  and has the option type `text` in the Liquid filter `metafilters`; the group's other conditions stay check boxes, or
+  radio buttons with `adx:uiselectionmode="Single"`. The typed text replaces the value of the condition and keeps its
+  operator. With `like`, `*` is the wildcard, and one wildcard follows the text, so `Con` finds what starts with `Con`, `*Con`
+  finds it anywhere, and a space at the end counts. A plain text filter of a classic list reads its text in the same way.
+  A blank box filters nothing. The conditions of a group are joined by the filter's own `type`. Text and options share the
+  key of the group, so a chosen option is also read as typed text: with `type="and"`, the option with the ID 1 finds only
+  rows that also start with `1`. Rows, markup and request of a classic list are recorded (2027-01-01, a Bootstrap 3 and a
+  Bootstrap 5 site, two runs each), the query is not. Not recorded, so unchanged: a modern list and an `entityview` find a
+  plain text filter anywhere in the value and ignore spaces around a text, as a typed condition of a linked table or with
+  another operator than `like` does. With `eq`, Mirage compares the whole value literally on the list table and on a
+  linked table. This is a local rule without a hosted recording. Microsoft documents the filter without the attributes
+  ([list filters](https://learn.microsoft.com/power-pages/configure/list-filter-configuration)). A condition with
+  `adx:uiinputtype="dynamic"` lists the choices of its column or the rows of its view, in both places.
 - **Distinct rows of a filtered list.** A list's query has `distinct="true"` only when the filter definition says
   `"distinct": true` and the visitor has chosen a filter (recorded 2026-12-24, two runs).
 - **A refused grid request.** The grid shows the message of the answer in `div.alert.alert-block.alert-danger`, keeps its
@@ -68,6 +146,52 @@ relationships, actions and saved results against an explicitly registered datase
   related primary name. Lists, search, Liquid and the portal Web API follow the same rules ([column security on portal
   reads](dataverse-parity.md#column-security-on-portal-reads)). A secured column posted back unchanged in its masked or
   empty form is not written.
+
+### Layered forms
+
+A Solution exported from an environment where the form is managed holds a
+[differential FormXml](https://learn.microsoft.com/power-platform/alm/form-alm#full-and-differential-form-xml): only its
+changes, marked `solutionaction="Added"`, `"Removed"` or `"Modified"`. Mirage merges the layers in the order of
+`solutionRoots`, and portal forms, steps, quick views, model-driven apps, the `systemform` records and Solution imports all
+use the merged form. A later full FormXml replaces everything below it. The merge of two managed layers equals the form that
+Dataverse returned (recorded 2027-01-01 and 02, two runs, on one enhanced environment).
+
+| Case                                                       | Result                                                                  | Basis                                       |
+| ---------------------------------------------------------- | ----------------------------------------------------------------------- | ------------------------------------------- |
+| Added, Removed, unmentioned                                | It comes, goes from that place only, or stays                           | Microsoft Learn                             |
+| Modified                                                   | It takes the attributes of the layer; content without a mark stays      | Exported layers and the saved copy of forms |
+| `ordinalvalue` of a tab or section                         | Its place among its siblings, 0 for the first                           | Exported layers and the saved copy of forms |
+| `ordinalvalue` of a cell                                   | Its column times 10000 plus its place among the cells of the section    | Exported layers and the saved copy of forms |
+| No ordinal                                                 | After the others                                                        | Not recorded                                |
+| Two layers that add at one ordinal                         | The later layer's stands first; the platform can make a `Conflicts Tab` | Not recorded                                |
+| A Modified section without `columns`                       | It keeps its number of columns                                          | Not recorded                                |
+| An added tab column, or a column after another was removed | The `id` of the column is its place in the lowest layer                 | Not recorded                                |
+
+**A layer that goes or is replaced.** Each imported Solution keeps its own changes. After an uninstall, or an import of the
+same Solution again, the form is merged from the layers that are there now, so nothing of the former one stays. A form that
+somebody changed by hand keeps that change, as
+[every component does](dataverse-api.md#uninstalling-a-managed-solution). This is Mirage's own rule; the recording has no
+uninstall. Changes that give the form no name keep the name of the layer below.
+
+**The base is missing.** If no selected Solution holds the whole form, the page shows what the changes add or modify, never
+what they remove, and `SOLUTION_FORM_BASE_MISSING` names the form, its table and file. Two things complete the form:
+
+- The Solution that holds the whole form, in `solutionRoots` before the ones that change it.
+- The merged FormXml of the environment, as the last root. Read it with
+  `GET /api/data/v9.2/systemforms(<form id>)?$select=name,type,formxml` and save it in a folder of its own as
+  `Entities/<table>/FormXml/main/{<form id>}.xml`:
+
+```xml
+<forms type="main">
+  <systemform>
+    <formid>{00000000-0000-4000-8000-000000000001}</formid>
+    <!-- the value of formxml: <form>...</form> -->
+    <LocalizedNames><LocalizedName description="Ticket" languagecode="1033" /></LocalizedNames>
+  </systemform>
+</forms>
+```
+
+A section that names no number of columns gets a table without column widths, as the hosted profile form has.
 
 ## Submission
 
@@ -94,8 +218,16 @@ takes its marks from the locale data (uncaptured).
   whose column has a file). The page shows the size message and `No file selected`, hides the link and Delete, and sets
   `<column>hidden_file_change` to `delete`. Submit then saves the form and removes the file that the column had. Mirage's
   page does the same. The visitor gets no second warning. A post that sends such a file anyway answers a message at the
-  form in Mirage and changes nothing; the hosted site answers its error page. Not recorded: an empty file, a column
-  without a file, an image column. There Mirage keeps what is stored.
+  form in Mirage and changes nothing; the hosted site answers its error page. The recorded form script does the same for
+  an empty file, and for a file with which the chosen files of the page together exceed 122,880,000 bytes
+  (`sizeOfFiles` and `maxAllowedRequestSize`, which a page script can read), so Mirage does too. Not recorded: a column
+  without a file, a refused image. There Mirage keeps what is stored.
+
+  **Scripts can use the dialog and the parts of these controls.** Every page with the platform's
+  scripts has `SubmitModal()` and `postBackOnSubmit` (`null` without a submit button), as the recorded app bundle defines them: `SubmitModal()` opens the `.modal-submit` dialog that the
+  page has beside its submit button, and the dialog's `button.primary` submits the form. Mirage renders no such dialog
+  itself. The image helpers of the recorded form script (`createInputElement`, `renderInlineImage`,
+  `renderErrorMessage` and the others) are there as well.
 
   **The file is stored before the record** (recorded 2026-12-24, two runs, on a basic edit form with a file column). The
   file comes with the one post of the form. A step on the row's `Update` can so read the new file, but its `Target` has no
@@ -264,6 +396,11 @@ takes its marks from the locale data (uncaptured).
   adds the class `required` to its label and nothing else. To enforce a file, an image, or a lookup that page script may
   hide, check it on the server, for example in a plug-in.
 
+- **Radio buttons in Insert mode** (recorded 2027-01-01). A choice list of a column without a default checks nothing
+  and has no empty choice: the post leaves the column out and the row holds no value. With a default, that radio is
+  checked. A two-option list always has one radio checked, so it is always posted; a required one passes with "No",
+  while a required choice list without a value stops the post in the page.
+
 - **Lookup values.** The save checks the record a changed lookup names, not the lookup's view, as recorded on a hosted
   basic form (insert and edit alike):
 
@@ -407,6 +544,11 @@ takes its marks from the locale data (uncaptured).
   choices control posts its selection as a JSON array of the selected options' metadata: the form stores the option
   values, `[]` clears the column and text that is not such an array answers 500. The control's option metadata lists
   every exported language label of an option, the site's base language first.
+- **Chosen items of a choices control.** They are shown in rising order of their values; the option list keeps its own
+  order. Shift+Tab from the search box goes to them, the arrow keys move the active item, and Delete or Backspace removes
+  it: the next item becomes active, else the one before it, and the search box gets the focus when none is left. A press
+  on an item's cross does the same, and the page gets no `click`. After a click on an item itself the keys do nothing
+  (recorded 2027-01-01 and 02 on a Bootstrap 3 and a Bootstrap 5 site, two runs each).
 - **Request validation.** Every basic and multistep form post is checked before the form handles it, every posted text
   and repeated value included; a post to a form missing from the sources is checked as a whole. A refused post
   re-renders the form with HTTP 200, saves nothing and shows "Request validation has detected potentially dangerous
@@ -443,8 +585,16 @@ takes its marks from the locale data (uncaptured).
   - With the code component style the hosted portal hosts `MscrmControls.RichTextEditorV2.RichTextEditorControlV2`
     from `/_pcfwebresource`. That bundle is platform code that no export carries, so Mirage renders its local editor
     in its place (native CKEditor when captured, otherwise the compatibility editor) and reports
-    `RICHTEXT_HOSTED_V2_CONTROL`. The compatibility toolbar wraps within the form control and shows a focus outline
-    for each formatting button during keyboard navigation.
+    `RICHTEXT_HOSTED_V2_CONTROL`. The compatibility toolbar stays within the form control and shows a focus outline
+    for each formatting button during keyboard navigation. Where the control is too narrow for one row of hosted
+    buttons (839 pixels), it shows one row, as recorded on a standard and an enhanced site at 342 pixels: the buttons
+    that fit and "More items", which opens the others in place. Whether the hosted toolbar folds again was not recorded.
+  - The configuration that the FormXml names (`configUrl`, `/WebResources/<name>`) is a Dataverse web resource, as on the
+    hosted site: Mirage reads it from the last selected Solution that carries it and serves it at
+    `/_webresource/<name>`. A web file of the same name is read only when no selected Solution has the resource.
+  - A captured CKEditor gets what the hosted `RichTextEditorControl` adds to that configuration: the shared plugins
+    together with the column's own, the placeholder, the icons of its skin and the page style. It stands in the page and
+    not in a frame, so its toolbar wraps on a narrow form, where the hosted one folds.
   - The compatibility editor stands in the page, without a frame, as recorded on a hosted site in two runs: inside
     `PcfControl_<hex>`, `<column>_Container` and `<column>_ControlView` come `#RichTextEditorControlV2`,
     `.fui-FluentProvider`, the toolbar (`role="toolbar"`, "Editor") and the text box, a
@@ -753,8 +903,11 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
 - The texts are HTML: `&amp;` in a `Confirmation` is read as `&`, and a lone `<` stays a character. A missing `ButtonLabel`
   gives **Run workflow**, and `WorkflowId` wins over another id in `Workflow` (recorded 2026-12-24, two runs).
 - The Delete link of a classic Bootstrap 5 list holds the grid's `DeleteDialog` in its `Modal`, except its `Body`, and the
-  platform's question in `Confirmation` when the action sets none (recorded 2026-12-24, two runs). The open Delete dialog of
-  such a list is not recorded.
+  platform's question in `Confirmation` when the action sets none (recorded 2026-12-24, two runs). The Delete dialog
+  itself has no question, closed or open, when neither the action nor the `DeleteDialog` sets one: its body is empty, with
+  the title **Delete** and the buttons **Delete** and **Cancel**. Blank texts in the dialog settings and no dialog
+  settings at all give the same. Deactivate posts at once, without a dialog (recorded 2027-01-01 and 02 on a Bootstrap 3
+  and a Bootstrap 5 site, two runs each, for an action without a setting about a confirmation).
 - A request with the list's signed configuration runs the list's own action, also one that draws no link, on a row that
   the visitor can read and write. A request to the service reports `EXECUTE_WORKFLOW_HOSTED_ACCESS`
   (for a refused run with the workflow and the criterion of the action),
@@ -767,6 +920,20 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   button (`close`, `data-dismiss`, `sr-only`) comes before the title, its own create and delete icons and a
   `form-horizontal` resolve form, as on a hosted site. A page control keeps the legacy grid with section dialogs, and an
   authored `{% entitylist id: ..., pp_page_control: true %}{% endentitylist %}` renders nothing, as hosted.
+  Bootstrap 3 page control lists expose `#EntityListFilterControl` to list scripts. The group labels include a hidden
+  “Filter: ” prefix and point to `textfilter_<id>` or `dropdownfilter_<id>`. Checkbox groups have no `for` attribute
+  (labels recorded 2027-01-02 on four public lists). The controls still submit the group id in `mf`.
+  In a narrow window a Bootstrap 3 page control list scrolls sideways by default. The site setting
+  `Grid/MobileView/EnableHorizontalScroll` set to `false` folds its rows (read on one hosted list). Without the setting,
+  the same list scrolled in one environment and folded in another (recorded 2027-01-02). If the hosted grid has
+  `data-mobile-view-enabled="true"`, set `observed.pageControlListMobileView: fold` for that deployment profile.
+  An explicit site setting takes precedence. Neither setting affects lookup dialogs, subgrids, other lists or Bootstrap 5.
+- **Subgrids of connections, activities and notes.** Exports often omit the relationships of these system tables. Mirage
+  adds `<table>_connections1` and `<table>_connections2` (the connection table's `record1id` and `record2id`) for a table
+  with `IsConnectionsEnabled` and for the standard tables whose reference lists them, when the sources hold the connection
+  table. A subgrid also resolves a relationship that the Dataverse table reference documents (`Account_Tasks`) and those of
+  the activity tables (`<table>_Tasks`, `<table>_Emails`). The subgrid is the ordinary one-to-many subgrid; how a hosted
+  portal renders a subgrid of connections is not recorded.
 - A basic form with geolocation (`geolocation_enabled`) draws its hidden mapping fields in its map section, the first
   section named `section_map` or ending with `section_map` (the name the form engine looks for, Learn add-geolocation):
   latitude, longitude, address line, neighbourhood with the platform default `adx_location_neighorhood`, city, county,
@@ -783,11 +950,23 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   the name of the row for its name link, `View` or `Edit` for a menu item with that text, never the `title` attribute of
   the link. The create frame has none. The frames of the form follow inside: the three closed dialogs of a subgrid, a quick
   view and a web resource, in the order of the form. A quick view without a record is `about:blank` with `tabindex="-1"`.
+- A quick view has the same frame on Bootstrap 3 (recorded 2026-12-31). There its document marks a required column with
+  `required` although it is read-only, and the description of a column is the `title` of its label.
+- The server writes a bound quick view's address with `isprofilepage` and `lang`; the platform's script gives that load
+  up and sets its own address, with an empty `entityprimarykeyname` (recorded 2027-01-01, two runs on a hosted Bootstrap
+  3 and a hosted Bootstrap 5 site). A page script that changes `src` before that loses to the record of the lookup; a
+  later `src` or a change of the lookup wins, and a removed frame loads nothing more.
 - Every frame of these dialogs is served with `src="about:blank"` and without a `title` (recorded 2026-12-24, two runs, as
   the rest of this entry). Only the details frame has `aria-hidden`, served as `"true"`. It becomes `"false"` when its
   form has loaded, not when the dialog opens, and never `"true"` again. After closing, the details and edit frames keep
   `src` and `title`, so the closed form stays in the page; the create frame gets an empty `src`. Subgrids and Bootstrap 3
   lists keep and empty the address the same way here, which is not recorded.
+- Tooltips (`data-toggle="tooltip"`, on a Bootstrap 5 site `data-bs-toggle`) start without a script of the page and open
+  on the right of their element, whatever side it asks for; popovers wait for a script of the page (recorded 2027-01-01
+  on a standard Bootstrap 3 and an enhanced Bootstrap 5 site, one reading each). On Bootstrap 5 both stand at the end of
+  the body with the recorded classes and inline styles. A popover with the side `auto` opens on the right where that side
+  has the most room; its side elsewhere, and a fixed side at the edge of the window, were not recorded.
+- Choosing a row in a lookup dialog enables **Select** and **Remove value** (recorded on the same sites).
 - A lookup dialog restores the current selection only when both record ID and table match a row of the authorized grid
   query. Selecting a row updates the control; the record changes only after a successful save.
   **New** is available when the selected view has an enabled insert action for a configured insert form on its table
@@ -828,9 +1007,11 @@ this record.` for Delete and `You don't have the appropriate permissions.` for t
   the page "Page Not Found" (recorded 2026-12-24, two runs). For a site that still serves the feeds, set
   `observed.listODataFeeds: served`.
 - A view cell with `disableSorting="1"` cannot sort: its grid header is not a sort link and the grid services ignore an
-  order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (two hosted
-  basic-form subgrids did) sets `observed.gridDisableSorting: ignored`; those headers then sort through
-  the grid service like any other column of the listed table.
+  order on it, as a live Contact form ActionCards subgrid showed. A site observed sorting such columns (three views
+  in hosted basic-form subgrids did) sets `observed.gridDisableSorting: ignored`; those headers then sort through
+  the grid service like any other column of the listed table. Not known: whether the site or the kind of view makes
+  the difference. A view of a custom table with such a column, in a subgrid of a basic form, recorded on a site with the
+  enhanced and on one with the standard data model, would show it.
 - Native subgrid quick-find visibility follows the exported FormXml flag. Native PCF fields need explicit portal
   attribute enablement and a desktop binding. Standard dataset controls can use qualified list and subgrid view
   bindings. See [code components](code-components.md) for supported bindings and fallback.
@@ -1026,6 +1207,33 @@ later one; a Rewrite page renders no tag from its copy and keeps its attached ba
   `msg=source-invalid&stepid=<step>` and then shows only the record-not-found message, whatever the page's `id` names
   (`ADVANCEDFORM_SOURCE_INVALID`). A step reached through the session whose own parameter is absent binds the page's
   `id` and renders an empty editable form when no row of its table has that id.
+- **Which row a step shows and saves.** Recorded on a standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two
+  runs each, for forms of two and three steps whose first step inserts a row:
+  - Next answers a 302 to the same page with `stepid` and `sessionid`, and the last submit one with `msg=success`. They
+    keep what the address already had and never add the row's ID, also when the first step is set to append it
+    (`adx_redirecturlappendentityidquerystring`).
+  - "Query String" edits the row whose ID is in the address of that step. Without an ID it edits the row of the **first**
+    step, at every position: not the row that the step before it showed. The letter case of the parameter name does not
+    matter.
+  - "Result From Previous Step" edits the row that its source step saved, whatever the address says.
+  - A second insert step on the table of the first step shows and updates the first step's row. On another table it makes
+    a row of its own. A first insert step ignores an ID in the address.
+  - When the first step's row is in another table than the "Query String" step, the step shows that row and can be
+    edited, but its submit answers 500 with the error page and saves nothing. This also happens when a step between them
+    made a row in the step's own table. `FORM_STEP_ROW_OF_ANOTHER_TABLE` explains the page: put the ID in the address,
+    or use "Result From Previous Step".
+  - An ID that names no row of the step's table gives an empty form control: no fields, no buttons and no message. The
+    first step has saved its row by then. On a table that the visitor has no permission for, the step shows the
+    permission message with the Previous button. For a visitor with Manage Content Snippets the wrapper of the default
+    message has the attributes that `{% editable %}` gives a missing snippet (`data-default`, `data-encoded`,
+    `data-languageContext`, `data-liquid`).
+  - Previous opens the first step with its row, and Next updates that row. An ID that was added at the second step stays in
+    the address and is used there again.
+  - A read-only last step shows the row with the Previous button only.
+  - Not recorded, so Mirage follows the rule above or keeps what it did: Previous from a third step, a step after a
+    read-only step, a second insert step without Edit Existing Record Permitted or after a first edit step (it inserts),
+    a "Result From Previous Step" step without a source step, a read-only step whose ID names no row, and what the append
+    setting does on the last step or with a redirect address.
 - The forward path rejects an already visited load step. Previous opens an earlier step and allows a new forward path
   from it. Each condition can read its named earlier step, query record, current contact, or associated contact
   record. The preceding step provides the default record.

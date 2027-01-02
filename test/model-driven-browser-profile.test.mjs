@@ -26,7 +26,7 @@ test('model-driven dev prints the browser and profile it opened', async (t) => {
     context: null,
     attached: false,
     debugPort: null,
-    profile: { kind: 'named', name: 'invented-profile', profileDirectory: null },
+    profile: { kind: 'toolkit', name: 'invented-profile', profileDirectory: null },
     close: async () => {},
   });
   const { output, restore } = captureConsoleOutput();

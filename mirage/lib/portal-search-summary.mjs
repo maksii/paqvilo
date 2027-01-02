@@ -2,7 +2,8 @@
 // registered pack's portalSearchSummary provider writes the summary text. Hosted session F3 (summary-F3.md API-05d, runs a
 // and b, anonymous and signed-in) fixes the HTTP contract this module reproduces:
 // - POST /_api/search/v1.0/summary takes a form or JSON userQuery; /summarystream takes JSON UserQuery and answers
-//   text/event-stream "data: <answer>" events, each a "Partial Message" piece of the summary.
+//   text/event-stream "data: <answer>" events: "Partial Message" pieces of the summary, then the whole answer, then
+//   "data: [DONE]" (the end recorded 2027-01-01, two runs on a standard and on an enhanced site).
 // - The answer keys are Summary, SummaryTitle, SearchTitle, ErrorMessage, ResponseStatus { Code, Message }, Citations,
 //   CitationTitleMapping and Chunks; a citation is [[n]](url) in the summary and Citations maps "[n]" to the url.
 // - Nothing found: 200 with ErrorMessage and "No relevant chunks found in dataverse."; sources but no summary: 200 with
@@ -16,6 +17,7 @@
 //   observed.searchUnpublishedPages as the search results do. The request filters (X-Requested-With, token) are the
 //   server's (server.mjs portalAiRequestRefused).
 import { packHandlerAnswer } from './pack-handler-answer.mjs';
+import { pageText } from './page-text.mjs';
 import { portalSearch } from './portal-search.mjs';
 import { MAX_QUERY_LENGTH } from './portal-search-query.mjs';
 
@@ -84,62 +86,6 @@ export async function readSummaryQuery(req, rawBody) {
     throw fail(`A search summary userQuery is at most ${MAX_QUERY_LENGTH} characters.`);
   return query;
 }
-
-const LIQUID_DELIMITERS = [
-  ['{%', '%}'],
-  ['{{', '}}'],
-];
-// The end of the Liquid tag or output that opens at `at` (after its nearest closing delimiter), or -1. `missing` holds
-// the closing delimiters absent from the text after an earlier position, so later openings skip the search.
-function liquidEnd(text, at, missing) {
-  for (const [open, close] of LIQUID_DELIMITERS) {
-    if (!text.startsWith(open, at) || missing.has(close)) continue;
-    const end = text.indexOf(close, at + open.length);
-    if (end !== -1) return end + close.length;
-    missing.add(close);
-  }
-  return -1;
-}
-// Each Liquid tag ({% %}) and output ({{ }}) as a space, ended by its nearest closing delimiter; an opening that is never
-// closed stays as text. A linear scan: each position is searched at most once per delimiter.
-function withoutLiquid(text) {
-  const missing = new Set();
-  let result = '';
-  let emitted = 0;
-  let at = text.indexOf('{');
-  while (at !== -1) {
-    const end = liquidEnd(text, at, missing);
-    if (end === -1) {
-      at = text.indexOf('{', at + 1);
-      continue;
-    }
-    result += `${text.slice(emitted, at)} `;
-    emitted = end;
-    at = text.indexOf('{', end);
-  }
-  return result + text.slice(emitted);
-}
-// Each markup tag (a < through the next >) as a space; a < with no > after it stays as text.
-function withoutTags(text) {
-  let result = '';
-  let emitted = 0;
-  let at = text.indexOf('<');
-  while (at !== -1) {
-    const end = text.indexOf('>', at + 1);
-    if (end === -1) break;
-    result += `${text.slice(emitted, at)} `;
-    emitted = end + 1;
-    at = text.indexOf('<', emitted);
-  }
-  return result + text.slice(emitted);
-}
-
-// The page copy as text: markup, Liquid tags and outputs removed, whitespace collapsed.
-const pageText = (html) =>
-  withoutTags(withoutLiquid(String(html ?? '')).replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, ' '))
-    .replaceAll('&nbsp;', ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
 
 // The citation URL when it is a same-origin page the visitor may open, else null. `found` marks a web page the search
 // found (its publishing state follows observed.searchUnpublishedPages), not the page that shows an article.
@@ -253,22 +199,26 @@ function summaryPieces(summary) {
 
 /**
  * The summarystream body of an answer: "data: <JSON>" events. A summary is sent in word pieces as "Partial Message"
- * events, the first carrying the titles; another answer is one event. Only the opening partial events were captured
- * (the capture was cut at 3,000 characters), so the stream ends after the last piece.
+ * events, the first carrying the titles, then as the whole answer. Another answer is one event with its error message as
+ * the summary. "data: [DONE]" ends the stream. `titledSources`: the summary's sources on a standard site, whose stream maps
+ * each citation to its page title; an enhanced site maps it to the address again (recorded 2027-01-01, two runs each).
  */
-export function summaryStreamEvents(value) {
-  if (typeof value.Summary !== 'string' || !value.Summary) return `data: ${JSON.stringify(value)}\n\n`;
-  const pieces = summaryPieces(value.Summary);
-  return pieces
-    .map((piece, index) =>
-      JSON.stringify({
-        ...answer({
-          Summary: piece,
-          ResponseStatus: { Code: 200, Message: 'Partial Message' },
-        }),
-        ...(index ? { SummaryTitle: null, SearchTitle: null } : {}),
-      }),
-    )
+export function summaryStreamEvents(value, titledSources = null) {
+  const pieces = value.Summary ? summaryPieces(value.Summary) : [];
+  const partial = pieces.map((piece, index) => ({
+    ...answer({ Summary: piece, ResponseStatus: { Code: 200, Message: 'Partial Message' } }),
+    ...(index ? { SummaryTitle: null, SearchTitle: null } : {}),
+  }));
+  const last = { ...value, Summary: value.Summary || value.ErrorMessage };
+  if (titledSources && value.Citations) {
+    const titles = new Map(titledSources.map(({ url, title }) => [url, title]));
+    last.CitationTitleMapping = Object.fromEntries(
+      Object.entries(value.Citations).map(([label, url]) => [label, titles.get(url)]),
+    );
+  }
+  return [...partial, last]
+    .map((event) => JSON.stringify(event))
+    .concat('[DONE]')
     .map((event) => `data: ${event}\n\n`)
     .join('');
 }

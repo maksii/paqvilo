@@ -366,3 +366,70 @@ test('an aggregate counts the combinations of the permission paths without joini
   for (const lane of LANES)
     assert.throws(() => store.fetchXml(count, visitor, lane), /AggregateQueryRecordLimit exceeded/);
 });
+
+// @test-kind contract: the bound on joined rows is Mirage's own and protects the memory of a read; whether a visitor may read a joined row is a yes or no that holds no rows
+test('the permission path of a joined table counts no rows towards the join limit', (t) => {
+  const FIRMS = 2,
+    ROLES = 30,
+    PRODUCTS = 20;
+  const lookup = (logical_name, n) => ({ id: guid(n), logical_name });
+  const many = (length, row) => Array.from({ length }, (_, n) => row(n));
+  const grant = { roles: ['Member'], operations: ['read'] };
+  const below = (id, parentPermissionId, relationship) => ({
+    ...grant,
+    id,
+    entity: id,
+    scope: 'parent',
+    parentPermissionId,
+    relationship,
+  });
+  const names = ['contact', 'x_firm', 'x_role', 'x_product', 'x_order'];
+  // The visitor has the last role of firm 0 and none of firm 1; products and orders alternate between the firms.
+  const store = new DataStore({
+    state: {
+      mappings: Object.fromEntries(
+        names.map((name) => [name, { entitySet: `${name}s`, idColumn: `${name}id`, nameColumn: 'x_name' }]),
+      ),
+      tables: {
+        contact: [{ contactid: guid(1) }],
+        x_firm: many(FIRMS, (n) => ({ x_firmid: guid(100 + n) })),
+        x_role: many(FIRMS * ROLES, (n) => ({
+          x_roleid: guid(200 + n),
+          x_firm: lookup('x_firm', 100 + Math.floor(n / ROLES)),
+          x_person: lookup('contact', n === ROLES - 1 ? 1 : 2),
+        })),
+        x_product: many(PRODUCTS, (n) => ({
+          x_productid: guid(1000 + n),
+          x_name: `P${n}`,
+          x_firm: lookup('x_firm', 100 + (n % FIRMS)),
+        })),
+        x_order: many(4, (n) => ({
+          x_orderid: guid(2000 + n),
+          x_name: `O${n}`,
+          x_product: lookup('x_product', 1000 + n),
+        })),
+      },
+      permissions: [
+        { ...grant, id: 'x_role', entity: 'x_role', scope: 'contact', field: 'x_person' },
+        below('x_firm', 'x_role', { entity: 'x_role', from: 'x_firmid', to: 'x_firm', many: true }),
+        below('x_product', 'x_firm', { entity: 'x_firm', from: 'x_firm', to: 'x_firmid', many: false }),
+        { ...grant, id: 'x_order', entity: 'x_order', scope: 'global' },
+      ],
+      // Each of the four orders joins one product.
+      settings: { permissionMode: 'enforce', fetchJoinRowLimit: 4 },
+    },
+  });
+  t.after(() => store.close());
+  const query =
+    '<fetch><entity name="x_order"><attribute name="x_name"/><order attribute="x_name"/>' +
+    '<link-entity name="x_product" from="x_productid" to="x_product" link-type="outer" alias="p"><attribute name="x_name"/></link-entity></entity></fetch>';
+  assert.deepEqual(
+    store.fetchXml(query, visitor, LANES[0]).entities.map((row) => [row.x_name, row['p.x_name'] ?? null]),
+    [
+      ['O0', 'P0'],
+      ['O1', null],
+      ['O2', 'P2'],
+      ['O3', null],
+    ],
+  );
+});

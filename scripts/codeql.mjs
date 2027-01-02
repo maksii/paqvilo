@@ -61,8 +61,8 @@ const LARGE_LANGUAGE = 'javascript-typescript';
 // projects. No other database is created while one of these is: its extractor could read such a file half written.
 const SOURCE_WRITERS = new Set(['csharp']);
 
-/** The run folders this script creates in .paqvilo/ci/codeql-runs, and the script a process that owns one runs. */
-export const CODEQL_RUNS = { prefix: 'run-', scripts: ['codeql.mjs'] };
+/** The run folders this script creates in .paqvilo/ci/codeql-runs. */
+export const CODEQL_RUNS = { prefix: 'run-' };
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const literalPattern = (text) => text.replace(/[.+?^${}()|[\]\\]/g, String.raw`\$&`);
@@ -768,7 +768,6 @@ export async function codeqlGate({
   platform = process.platform,
   log = console.log,
   report = console.error,
-  owners = {},
   cpus = availableParallelism(),
 } = {}) {
   const threads = codeqlResource(env, 'PAQ_CODEQL_THREADS', -2147483647, 0);
@@ -788,8 +787,8 @@ export async function codeqlGate({
     throw new Error('CodeQL run state must remain inside its checkout CI directory.');
   // The folder of a scan stays when the scan ends, for inspection: its report, SARIF files, databases and exported
   // source. A scan first removes the folders of the scans of this checkout that have ended, so one stays; the folder
-  // of a scan that still runs is left alone (`owners` goes to work-folders.mjs).
-  await sweepWorkFolders(parent, CODEQL_RUNS, { report: (text) => log(`[codeql] ${text}`), ...owners });
+  // of a scan that still runs is left alone (work-folders.mjs).
+  sweepWorkFolders(parent, CODEQL_RUNS, { report: (text) => log(`[codeql] ${text}`) });
   const work = createWorkFolder(parent, CODEQL_RUNS.prefix);
   const source = path.join(work, 'source');
   fs.mkdirSync(source, { recursive: true });

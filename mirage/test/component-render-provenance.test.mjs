@@ -720,11 +720,7 @@ test('a form, a list and the poll and ad placements of a Page.aspx rewrite page 
 });
 
 test('an observed chart placeholder names the chart and the view it shows', async () => {
-  const { renderer, portal } = await exampleRuntime({
-    editPortal: (portal) => {
-      portal.observed = { ...portal.observed, liquidServiceTags: 'observed' };
-    },
-  });
+  const { renderer, portal } = await exampleRuntime();
   const page = portal.pages.find((item) => item.url === '/extended/');
   const view = 'a4200000-0000-4000-8000-000000000504';
   const result = await renderer.renderStringWithProvenance(

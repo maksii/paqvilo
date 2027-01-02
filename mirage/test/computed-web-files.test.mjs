@@ -86,6 +86,7 @@ test('a pages module returns the bytes of a web file, and a source edit changes 
   const theme = await fetch(app.url + '/theme.css');
   assert.match(theme.headers.get('content-type'), /^text\/css/);
   assert.equal(await theme.text(), '.contoso { color: teal }');
+  assert.equal(theme.headers.get('last-modified'), null, 'computed bytes have no file that tells their date');
   const dot = await fetch(app.url + '/dot.gif');
   assert.match(dot.headers.get('content-type'), /^image\/gif/);
   assert.equal(Buffer.from(await dot.arrayBuffer()).toString('base64'), 'R0lGODlhAQABAAAAACw=');

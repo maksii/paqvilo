@@ -36,3 +36,23 @@ export const COMPONENT_KINDS = Object.freeze({
 export const COMPONENT_TYPE_OF_KIND = Object.freeze(
   Object.fromEntries(Object.entries(COMPONENT_KINDS).map(([type, kind]) => [kind, Number(type)])),
 );
+
+/** The name of the field that holds a record's own id, without its adx_ or mspp_ prefix. */
+export const componentIdField = (kind) => {
+  if (kind === 'basicform') return 'entityformid';
+  if (kind === 'advancedform') return 'webformid';
+  if (kind === 'list') return 'entitylistid';
+  if (kind === 'tablepermission') return 'entitypermissionid';
+  if (kind === 'advancedformstep') return 'webformstepid';
+  if (kind === 'basicformmetadata') return 'entityformmetadataid';
+  if (kind === 'advancedformmetadata') return 'webformmetadataid';
+  return `${kind}id`;
+};
+
+/** A field or table name without the prefix of its data model. */
+export const unprefixedField = (key) => key.replace(/^(?:adx|mspp)_/, '');
+
+const kindsByTable = new Map(Object.values(COMPONENT_KINDS).map((kind) => [componentIdField(kind).slice(0, -2), kind]));
+
+/** The PAC record kind of a table, by its unprefixed name (`entityform` is `basicform`) or by the kind itself. */
+export const kindOfTable = (table) => kindsByTable.get(table) ?? table;

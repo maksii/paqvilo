@@ -1001,12 +1001,15 @@
     filterPanel?.querySelector('.btn-entitylist-filter-submit')?.addEventListener('click', (event) => {
       event.preventDefault();
       const query = new URLSearchParams();
-      for (const input of filterPanel.querySelectorAll('input[name], select[name]'))
-        if (input.type === 'checkbox' || input.type === 'radio' ? input.checked : input.value.trim())
-          query.append(
-            input.name,
-            input.type === 'checkbox' || input.type === 'radio' ? input.value : input.value.trim(),
-          );
+      for (const input of filterPanel.querySelectorAll('input[name], select[name]')) {
+        if (input.type === 'checkbox' || input.type === 'radio') {
+          if (input.checked) query.append(input.name, input.value);
+        } else {
+          // A date range shares one name. Keep the empty lower bound so the upper date stays second.
+          const value = input.value.trim();
+          if (value || input.hasAttribute('dp-id')) query.append(input.name, value);
+        }
+      }
       metaFilter = query.toString();
       void restart();
     });

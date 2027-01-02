@@ -150,6 +150,85 @@ for (const [host, options] of [
     );
   });
 
+const clr = { mode: 'clr' },
+  clrCase = { mode: 'placeholder', cases: [{ when: "x_name eq 'Order'", mode: 'clr' }] };
+const assemblyFile = (root) => path.join(root, 'solution/PluginAssemblies/Contoso.Orders/Contoso.Orders.dll');
+const preparationFailures = async (app) =>
+  (await notesOf(app, 'PLUGIN_CLR_PREPARATION_FAILED')).map((note) => [note.stepId, note.message]);
+// A trusted descriptor of the step whose assembly file does not exist, so preparing it fails.
+const unreadable = (root) => ({
+  trust: 'execute-local-assembly',
+  root,
+  assembly: 'Contoso.Missing.dll',
+  typeName: 'Contoso.Orders.Stamp',
+  sdkRoot: root,
+  sdkAssembly: 'Contoso.Sdk.dll',
+  cacheRoot: path.join(root, 'cache'),
+  timeoutMs: 1000,
+  context: { initiatingUserId: STEP, organizationId: STEP, businessUnitId: STEP },
+  serviceProfile: { userId: STEP, evidence: 'Invented', grants: [] },
+});
+
+for (const [host, options] of [
+  ['portal', {}],
+  ['standalone', { runtime: { kind: 'dataverse-api' }, dataverse: { enabled: true, port: 0 }, sourceDir: undefined }],
+]) {
+  test(`a ${host} start reports no step of an uploaded assembly that a setting or a saved choice runs in clr`, async (t) => {
+    const { root, start: startWith } = await operationFixture(t);
+    const start = (settings) => startWith({ ...options, ...settings });
+    const packs = [contoso()];
+    for (const entry of [clr, clrCase]) {
+      const app = await start({ packs, operations: { [step]: entry } });
+      const { mode, clrAvailable } = await item(app, step);
+      assert.deepEqual([mode, clrAvailable], [entry.mode, true]);
+      assert.deepEqual(await preparationFailures(app), []);
+      if (host === 'portal') {
+        await app.reload();
+        assert.deepEqual(await preparationFailures(app), [], 'after a reload of the sources');
+      }
+      await app.close();
+    }
+    const stateFile = path.join(root, 'state.json');
+    const app = await start({ packs, stateFile });
+    assert.equal((await app.call('/operations/' + encodeURIComponent(step), 'PATCH', clr)).status, 200);
+    await app.close();
+    const again = await start({ packs, stateFile, initial: undefined });
+    assert.equal(await again.mode(step), 'clr');
+    assert.deepEqual(await preparationFailures(again), [], 'on the kept state');
+    await again.close();
+    // The same choice without the assembly is reported, once.
+    await fs.rm(assemblyFile(root));
+    const without = await start({ packs, stateFile, initial: undefined });
+    assert.equal((await item(without, step)).clrAvailable, false);
+    assert.deepEqual(await preparationFailures(without), [[STEP, 'No exact trusted descriptor']]);
+  });
+
+  test(`a ${host} start names a clr step whose assembly is missing, and prepares a trusted descriptor once`, async (t) => {
+    const { root, start: startWith } = await operationFixture(t);
+    const start = (settings) => startWith({ ...options, ...settings });
+    const described = await start({
+      packs: [contoso({ pluginRuntimes: { [STEP]: unreadable(root) } })],
+      operations: { [step]: clr },
+    });
+    const failures = await preparationFailures(described);
+    assert.equal(failures.length, 1, 'the descriptor is used at the start, and tried once');
+    assert.equal(failures[0][0], STEP);
+    assert.doesNotMatch(failures[0][1], /No exact trusted descriptor/);
+    await described.close();
+    await fs.rm(assemblyFile(root));
+    const refused = [clr, clrCase].map((entry) => ({ operations: { [step]: entry } }));
+    if (host === 'portal') refused.push({ startupProfile: profile({ operations: { [step]: clr } }) });
+    for (const settings of refused)
+      await assert.rejects(start({ packs: [contoso()], ...settings }), {
+        status: 409,
+        message: /No explicitly trusted CLR descriptor/,
+      });
+    const app = await start({ packs: [contoso({ operationDefaults: { [step]: clr } })] });
+    assert.equal(await app.mode(step), 'placeholder');
+    assert.equal((await notesOf(app, 'OPERATION_DEFAULT_UNAVAILABLE')).length, 1);
+  });
+}
+
 test('preflight reports the modes the runtime would start with', async (t) => {
   const { root } = await operationFixture(t);
   const report = await preflight({

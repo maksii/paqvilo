@@ -493,6 +493,7 @@ test('exported account, contact (many-to-many) and parent grants resolve through
   }
 });
 
+// @test-kind contract: a mapping of a data pack or the project stays beside a Solution, whose statement of another entity set is refused and whose guess gives way (mirage/docs/data-packs.md, "The primary key of a table")
 test("configured mappings keep the Solution's relationships and primary name unless they declare their own", async () => {
   const root = await makeTemporaryDirectory(join(tmpdir(), 'pp-solution-configured-'));
   try {
@@ -503,19 +504,27 @@ test("configured mappings keep the Solution's relationships and primary name unl
     );
     const metadata = await importSolutionData([file]);
     const solutionChild = metadata.mappings.sample_child;
-    const resolved = applySolutionData(
-      {
-        mappings: {
-          // A data pack's mapping: entity set and id only.
-          sample_child: { entitySet: 'children', idColumn: 'sample_childid' },
-          // A mapping that declares its relationships keeps them.
-          sample_parent: { entitySet: 'parents', idColumn: 'sample_parentid', relationships: {} },
+    const resolve = (childSet, solution = metadata) =>
+      applySolutionData(
+        {
+          mappings: {
+            // A data pack's mapping: entity set and id only.
+            sample_child: { entitySet: childSet, idColumn: 'sample_childid' },
+            // A mapping that declares its relationships keeps them.
+            sample_parent: { entitySet: 'sample_parents', idColumn: 'sample_parentid', relationships: {} },
+          },
+          tables: {},
         },
-        tables: {},
-      },
-      metadata,
-    );
-    assert.equal(resolved.mappings.sample_child.entitySet, 'children');
+        solution,
+      );
+    assert.throws(() => resolve('children'), {
+      code: 'DATASET_ENTITY_SET_CONFLICT',
+      message: /'children', and the Solution metadata states 'sample_childs'/,
+    });
+    const guessed = structuredClone(metadata);
+    guessed.mappings.sample_child.entitySetSource = 'solution-collection-name';
+    assert.equal(resolve('children', guessed).mappings.sample_child.entitySet, 'children');
+    const resolved = resolve('sample_childs');
     assert.deepEqual(resolved.mappings.sample_child.relationships, solutionChild.relationships);
     assert.ok(Object.keys(resolved.mappings.sample_child.relationships).length > 0);
     assert.equal(resolved.mappings.sample_child.nameColumn, solutionChild.nameColumn);

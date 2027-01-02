@@ -1,12 +1,9 @@
 // @test-kind contract: the rows of a Solution source have the column ismanaged as the rows of an import do (mirage/docs/dataverse-api.md)
 // Every component row that a Solution source defines says whether a managed Solution has it. Invented schema and ids only.
 import assert from 'node:assert/strict';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import test from 'node:test';
 import { zipOf } from '../lib/zip-writer.mjs';
 import { id, organization, withSolution } from './support/solution-organization.mjs';
-import { readStateFile } from '../lib/state-storage.mjs';
 
 const [FORM, VIEW, SCRIPT, APP, MAP, PROCESS] = ['d1', 'd2', 'd3', 'd4', 'd5', 'd6'].map(id);
 const [ASSEMBLY, TYPE, STEP, RULE] = ['d7', 'd8', 'd9', 'da'].map(id);
@@ -193,41 +190,4 @@ test('a value that only the parameters of an import name leaves the row managed'
     (await read('connectionreferences?$select=connectionid,ismanaged')).map((row) => [row.connectionid, row.ismanaged]),
     [['invented', true]],
   );
-});
-
-// @test-kind compatibility: a state file of an earlier version has no ismanaged on the rows of its sources
-test('a state without the column gets it, keeps what a person changed and counts nothing as changed', async (t) => {
-  const source = solution();
-  const org = await organization(t, [source], { stateFile: true });
-  await change(org);
-  await org.sim.close();
-  const file = path.join(org.dir, 'state/state.json');
-  const state = await readStateFile(file);
-  const withoutMark = (value) => {
-    if (value === null || typeof value !== 'object') return value;
-    if (Array.isArray(value)) return value.map(withoutMark);
-    return Object.fromEntries(
-      Object.entries(value)
-        .filter(([name]) => name !== 'ismanaged')
-        .map(([name, part]) => [name, withoutMark(part)]),
-    );
-  };
-  state.tables = Object.fromEntries(
-    Object.entries(state.tables).map(([table, rows]) => [table, table === 'solution' ? rows : withoutMark(rows)]),
-  );
-  await fs.writeFile(file, JSON.stringify(state));
-
-  const again = await organization(t, [source], { dir: org.dir, stateFile: true });
-  assert.deepEqual(await found(again, false), ALL);
-  await assertChanged(again, 'after a start with the earlier state');
-  for (const table of ['systemform', 'savedquery', 'webresource', 'appmodule', 'sitemap'])
-    assert.deepEqual(
-      again.sim.store.tableRows(table).map((row) => row.__simVersion),
-      state.tables[table].map((row) => row.__simVersion),
-      `${table}: no new version`,
-    );
-  await again.sim.reload();
-  const refreshed = again.sim.state().diagnostics.findLast((entry) => entry.code === 'SOURCE_EXTENSIONS_REFRESHED');
-  assert.deepEqual(refreshed?.changes ?? {}, {});
-  await assertChanged(again, 'after a reload');
 });

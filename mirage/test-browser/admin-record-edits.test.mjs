@@ -191,7 +191,10 @@ test('Back defers linked editors before and during a contested save and never op
   await link('blair');
   await page.locator('#editor-cancel').click();
   await link('alex');
-  const draft = { ...original, fullname: 'My draft' };
+  // The draft starts from what the editor shows: it also holds the version, and an omitted field is refused.
+  const shown = JSON.parse(await page.locator('#editor-json').inputValue());
+  assert.equal(shown.contactid, 'alex');
+  const draft = { ...shown, fullname: 'My draft' };
   await page.locator('#editor-json').fill(JSON.stringify(draft));
   const back = async (id) => {
     await page.goBack();
@@ -243,7 +246,7 @@ test('lookup bindings and default status changes protect the stored fields they 
   const changed = { ownerid: 'another', statuscode: 8 };
   assert.equal((await mutate('PATCH', changed)).status(), 200);
   const saved = await read();
-  assert.equal(saved.versionnumber, 1);
+  assert.ok(saved.versionnumber > a.versionnumber, `${saved.versionnumber} follows ${a.versionnumber}`);
   await submit(page, { ...a, 'ownerid@odata.bind': null, statecode: 1, notes: 'Keep' });
   assert.deepEqual(await read(), saved);
   assert.equal(saved.ownerid, changed.ownerid);

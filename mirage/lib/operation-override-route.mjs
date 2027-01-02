@@ -1,5 +1,7 @@
 import { validateOperationOverrides, withField } from './operation-catalogue.mjs';
-import { operationKeyProblem, shownOperationKey } from './operation-keys.mjs';
+import { CASE_MESSAGES, casesOf, operationKeyProblem, shownOperationKey } from './operation-keys.mjs';
+import { compileFilter } from './odata-query.mjs';
+import { isStepName, stepIdOf } from './plugin-step-names.mjs';
 
 // Why an operation cannot be configured at all, or null.
 const unconfigurable = (item) => {
@@ -25,9 +27,41 @@ function unavailableMode(item, value) {
   return null;
 }
 
+// Why the cases of a step cannot run, or null: its message names no single record, a condition cannot be read, or a mode of
+// one of them is not available.
+function unavailableCases(item, cases, clock) {
+  if (cases.length && !CASE_MESSAGES.has(String(item.message ?? '').toLowerCase()))
+    return 'cases apply to steps on Create, Update, Delete, CreateMultiple and UpdateMultiple.';
+  for (const [index, entry] of cases.entries()) {
+    const unavailable = unavailableMode(item, entry) ?? conditionProblem(entry.when, clock);
+    if (unavailable) return `cases[${index}]: ${unavailable}`;
+  }
+  return null;
+}
+
+function conditionProblem(when, clock) {
+  if (when === undefined) return null;
+  const now = clock.now();
+  try {
+    compileFilter(when, now);
+    return null;
+  } catch (error) {
+    return `when cannot be read: ${error.message}`;
+  }
+}
+
+// A step can be named by type, message and table too; its item has the key under which a choice is stored.
+function itemOf(items, key, fail) {
+  const name = key.startsWith('plugin-step:') ? key.slice('plugin-step:'.length) : null;
+  if (!isStepName(name)) return items.find((item) => item.key === key);
+  const steps = items.filter((item) => item.kind === 'plugin-step');
+  const id = stepIdOf(name, steps, fail);
+  return steps.find((item) => item.id === id);
+}
+
 // The configurable operation `key` names in the current source exports: unknown answers 404, unconfigurable 409.
 function configurableItem(items, key, fail) {
-  const item = items.find((item) => item.key === key);
+  const item = itemOf(items, key, fail);
   if (!item) {
     const problem = operationKeyProblem(key);
     if (problem) throw fail(`Invalid operation key '${shownOperationKey(key)}': it ${problem}`, 404);
@@ -39,21 +73,27 @@ function configurableItem(items, key, fail) {
 }
 
 // An invalid override answers 400, a mode the operation cannot run 409.
-function checkValue(item, key, value, fail) {
+function checkValue(item, key, value, { fail, clock }) {
   validateOperationOverrides({ [key]: value }, { pluginStep: item.kind === 'plugin-step' ? item : undefined });
-  const unavailable = unavailableMode(item, value);
+  const unavailable = unavailableMode(item, value) ?? unavailableCases(item, casesOf(value), clock);
   if (unavailable) throw fail(unavailable, 409);
 }
 
 /**
  * The `operations` map of PATCH /_sim/api/config on both hosts replaces every override: each entry is refused exactly as
- * PATCH /_sim/api/operations/<key> refuses it, before the host applies the map. `at` names the setting a map comes from.
+ * PATCH /_sim/api/operations/<key> refuses it, before the host applies the map. `at` names the setting a map comes from;
+ * `clock` is the store's.
  */
-export function checkOperationOverrides(overrides, operations, fail, { at } = {}) {
+export function checkOperationOverrides(overrides, operations, fail, { at, clock }) {
   validateOperationOverrides(overrides, { at });
   const items = operations();
   for (const [key, value] of Object.entries(overrides ?? {}))
-    withField(at && `${at}.${key}`, () => checkValue(configurableItem(items, key, fail), key, value, fail));
+    withField(at && `${at}.${key}`, () => {
+      const item = configurableItem(items, key, fail);
+      // This map is stored as it is, so it needs the keys themselves.
+      if (item.key !== key) throw fail(`Use the key ${item.key} of this step here.`, 400);
+      checkValue(item, key, value, { fail, clock });
+    });
 }
 
 // Applies `changes` (key to override, null to reset) through the host: `apply(next, commit)` gets the whole next override
@@ -85,9 +125,9 @@ export async function changeOperationOverride({ key, method, readBody, operation
   let value = null;
   if (method !== 'DELETE') {
     value = await readBody();
-    checkValue(item, key, value, fail);
+    checkValue(item, key, value, { fail, clock: host.store.clock });
   }
-  await applyChanges(new Map([[key, value]]), host);
+  await applyChanges(new Map([[item.key, value]]), host);
   return { items: operations() };
 }
 
@@ -138,8 +178,8 @@ export async function changeOperationOverrides({ readBody, operations, fail, ...
     : { changes: new Map(), skipped: [] };
   for (const [key, value] of Object.entries(patch.operations ?? {})) {
     const item = configurableItem(items, key, fail);
-    if (value !== null) checkValue(item, key, value, fail);
-    changes.set(key, value);
+    if (value !== null) checkValue(item, key, value, { fail, clock: host.store.clock });
+    changes.set(item.key, value);
   }
   host.store.companionScope?.assertWritable('operations', [...changes.keys()]);
   if (changes.size) await applyChanges(changes, host);

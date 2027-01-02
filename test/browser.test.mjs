@@ -293,7 +293,7 @@ test('Edge normal storage fails early with actionable attachment options without
     );
   }
   assert.doesNotThrow(() => validateBrowserProfile({ kind: 'attached', channel: 'msedge' }));
-  assert.doesNotThrow(() => validateBrowserProfile({ kind: 'named', channel: 'msedge' }));
+  assert.doesNotThrow(() => validateBrowserProfile({ kind: 'toolkit', channel: 'msedge' }));
   assert.deepEqual(
     defaultEdgeDataDirs({ platform: 'linux', home: '/home/test', env: { XDG_CONFIG_HOME: '/custom' } }),
     ['microsoft-edge', 'microsoft-edge-beta', 'microsoft-edge-dev'].map((name) => path.join('/custom', name)),

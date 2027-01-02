@@ -3,6 +3,7 @@
 // writes source files or recompiles a portal inside a database transaction.
 import { isDeepStrictEqual } from 'node:util';
 import { DataError } from './data-error.mjs';
+import { withRowVersion } from './dataverse-changes.mjs';
 import { copyPlainGraph } from './state-clone.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
 
@@ -59,15 +60,14 @@ function materializeRow(state, table, preserve, previous, source) {
     row.__simVersion = state.rowVersion;
     if (before.versionnumber !== undefined) row.versionnumber = state.rowVersion;
   }
-  return row;
+  return before ? row : withRowVersion({ state }, row);
 }
 
 /**
  * Whether this projection stored the column in a mapping, copies of a Solution's columns included: `projected` marks it, and
- * the next projection derives it again. Earlier versions stored columns without the mark that they had read back.
+ * the next projection derives it again.
  */
-export const isProjectedColumn = (field) =>
-  field?.projected === true || (field?.sourceOriginVerified === false && !field.columnMetadata);
+export const isProjectedColumn = (field) => field?.projected === true;
 /** The columns of a mapping's fields that a data pack or the metadata API declares. */
 export const declaredColumns = (fields) =>
   Object.fromEntries(Object.entries(fields ?? {}).filter(([, field]) => !isProjectedColumn(field)));
@@ -86,7 +86,7 @@ const metadataNames = (table, previous) =>
 
 /**
  * The mapping of a table that the site has and the runtime fills: one that a Solution or the user declares stays as it is.
- * A lookup that no relationship covers gets the platform's, also in a state of an earlier version.
+ * A lookup that no relationship of it covers gets the platform's.
  */
 function declareTable(state, entity, table) {
   state.mappings[entity] ??= {

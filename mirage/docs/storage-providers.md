@@ -24,7 +24,7 @@ whose `id` is the configured id) and the operations it declares:
 | Member                                                                             | Semantics                                                                                                                                                                                                                        |
 | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `put(key, body, { contentType, metadata, ifMatch, ifNoneMatch, blockId, signal })` | `body` is a Buffer or an AsyncIterable of Buffers. Atomic; returns `{ key, size, sha256, etag, version, lastModified, contentType, metadata }`. With `blockId` it stages a block.                                                |
-| `commit(key, blockIds, options)`                                                   | Assembles staged blocks in the listed order (a block may repeat) and publishes them like `put`.                                                                                                                                  |
+| `commit(key, blockIds, options)`                                                   | Assembles staged blocks in the listed order (a block may repeat) and publishes them like `put`. The other staged blocks of the key are dropped.                                                                                  |
 | `get(key, { range: { start, end }, ifNoneMatch, signal })`                         | Metadata plus `body` (AsyncIterable); `end` is inclusive. A matching `ifNoneMatch` answers `notModified: true`, `body: null`.                                                                                                    |
 | `head(key)`                                                                        | Metadata, or `null`.                                                                                                                                                                                                             |
 | `delete(key, { ifMatch })`                                                         | Idempotent; returns whether the object existed.                                                                                                                                                                                  |
@@ -61,7 +61,7 @@ always go through it.
 Uploads stream to `tmp/` while hashing and are renamed into place; the index is written to a synced temporary file and
 renamed. Blocks stage under `staging/`; deleting a key also discards its staged blocks, committed object or not. Every
 path derives from digests or generated ids and is checked against the root; objects are opened with `O_NOFOLLOW` where
-available. Unreferenced bytes are removed when their last key goes; `compact()` removes leftovers. SAS URLs are
+available. Unreferenced bytes are removed when their last key goes; `compact()` removes leftovers, by the whole names that this storage gives. SAS URLs are
 HMAC-SHA256 signed with a per-process secret under `/_sas/storage/<id>/`. Its preflight is ready once the root opens.
 
 The in-memory provider loses its bytes on restart. A runtime without a state directory (`dry-run`, or no state file)
@@ -99,7 +99,10 @@ install option, else `api.providers.storage`; both hosts pass one.
 | Note and attachment bodies (`annotations`)                 | `annotations/<rowId>/<n>`, `n` grows per body | the row with a null body, its `filename`, `mimetype`, `filesize` and `__blobkey` |
 
 - **Writes.** Uploads (`PATCH`, chunked, block messages, SAS) stage blocks in the provider and commit them, so a block
-  upload is never joined in memory. Image values and note bodies on record writes are put in a `beforeWrite` hook; only
+  upload is never joined in memory. After a refused commit the upload keeps all its blocks, with a provider and without one,
+  also the ones that the commit did not name: send only the block to correct, and commit again. The sweep leaves them while
+  the upload is open. A commit that leaves out staged blocks copies these to `<key>-rest` in the provider first, because
+  `commit` drops them; that object goes when the upload is stored. Image values and note bodies on record writes are put in a `beforeWrite` hook; only
   canonical base64 moves. `MaxUploadFileSize` is checked first.
 - **Reads.** Downloads, ranges and `DownloadBlock` read from the provider. A response that selects an image or note body
   reads it in the `project` hook, so Web API and SOAP answers are unchanged; `__blobkey` never appears in a response.
@@ -212,12 +215,12 @@ The routes of [Use Web API to upload files to Azure Blob Storage](https://learn.
 answer locally (`lib/portal-file-api.mjs`); a `live` runtime forwards them with the rest of `/_api`. Bytes go to route
 `portalCloudAttachments` as `<container>/<annotationid>/<file name>` (lower case).
 
-| Route                                                                 | Answer                                                                |
-| --------------------------------------------------------------------- | --------------------------------------------------------------------- |
-| `POST /_api/file/InitializeUpload/<table>(<id>)/blob`                 | 200 with the upload ID as JSON by default or bare text in hosted mode |
-| `PUT /_api/file/UploadBlock/blob?offset=&fileSize=&chunkSize=&token=` | 204; the chunk is staged, and the file is committed once complete     |
-| `GET /_api/file/download/annotation(<id>)/blob/$value`                | 302 to a short-lived read URL; 200 with the bytes when SAS is off     |
-| `DELETE /_api/file/delete/annotation(<id>)/blob/$value`               | 204; the note and its file are deleted                                |
+| Route                                                                 | Answer                                                            |
+| --------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `POST /_api/file/InitializeUpload/<table>(<id>)/blob`                 | 200 with the upload ID as bare text                               |
+| `PUT /_api/file/UploadBlock/blob?offset=&fileSize=&chunkSize=&token=` | 204; the chunk is staged, and the file is committed once complete |
+| `GET /_api/file/download/annotation(<id>)/blob/$value`                | 302 to a short-lived read URL; 200 with the bytes when SAS is off |
+| `DELETE /_api/file/delete/annotation(<id>)/blob/$value`               | 204; the note and its file are deleted                            |
 
 With `Site/FileManagement/EnableWebAPI` off, initialization returns the hosted HTML 500 error page. The block,
 download and delete routes return 501 `FU0009` (Learn lists `FU00009`). With the API enabled but either
@@ -281,7 +284,7 @@ Requests and permissions:
 - Download needs Read on the note, delete needs Read and Delete. Both accept only a note whose name ends in `.azure.txt`,
   whose note text starts with `*WEB*` and whose placeholder `Url` is stored under that note's own ID (`FU00010`
   otherwise). A plain note that `UploadBlock` turned into a file note is therefore refused until its note text has the
-  mark, and so is a note in a kept state that an earlier version of Mirage uploaded. The finding
+  mark, and so is a file note whose note text was changed. The finding
   `FILE_API_NOTE_MARK_MISSING` names such a note. Before the first chunk a download answers 404 `FU00012`, and delete removes the note. Delete removes
   the note first, then the object; a failed object delete reports `FILE_API_BLOB_DELETE_FAILED`.
 - An unknown, malformed or missing note ID and another table in the route answer 404 `FU0002`. A note that belongs to no
@@ -301,11 +304,10 @@ conditions that have no local equivalent and are never answered. `FU00017` (a la
 either, because a request without `chunkSize` gets the 500 page.
 
 Learn documents the routes, settings, error table, permissions, `.azure.txt` name and the note updates per chunk.
-The answers follow the recorded site by default (`observed.azureFileResponse: hosted`). Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
+The answers follow the recorded site. Two single-block text file recordings with SAS disabled returned a bare 36-character ID with
 `text/html; charset=utf-8`, then 204 on upload and 200 on download. The note, its placeholder and the download
-used `application/octet-stream`. Read the ID with `response.text()`. The `local` mode keeps the JSON
-string and extension-based download type. Both modes enforce the configured file and MIME allowlists and use
-local provider keys. Hosted mode applies the captured binary type to every admitted extension on the site.
+used `application/octet-stream`. Read the ID with `response.text()`. Mirage enforces the configured file and MIME allowlists, uses
+local provider keys and applies the captured binary type to every admitted extension on the site.
 Other file types, SAS and uploads in several chunks remain unverified on the hosted service.
 
 ## Configuration keys

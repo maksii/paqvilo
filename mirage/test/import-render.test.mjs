@@ -97,6 +97,28 @@ test('knowledge categories load lazily through the current data provider and fol
   assert.equal(reads.length, 3);
 });
 
+test('knowledge related categories lists direct children only and applies the size after filtering', async (t) => {
+  const portal = await importPortal(await fixture(t, standard));
+  const rows = [
+    { categoryid: 'root', title: 'Root' },
+    { categoryid: 'one', title: 'First', parentcategoryid: { id: 'root', logical_name: 'category' } },
+    { categoryid: 'inner', title: 'Nested', parentcategoryid: { id: 'one', logical_name: 'category' } },
+    { categoryid: 'two', title: 'Last', parentcategoryid: { id: 'root', logical_name: 'category' } },
+  ];
+  const renderer = createPortalRenderer(portal, { fetchXml: async () => ({ entities: rows, more_records: false }) });
+  portal.templates.content.source = [
+    ['root', 5],
+    ['root', 1],
+    ['two', 5],
+  ]
+    .map(
+      ([parent, size]) =>
+        `{% assign items = knowledge.categories | related: '${parent}', ${size} %}[{% for item in items %}{{item.title}};{% endfor %}]`,
+    )
+    .join('');
+  assert.match((await renderer.renderPage('/work/')).html, /\[First;Last;\]\[First;\]\[\]/);
+});
+
 test('observed static copy layout and snippet composition render through native tags and edited source wins', async (t) => {
   const copy = '<script src="/copy.js"></script>',
     parent = '<div class="empty">Use filters</div>',
@@ -843,19 +865,19 @@ test('inherited DataTable layout treats missing components as nil and preserves 
   );
 });
 
-test('query filters preserve relative navigation paths and fragment spelling when a project keeps them', async (t) => {
+test('query filters resolve a relative path from the site root and drop its fragment', async (t) => {
   const portal = await importPortal(await fixture(t, standard));
-  const renderer = createPortalRenderer({ ...portal, observed: { liquidRelativeQueryResolution: 'preserve' } });
+  const renderer = createPortalRenderer(portal);
   assert.equal(
     await renderer.renderString(
       '{{ "itemselection/#step" | add_query: "id", "record" | add_query: "orderId", 1 }}',
       {},
     ),
-    'itemselection/?id=record&orderId=1#step',
+    '/itemselection/?id=record&orderId=1',
   );
   assert.equal(
     await renderer.renderString('{{ "../details/?id=record&keep=x#section" | remove_query: "id" }}', {}),
-    '../details/?keep=x#section',
+    '/details/?keep=x',
   );
   assert.equal(
     await renderer.renderString('{{ "https://example.com/path/?id=old" | add_query: "id", "new" }}', {}),

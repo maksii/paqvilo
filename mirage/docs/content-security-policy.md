@@ -11,6 +11,37 @@ Under confinement, forms can submit to the portal and, when external sign-in is 
 to the exact origin of its local identity provider. This lets portal and Tweaks sign-in follow the redirect
 to that listener. The exported provider's online address is not added. The site's own policy still applies.
 
+In a browser test, prefer confinement to blocking other hosts with Playwright's `route()`. An interceptor holds each request
+until the test answers it, and a page that sends a synchronous `XMLHttpRequest` can stand still in that wait. Confinement
+is a header: the browser refuses the request itself, and the runtime reports the blocked address
+([platform resources](platform-resources.md)).
+
+### Pages that call a companion service
+
+Under confinement, `connect-src` is `'self'`, so the browser refuses a call from a portal page to another local service.
+Set `browserAccess: true` on a [companion service](data-packs.md#companion-services) to add its origin:
+
+```yaml
+confinePortalPages: true
+profiles:
+  live:
+    companionServices:
+      - name: events
+        command: [node, events.mjs]
+        browserAccess: true
+        environmentVariables: { sample_EventsUrl: '${origin}' }
+  offline: {}
+```
+
+- The origin has the port that Mirage chose, or the one in `readinessUrl`. The page needs the same address: a site setting
+  can read it from the environment variable.
+- Only pages of the portal that starts the service get it, and only in a profile that starts it. It is removed when the
+  service ends by itself.
+- The service must still allow the portal with CORS. It finds the origin in `MIRAGE_PORTAL_ORIGIN`. The local Functions host
+  has [an option](azure-functions.md#pages-of-the-portal) for it.
+- For a service that you start yourself, set `browserAccess` in `localServices` of the site.
+- The site's own policy still applies and must allow the address too.
+
 ## Platform default policy
 
 Learn says that sites created after November 10, 2025 have CSP enabled by default. Hosted sites without an
@@ -129,7 +160,7 @@ through automatic hash generation. In the platform default policy the hashes tak
 hosted pages send them. A site's own enforced policy gets them the same way. In the report-only policy, whose hosted text is not observed,
 Mirage adds `'unsafe-hashes'` and one `'sha256-…'` source per handler to the directive that holds the placeholder.
 
-The search page and a custom error page (`observed.pageErrorPresentation`) prove none of their scripts. They still carry
+The search page and the error page prove none of their scripts. They still carry
 the policy, so a script in them stays blocked and is reported. Responses without scripts, such as Web API answers, files and the anti-forgery fragment,
 carry the enforced nonce policy with a fresh nonce, as described above; a report-only nonce policy is omitted there. A nonce source other than the placeholder, such as a fixed
 `'nonce-value'` or a malformed one, has no documented meaning. Mirage omits that policy and reports

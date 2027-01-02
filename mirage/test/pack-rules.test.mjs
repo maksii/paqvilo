@@ -95,31 +95,62 @@ test('an edited pack rule stays, is reported until it is refreshed, and the refr
   assert.equal(settled.state().status.startupPreset.drift, undefined);
 });
 
-test('a state without a rule receipt is adopted when equal, else kept and reported or refused with the way out', async (t) => {
-  const { start, editState, stateFile } = await packStateFixture(t);
-  const forget = () => editState((state) => delete state.provenance.presetRules);
-  await startAndStop(start, version1);
-  await forget();
-  const equal = await start(version1);
-  assert.equal(equal.state().status.startupPreset.drift, undefined);
-  assert.equal(equal.store.state.provenance.presetRules.preset, 'base');
-  await equal.close();
+test('a state made without the rules of the preset says so until a refresh installs them', async (t) => {
+  const { start } = await packStateFixture(t);
+  await startAndStop(start, contoso());
+  const kept = await start(version1);
+  assert.deepEqual(ids(kept), []);
+  const [told, ...others] = kept.state().status.startupPreset.drift;
+  assert.deepEqual(
+    [told.code, told.pack, told.rules, others],
+    ['PACK_RULES_NOT_INSTALLED', 'contoso', ['contoso-stamp'], []],
+  );
+  assert.match(told.message, /Start with --refresh-rules/);
+  await kept.close();
+  const refreshed = await start(version1, { refreshRules: true });
+  assert.deepEqual(ids(refreshed), ['contoso-stamp']);
+  assert.equal(refreshed.state().status.startupPreset.drift, undefined);
+});
 
-  await forget();
+test('a preset of the user with rules is not reported as missing pack rules, and a refresh installs those of the pack', async (t) => {
+  const { start, editState } = await packStateFixture(t);
+  await startAndStop(start, version1);
+  await editState((state) => {
+    const own = { ...rule('mine', 'my value') };
+    state.presets.mine = { name: 'Mine', userConfigured: true, tables: { contact: [] }, plugins: [own] };
+  });
+  const app = await start(version1);
+  assert.equal((await app.call('/presets/mine/apply', 'POST', {})).status, 200);
+  assert.deepEqual(ids(app), ['mine']);
+  assert.equal((await app.call('/datasets')).value.rules, null);
+  await app.close();
+  for (const pack of [version1, { ...version2, ...operators }]) {
+    const kept = await start(pack);
+    assert.deepEqual(ids(kept), ['mine']);
+    assert.equal(kept.state().status.startupPreset.drift, undefined);
+    await kept.close();
+  }
+  const refreshed = await start(version1, { refreshRules: true });
+  assert.deepEqual(ids(refreshed), ['contoso-stamp', 'mine']);
+});
+
+test('a state that lost its rule receipt is not guessed at: its rules stay, and only a new preset drops them', async (t) => {
+  const { start, editState, stateFile } = await packStateFixture(t);
+  await startAndStop(start, version1);
+  await editState((state) => delete state.provenance.presetRules);
   const kept = await start({ ...version2, ...operators });
   assert.deepEqual(ids(kept), ['contoso-stamp']);
-  assert.match(kept.state().status.startupPreset.drift[0].message, /contoso-title \(missing in the state\)/);
+  assert.equal(kept.state().status.startupPreset.drift[0].code, 'PACK_RULES_NOT_INSTALLED');
   await kept.close();
-
-  await assert.rejects(start(version2), (error) => {
-    assert.equal(error.code, 'STATE_RULE_UNLOADABLE');
-    assert.equal(error.details.pack, 'contoso');
-    for (const part of [stateFile, 'contoso-stamp', "data pack 'contoso'", '--refresh-rules', '--preset-mode always'])
-      assert.ok(error.message.includes(part), `${part} in ${error.message}`);
-    return true;
-  });
-  const refreshed = await start(version2, { refreshRules: true });
-  assert.deepEqual(ids(refreshed), ['contoso-title']);
+  for (const options of [{}, { refreshRules: true }])
+    await assert.rejects(start(version2, options), (error) => {
+      assert.equal(error.code, 'STATE_RULE_UNLOADABLE');
+      for (const part of [stateFile, 'contoso-stamp', '--preset-mode always'])
+        assert.ok(error.message.includes(part), `${part} in ${error.message}`);
+      return true;
+    });
+  const replaced = await start(version2, { presetMode: 'always' });
+  assert.deepEqual(ids(replaced), ['contoso-title']);
 });
 
 test('always drops only what the preset replaces, and refuses an invalid rule that it keeps', async (t) => {

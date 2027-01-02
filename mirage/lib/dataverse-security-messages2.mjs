@@ -121,26 +121,10 @@ const sharedLinks = (store) => {
   store.state.dataverse.sharedLinks ??= {};
   return store.state.dataverse.sharedLinks;
 };
-// Link rows of an earlier version have no entry and list their grantees on the row. They get an entry without a token: the old
-// link is refused, and the next GenerateSharedLink gives a new one.
-function adoptLinkRows(store) {
-  for (const team of store.state.tables.team ?? []) {
-    if (!isLink(team) || store.state.dataverse?.sharedLinks?.[key(team.teamid)]) continue;
-    sharedLinks(store)[key(team.teamid)] = {
-      token: null,
-      logical: team.regardingobjecttypecode,
-      id: refId(team.regardingobjectid),
-      mask: Number(team.sharelinkqualifier),
-      grantees: team.grantees ?? [],
-    };
-    delete team.grantees;
-  }
-}
 const linkRowExists = (store, teamId) =>
   (store.state.tables.team ?? []).some((team) => isLink(team) && sameId(team.teamid, teamId));
 // A reset and a state import replace the team rows but keep state.dataverse: an entry whose row is gone is no link any more.
 function settleLinks(store) {
-  adoptLinkRows(store);
   for (const teamId of Object.keys(store.state.dataverse?.sharedLinks ?? {}))
     if (!linkRowExists(store, teamId)) delete store.state.dataverse.sharedLinks[teamId];
 }
@@ -570,7 +554,6 @@ export function install(api) {
         const mask = parseAccessMask(args.SharedRights);
         let token = null;
         await write(() => {
-          adoptLinkRows(store);
           let [, link] = linksOf(store, { logical: mapping.logicalName, id, mask })[0] ?? [];
           if (!link) {
             const teamId = store.ids.uuid();
@@ -645,7 +628,6 @@ export function install(api) {
         const { mapping, id } = sharedTarget(c, args.Target, 'share');
         const mask = parseAccessMask(args.SharedRights);
         await write(() => {
-          adoptLinkRows(store);
           const [teamId, link] = linksOf(store, { logical: mapping.logicalName, id, mask })[0] ?? [];
           if (!link) return;
           // ponytail: a grantee loses the whole share on the record, not only the rights the link carried.

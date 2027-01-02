@@ -18,7 +18,7 @@ import {
 } from './record-date-log.mjs';
 import { assertAlternateKeys, DUPLICATE_KEY } from './record-date-keys.mjs';
 import { createDraft, createPlanner, describeDraft } from './record-date-plan.mjs';
-import { keyedRows } from './record-date-rows.mjs';
+import { keyedRows, rowKeyOf } from './record-date-rows.mjs';
 import { createSeedTime, freshSources, moveFreshRows } from './record-date-seeds.mjs';
 import { isPlatformTable } from './record-date-tables.mjs';
 import { timeSettings } from './simulation-settings.mjs';
@@ -438,6 +438,17 @@ export function createRecordDates({
       return api.orReport(() =>
         store.inTransaction() ? run() : store.transact(run, { tracked: true, cloneResult: false }),
       );
+    },
+
+    /** Tells of a row with a new version whether only the days that `asOf` counts, and moves on top of them, changed it. */
+    onlyMoved() {
+      const tables = new Map();
+      return (table, row) => {
+        if (!tables.has(table))
+          tables.set(table, layersOf(store.state, table, { columns: dateColumns(context, table), calendar }));
+        const key = tables.get(table) && rowKeyOf(store.state.mappings?.[table], table)(row);
+        return Boolean(key) && tables.get(table).floating(key, row) !== null;
+      };
     },
 
     /**

@@ -23,7 +23,7 @@ const layout = (fields) => [
   { name: 'tab', columns: [{ sections: [{ name: 'details', rows: fields.map(({ name }) => [{ name }]) }] }] },
 ];
 
-async function fixture(t, { wizard = false } = {}) {
+async function fixture(t, { wizard = false, progressPosition = 756150000, bootstrapV5 = false } = {}) {
   const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-form-placement-'));
   ownedFixture(t).remove(() => fs.rm(directory, { recursive: true, force: true }));
   const bookFields = [
@@ -35,6 +35,7 @@ async function fixture(t, { wizard = false } = {}) {
   ];
   const files = {
     'website.yml': 'adx_websiteid: invented\nadx_name: Library',
+    'sitesetting.yml': `- adx_sitesettingid: bootstrap\n  adx_name: Site/BootstrapV5Enabled\n  adx_value: '${bootstrapV5}'`,
     'Home.webpage.yml':
       'adx_webpageid: home\nadx_name: Home\nadx_partialurl: /\nadx_isroot: true\nadx_pagetemplateid: main',
     'Main.pagetemplate.yml': 'adx_pagetemplateid: main\nadx_webtemplateid: main',
@@ -42,14 +43,18 @@ async function fixture(t, { wizard = false } = {}) {
     'Main.webtemplate.source.html': `<!doctype html><html><head><style>
       body { margin: 0; }
       #authored-host { padding-inline: ${inset}px; }
+      *, ::before, ::after { box-sizing: border-box; }
       .row { margin-inline: -15px; }
+      .col-sm-3, .col-md-2, .col-md-10 { position: relative; min-height: 1px; padding-inline: 15px; }
+      @media (min-width: 768px) { .col-sm-3 { float: left; width: 25%; } }
+      @media (min-width: 992px) { .col-md-2, .col-md-10 { float: left; } .col-md-2 { width: 16.66666667%; } .col-md-10 { width: 83.33333333%; } }
       #authored-host fieldset { margin-inline: 0; padding-inline: 0; border: 0; }
       #authored-host table.section { width: 100%; }
       #authored-host table.section td.cell { padding-inline: 0; }
       #authored-host .form-control { border: 1px solid rgb(${border.join(', ')}); border-radius: 0; }
       #authored-host .form-control.readonly { border-color: rgb(142, 92, 49); }
       </style></head><body><main id="authored-host">${wizard ? '{% webform name: "Library renewal" %}' : '{% entityform name: "Library details" %}'}</main></body></html>`,
-    'Renewal.advancedform.yml': 'adx_webformid: renewal\nadx_name: Library renewal\nadx_progressindicatorenabled: true',
+    'Renewal.advancedform.yml': `adx_webformid: renewal\nadx_name: Library renewal\nadx_progressindicatorenabled: true\nadx_progressindicatorposition: ${progressPosition}`,
     'Details.basicform.yml':
       'adx_entityformid: details\nadx_name: Library details\nadx_entityname: book\nadx_mode: 100000001\nadx_formname: Details layout',
     'Details.dropdown.basicformmetadata.yml':
@@ -178,6 +183,48 @@ test('the inline Bootstrap 3 wizard retains its authored inset during forward an
     await verifyPlacement();
   }
 });
+
+// @test-kind observation: a hosted Bootstrap 3 site, standard data model, 2027-01, shows the form panel in the column beside a left title list; its platform stylesheet takes the list out of the float between 768px and 991px.
+test('a left title list stands beside the form panel on Bootstrap 3 and above it on a tablet and a phone', async (t) => {
+  const { app, page } = await fixture(t, { wizard: true, progressPosition: 756150002 });
+  await page.goto(app.url);
+  for (const width of [1440, 992, 991, 768, 390]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const { list, panel, host } = await page.evaluate(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect().toJSON();
+      return { list: box('[id$="_ProgressIndicator"]'), panel: box('#WebFormPanel'), host: box('#authored-host') };
+    });
+    if (width < 992) {
+      assert.ok(panel.top >= list.bottom, 'the panel stands below the list');
+      continue;
+    }
+    const inner = host.width - 2 * inset;
+    assert.equal(panel.top, list.top);
+    assert.ok(Math.abs(panel.left - list.right) < 1, 'the panel starts where the list column ends');
+    assert.ok(Math.abs(list.width - inner / 6) < 1);
+    assert.ok(Math.abs(panel.width - (inner * 5) / 6) < 1);
+  }
+});
+
+// @test-kind observation: recorded 2027-01-01 on a hosted standard Bootstrap 3 site and an enhanced Bootstrap 5 site, two runs each, at all four positions: the page's script adds the title of the active step after the title list
+for (const bootstrapV5 of [false, true])
+  test(`the title list is followed by the hidden live title of the active step on Bootstrap ${bootstrapV5 ? 5 : 3}`, async (t) => {
+    const { app, page } = await fixture(t, { wizard: true, bootstrapV5 });
+    const announced = () =>
+      page
+        .locator('[id$="_ProgressIndicator"] > ol.progress + div:last-child')
+        .evaluate((title) => [
+          title.textContent,
+          Object.fromEntries([...title.attributes].map(({ name, value }) => [name, value])),
+        ]);
+    const attributes = (id) => ({ id, step: '', class: 'sr-only', 'aria-live': 'assertive' });
+    await page.goto(app.url);
+    assert.deepEqual(await announced(), ['First step', attributes('First')]);
+    const next = page.waitForNavigation({ waitUntil: 'load' });
+    await page.locator('#NextButton').click();
+    await next;
+    assert.deepEqual(await announced(), ['Second step', attributes('Second')]);
+  });
 
 test('Bootstrap 3 display-only lookup name controls preserve the authored border and submitted lookup permissions', async (t) => {
   const { app, page } = await fixture(t);

@@ -2,10 +2,10 @@ import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { promisify } from 'node:util';
+import { isDeepStrictEqual, promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import YAML from '../yaml-lazy.mjs';
-import { catalogueRoot, loadCatalogue, sourceRootVariable } from '../config.mjs';
+import { catalogueRoot, layeredCatalogue, loadCatalogue, mergedCatalogueSite, sourceRootVariable } from '../config.mjs';
 import { installedSchemaComment } from '../config-schema-comment.mjs';
 import { assertScaffoldPath } from '../scaffold.mjs';
 import {
@@ -22,22 +22,32 @@ import { detectFormat, portalSourceDir } from '../portal-model.mjs';
 import {
   defaultedSetting,
   observedConfig,
+  observedForProfile,
   readProjectLocal,
   resolveProjectConfig,
   projectOrigin,
   projectPort,
-  projectStateFile,
   PROJECT_ONLY_KEYS,
 } from '../../mirage/lib/project-settings.mjs';
+import { removedProjectKey } from '../../mirage/lib/removed-project-keys.mjs';
+import { resolveDeploymentProfiles } from '../../mirage/lib/deployment-profiles.mjs';
+import { observedDifferences, observedProfilesReport } from '../../mirage/lib/observed-profiles.mjs';
+import { observedValue } from '../../mirage/lib/observed-settings.mjs';
+import { PortalSourceCache } from '../../mirage/lib/portal-source-cache.mjs';
+import { observedProfilesText } from '../../mirage/admin/observed-text.mjs';
 import { detectSourceDialect } from '../../mirage/lib/source-dialect.mjs';
+import { GENERAL_DEFAULTS, selectedBy } from '../../mirage/lib/platform-facts.mjs';
 import { hasSolutionMetadata } from '../../mirage/lib/solution-schema.mjs';
 import { isSolutionRoot, SOLUTION_ROOT_KINDS, solutionRootKind } from '../../mirage/solution-root-path.mjs';
+import { linkedSettings, readPortalFacts } from '../../mirage/lib/linked-settings.mjs';
 import { runtimeSettings } from '../../mirage/lib/runtime-config.mjs';
 import { simulationSettings } from '../../mirage/lib/simulation-settings.mjs';
-import { projectKeys, runtimeIdentity, runtimeOptions, startupPresetChoice } from '../../mirage/lib/config-keys.mjs';
+import { projectKeys } from '../../mirage/lib/config-keys.mjs';
 import { docsLinks } from '../../mirage/lib/docs-links.mjs';
-import { organizationSettings } from '../../mirage/lib/configuration-watch.mjs';
+import { startedDigest, startedProject, startedSite } from '../../mirage/lib/started-configuration.mjs';
 import { waitOutSharingHold } from '../../mirage/lib/record-file-lease.mjs';
+import { undeclaredEnvironmentProfiles } from '../environment-profiles.mjs';
+import { isWarning } from './quick.mjs';
 import { renderTemplate } from './templates.mjs';
 import { runtimeSources, setupSources, sourceChoiceEdit } from './source-profiles.mjs';
 import { personalCopies } from './layers.mjs';
@@ -140,7 +150,15 @@ function sectionOf(finding) {
   )
     return '#advanced';
   if (finding.code === 'missing-pack') return '#packs';
-  if (['no-environments', 'default-env', 'placeholder-origin', 'duplicate-origin'].includes(finding.code))
+  if (
+    [
+      'no-environments',
+      'default-env',
+      'placeholder-origin',
+      'duplicate-origin',
+      'ENVIRONMENT_PROFILE_UNDECLARED',
+    ].includes(finding.code)
+  )
     return '#environments';
   return '#portals';
 }
@@ -274,6 +292,13 @@ function addSiteFindings(store, result) {
     addSiteResourceFindings(site, add);
   }
   if (standalone) addSiteResourceFindings(result, (code, message) => result.findings.push({ code, message }));
+}
+
+/** What Doctor warns about as well. A finding with the severity `warning` leaves the project ready. */
+function addWarnings(result, catalogue) {
+  for (const { id } of result.sites)
+    for (const { code, severity, message } of undeclaredEnvironmentProfiles(catalogue, id))
+      result.findings.push({ code, severity, site: id, message });
 }
 
 function addDuplicateFindings(result) {
@@ -510,44 +535,7 @@ function resolveStoredProject(raw, file, { local = null, localError } = {}, proc
 }
 const configured = (text) => text !== null && !blankConfiguration(text);
 
-/** What a start reads from a project file beside the options of its runtime. */
-function launchedProject(project, portals) {
-  const targets = project.runtime.kind === 'power-pages' ? portals.map(({ id }) => id) : ['organization'];
-  return {
-    startup: startupPresetChoice({}, { project }),
-    stateFiles: targets.map((id) => projectStateFile(project, id, '')),
-    defaultPortal: project.defaultPortal,
-    solutionRoots: project.solutionRoots,
-    solutionOrder: project.solutionOrder,
-    dataPacks: project.dataPacks,
-    environmentVariables: project.environmentVariables,
-    references: project.references,
-    lcid: project.lcid,
-    watch: project.watch,
-    browser: project.browser,
-    nodeHeapMb: project.nodeHeapMb,
-  };
-}
-
 const without = (value, ...keys) => Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
-
-/** What a start reads from the `mirage` settings of a catalogue site beside the options of its runtime. */
-function launchedSite(mirage) {
-  return {
-    startup: startupPresetChoice({}, { catalogue: mirage }),
-    solutionRoots: mirage.solutionRoots,
-    solutionOrder: mirage.solutionOrder,
-    dataPacks: mirage.dataPacks,
-    port: mirage.port,
-    project: mirage.project,
-    nodeHeapMb: mirage.nodeHeapMb,
-    // How a profile is started changes nothing that a running preview serves.
-    profiles: Object.entries(mirage.profiles ?? {}).map(([name, profile]) => [
-      name,
-      without(profile, 'startupTimeout', 'preStart'),
-    ]),
-  };
-}
 
 /** What Lense read from the site and the shared settings. The first environment is the default one. */
 const launchedLense = ({ root }, site) => ({
@@ -557,23 +545,6 @@ const launchedLense = ({ root }, site) => ({
   shared: without(root, 'sites', 'defaults', 'defaultSite', 'sourceRoot'),
 });
 
-/** The options of a runtime, complete, with the parts of runtimeIdentity that come from the environment. */
-function launchedOptions(sources) {
-  const options = runtimeOptions(sources);
-  return { options, identity: runtimeIdentity(options) };
-}
-
-// The order of keys in the file does not matter to a runtime.
-const digestOf = (value) =>
-  createHash('sha256')
-    .update(
-      JSON.stringify(value, (_key, item) => {
-        if (item instanceof RegExp) return String(item);
-        if (item instanceof Map || item instanceof Set) return [...item];
-        return plain(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => (a < b ? -1 : 1))) : item;
-      }),
-    )
-    .digest('hex');
 // The setup page shows a folder's Git state within this deadline; a later answer is shown as a timeout.
 const SOURCE_STATUS_GIT_DEADLINE_MS = 3000;
 export async function sourceStatus(
@@ -655,6 +626,92 @@ async function inspectGit(directory, status, { runGit, gitDeadlineMs, gitQueues 
   }
   return status;
 }
+/** The observed settings that a start with the default deployment profile has. */
+const startObserved = ({ observed, deploymentProfiles }) =>
+  observedForProfile(observed, deploymentProfiles, deploymentProfiles?.default ?? null);
+/**
+ * The observed settings of each deployment profile for the page, which cannot import the runtime's text of them.
+ * `changes` lists profiles whose observed settings change how the site answers. Compare them as the runtime does.
+ * Without a readable portal, use the defaults of the data model we know (`selects`) and the general defaults.
+ */
+function siteObservedProfiles({ observed, deploymentProfiles }, selects = {}, facts = null) {
+  const profile = deploymentProfiles?.default ?? null;
+  const inForce = (id) => observedForProfile(observed, deploymentProfiles, id);
+  const report = observedProfilesReport(observed, inForce(profile), profile);
+  if (!report) return null;
+  const site = inForce(null);
+  const fallback = (name) => selects[name]?.value ?? observedValue(null, name);
+  const changes = Object.keys(deploymentProfiles?.profiles ?? {}).filter((id) => {
+    const values = inForce(id);
+    if (facts) return facts.observedChanges(site, values).length > 0;
+    return observedDifferences(site, values).some(
+      (name) => !isDeepStrictEqual(site?.[name] ?? fallback(name), values?.[name] ?? fallback(name)),
+    );
+  });
+  return { profile, text: observedProfilesText(report), changes };
+}
+/**
+ * The data model of a website export as the importer reads it (mirage/lib/importer.mjs), its source (export, configured
+ * or default), the model without a declaration, the observed defaults it selects, and the general `defaults` in force where
+ * the model is only assumed. Null for a folder that is no website export. `declaredIn` is the linked project file when
+ * that declares the model: a declaration of the catalogue then has no effect.
+ */
+function siteDataModel(status, settings, { declaredIn, layers } = {}) {
+  if (!status.layout?.imported) return null;
+  const { dataModel: declared = null } = settings.facts;
+  const observed = startObserved(settings);
+  const { dialect } = status.layout;
+  const recorded = ['enhanced-solution', 'enhanced-yaml'].includes(dialect);
+  const assumed = dialect === 'standard-yaml' ? 'standard' : 'enhanced';
+  const value = recorded ? 'enhanced' : (declared ?? assumed);
+  let source = 'default';
+  if (recorded) source = 'export';
+  else if (declared) source = 'configured';
+  const withObserved = (entries) =>
+    Object.fromEntries(
+      entries.map(([setting, row]) => [setting, { value: row, observed: observed?.[setting] ?? null }]),
+    );
+  const known = source !== 'default';
+  const selected = Object.entries(selectedBy('dataModel', known ? value : null));
+  const selects = withObserved(selected.map(([setting, row]) => [setting, row.value]));
+  const defaults = known ? {} : withObserved(Object.entries(GENERAL_DEFAULTS));
+  return {
+    value,
+    source,
+    declared,
+    assumed,
+    selects,
+    defaults,
+    ...(declaredIn && { declaredIn }),
+    ...(layers && { layers }),
+  };
+}
+/**
+ * For the shared and the personal file of a catalogue: whether the site states its data model there, and the value that it
+ * takes from below once that file says nothing about it.
+ */
+function dataModelLayers(id, shared, personal) {
+  const key = 'dataModel';
+  const states = ({ sites }) => Object.hasOwn(sites?.[id]?.mirage ?? {}, key);
+  const silent = (layer) => {
+    if (!states(layer)) return layer;
+    const site = layer.sites[id];
+    return { ...layer, sites: { ...layer.sites, [id]: { ...site, mirage: without(site.mirage, key) } } };
+  };
+  const inherited = (base, local) => {
+    const root = layeredCatalogue(base, local);
+    return mergedCatalogueSite(id, root.sites[id], root).mirage?.[key] ?? null;
+  };
+  return {
+    shared: { states: states(shared), inherited: inherited(silent(shared), silent(personal)) },
+    personal: { states: states(personal), inherited: inherited(shared, silent(personal)) },
+  };
+}
+/** The deployment profile of a start, unless one of its files is a module: Setup runs no code of the project. */
+const dataOnlyPin = ({ deploymentProfiles }) => {
+  const active = deploymentProfiles?.profiles?.[deploymentProfiles.default];
+  return [active?.pages ?? []].flat().some((file) => /\.mjs$/i.test(file)) ? { profile: null } : null;
+};
 const placeholder = (value) => {
   try {
     return /(?:^|\.)example\.test$/.test(new URL(value).hostname);
@@ -673,6 +730,8 @@ function compareSiteIds(a, b) {
 export class SetupStore {
   constructor({ directory = process.cwd(), config, project, processEnv = process.env, runGit = run, lock = {} } = {}) {
     this.runGit = runGit;
+    // The website exports read for their platform facts, by folder: a later snapshot reads only what changed.
+    this.portalSources = new Map();
     // How the save lock reads other processes and reports a lock it could not remove (see openSetupLock).
     this.lock = { warn: (message) => console.error(message), ...lock };
     this.kind = config || !project ? 'catalogue' : 'project';
@@ -730,7 +789,8 @@ export class SetupStore {
         refused[site] = {
           file,
           code: 'project-invalid',
-          ...(raw && !raw.version ? { reason: 'version is missing' } : {}),
+          reason: raw && !raw.version ? 'version is missing' : undefined,
+          removedKey: removedProjectKey(raw, path.basename(file)),
         };
         continue;
       }
@@ -770,42 +830,23 @@ export class SetupStore {
     return result;
   }
   /**
-   * Digest of what a running preview loaded from this configuration: every resolved setting of the target (a setting
-   * that lense/commands/mirage.mjs leaves out of its reuse comparison still needs a restart to apply), its sources,
-   * port, state file and startup preset. Only settings of the start command itself are left out. Edits elsewhere
-   * (.gitignore, comments, other sites) leave it unchanged. A Lense runtime also loaded the site and the shared
-   * settings of the catalogue.
+   * Digest of what a running preview loaded from this configuration (startedSite): every setting of the target as it acts,
+   * its sources, reference origin, port, state file and startup preset. Only settings of the start command itself are left
+   * out. Edits elsewhere (.gitignore, comments, other sites) leave it unchanged. A Lense runtime also loaded the site and
+   * the shared settings of the catalogue.
    */
   async runtimeIdentity(siteId = null, product = 'Mirage', runtime = {}) {
     const files = await this.files();
     if (!configured(files.shared)) return null;
     if (this.kind === 'project') {
       const project = await this.validate(files.shared, null, files.own);
-      return digestOf({
-        ...launchedProject(project, project.portals),
-        // One preview can serve each of the project's websites.
-        portals: project.portals.map((portal) => ({
-          id: portal.id,
-          sourceDir: portal.sourceDir,
-          solutionRoots: portal.solutionRoots,
-          ...launchedOptions({ project, portal }),
-        })),
-        ...launchedOptions({ project }),
-        port: projectPort(project),
-      });
+      return startedDigest(startedProject(project));
     }
     const catalogue = loadCatalogue({ config: this.file, repo: runtime?.explicitRepo }, this.processEnv);
     let id = Object.keys(catalogue.sites)[0];
     if (siteId && catalogue.sites[siteId]) id = siteId;
     else if (catalogue.root.defaultSite && catalogue.sites[catalogue.root.defaultSite]) id = catalogue.root.defaultSite;
     if (!catalogue.sites[id]) return null;
-    const { site, mirage: settings, sourceSelection } = runtimeSources(catalogue, id, runtime);
-    const name = runtime.startupProfileName;
-    const profile = name && settings.profiles?.[name];
-    // Compare the services this profile actually launches, including an explicit empty list.
-    const mirage = profile
-      ? { ...settings, profiles: { [name]: profile }, companionServices: profile.companionServices }
-      : settings;
     const linked = files.projects[id]?.text
       ? await resolveStoredProject(
           document(files.projects[id].text, 'Project configuration').raw,
@@ -814,38 +855,81 @@ export class SetupStore {
           this.processEnv,
         )
       : null;
-    const portal = linked?.portals.find((item) => item.id === linked.defaultPortal) ?? null;
-    return digestOf({
-      site: id,
-      sourceProfile: sourceSelection?.name,
-      sourceDir: site.sourceDir,
-      ...launchedSite(mirage),
-      ...organizationSettings(catalogue, id, name),
-      ...launchedOptions({ project: linked, portal, catalogue: mirage }),
-      linked: linked && {
-        ...launchedProject(linked, portal ? [portal] : []),
-        sourceDir: portal?.sourceDir,
-        portalSolutionRoots: portal?.solutionRoots,
-        port: projectPort(linked, mirage.port),
-      },
-      ...(product === 'Lense' ? { lense: launchedLense(catalogue, site) } : {}),
+    return startedDigest({
+      ...startedSite(catalogue, id, { project: linked, selection: runtime }),
+      ...(product === 'Lense' ? { lense: launchedLense(catalogue, runtimeSources(catalogue, id, runtime).site) } : {}),
     });
   }
-  async validate(shared, personal, own) {
+  /** The deployment profiles that a start of the site reads, or undefined while a linked project cannot be read for them. */
+  async startProfiles(sourceDir, mirage, linked) {
+    const declared = mirage.deploymentProfiles && resolveDeploymentProfiles(mirage.deploymentProfiles, this.directory);
+    if (!mirage.project) return declared ?? {};
+    if (!linked?.raw) return declared;
+    const project = await resolveStoredProject(linked.raw, linked.file, linked, this.processEnv).catch(() => null);
+    if (!project) return declared;
+    const catalogue = { ...mirage, deploymentProfiles: declared };
+    const settings = linkedSettings({ project, catalogue, sourceDir });
+    // The values of the project file replace those of the catalogue.
+    return settings.observedSource === 'project' ? undefined : settings.deploymentProfiles;
+  }
+  async validate(shared, personal, own, projects = {}) {
     const base = document(shared, 'Shared configuration').raw;
     if (this.kind === 'project') return resolveStoredProject(base, this.file, own, this.processEnv);
     // Validate both the shared document and the effective merge. Overrides cannot hide schema errors.
     catalogueRoot(base);
     const root = catalogueRoot(base, document(personal, 'Personal configuration').raw);
-    for (const [name, site] of Object.entries(root.sites ?? {}))
-      observedConfig(site.mirage?.observed, `sites.${name}.mirage.observed`);
-    observedConfig(root.defaults?.mirage?.observed, 'defaults.mirage.observed');
+    let catalogue;
+    for (const [name, site] of Object.entries(root.sites ?? {})) {
+      const { mirage } = mergedCatalogueSite(name, site, root, this.directory);
+      if (!mirage?.observed) continue;
+      // Enter a linked project at the same portal as a start, including edits to either layer still awaiting save.
+      if (mirage.project && projects[name]?.raw)
+        catalogue ??= loadCatalogue({ config: this.file }, this.processEnv, (file) => {
+          if (file === this.file) return shared;
+          if (file === this.localFile) return personal ?? '{}';
+        });
+      const deploymentProfiles = await this.startProfiles(catalogue?.sites[name]?.sourceDir, mirage, projects[name]);
+      observedConfig(mirage.observed, `sites.${name}.mirage.observed`, { deploymentProfiles });
+    }
+    observedConfig(root.defaults?.mirage?.observed, 'defaults.mirage.observed', { complete: false });
     return root;
+  }
+  /**
+   * What the page says about the settings that a start of one website has (linkedSettings): its data model, the values of
+   * each deployment profile, the other platform facts with their sources, and the declarations that the export contradicts.
+   */
+  async startSettings(settings, sourceStatus, stated) {
+    const dataModel = siteDataModel(sourceStatus, settings, stated);
+    const known = (facts) => ({
+      dataModel,
+      observedProfiles: siteObservedProfiles(settings, dataModel?.selects, facts),
+    });
+    if (!dataModel) return known();
+    const { sourceDir } = settings;
+    if (!this.portalSources.has(sourceDir)) this.portalSources.set(sourceDir, new PortalSourceCache());
+    const sourceCache = this.portalSources.get(sourceDir);
+    const pin = dataOnlyPin(settings);
+    const facts = await readPortalFacts(settings, { sourceCache, pin });
+    if (!facts) return known();
+    const shown = ({ value, source }) => ({ value, source });
+    const { authorizationModel, bootstrapVersion } = facts.platformFacts;
+    return {
+      ...known(facts),
+      facts: {
+        authorizationModel: shown(authorizationModel),
+        bootstrapVersion: shown(bootstrapVersion),
+        // The profile of a start, where the facts were read without its module.
+        ...(pin ? { withoutProfile: settings.deploymentProfiles.default } : {}),
+      },
+      ignoredFacts: facts.ignored.map(({ message }) => message),
+    };
   }
   /* NOSONAR: preserve snapshot inspection and callback timing */ async snapshot() {
     const gitQueues = new Map();
     // Portal and Solution status can carry different Git selections. Only the filesystem layout is shared.
     const solutionChecks = new Map();
+    // The resolved settings and the website folder of each catalogue site.
+    const sources = new Map();
     const inspectSource = async (directory, options = {}) => {
       const status = await sourceStatus(directory, { ...options, gitQueues });
       if (!options.portal && status.exists) {
@@ -905,7 +989,8 @@ export class SetupStore {
       });
     try {
       if (!configured(files.shared)) return result;
-      const valid = await this.validate(files.shared, files.personal, files.own);
+      const valid = await this.validate(files.shared, files.personal, files.own, files.projects);
+      let catalogue;
       if (this.kind === 'project') {
         const authored = document(result.layers.shared.text, 'Project configuration').raw;
         result.layers.shared.values = redactSettings(authored);
@@ -941,11 +1026,16 @@ export class SetupStore {
         result.sites = await Promise.all(
           valid.portals.map(async (site) => {
             const origin = projectOrigin(valid, site);
+            const sourceStatus = await inspectSource(site.sourceDir, { portal: true });
             return {
               id: site.id,
               source: site.sourcePath,
               packs,
-              sourceStatus: await inspectSource(site.sourceDir, { portal: true }),
+              sourceStatus,
+              ...(await this.startSettings(
+                linkedSettings({ project: valid, sourceDir: site.sourceDir, at: site }),
+                sourceStatus,
+              )),
               environments: origin ? { reference: { url: origin } } : {},
               runtime: valid.runtime,
               mirage: {
@@ -961,7 +1051,7 @@ export class SetupStore {
           }),
         );
       } else {
-        const catalogue = loadCatalogue({ config: this.file }, this.processEnv);
+        catalogue = loadCatalogue({ config: this.file }, this.processEnv);
         // Each file as it is written: nothing of the personal file or the environment counts as shared.
         const shared = document(files.shared, 'Shared configuration').raw;
         const personal = document(files.personal, 'Personal configuration').raw;
@@ -1002,6 +1092,8 @@ export class SetupStore {
               personal.sites?.[id],
               shared.sites?.[id],
             );
+            const layers = dataModelLayers(id, shared, personal);
+            sources.set(id, { catalogue: mirage, sourceDir, layers });
             // `mirage` stays the site mapping merged over defaults.mirage (the current form values); `authoredMirage`
             // is the site's own mapping and `inherited` marks keys that only defaults.mirage sets (form placeholders).
             const authored = catalogue.root.sites?.[id]?.mirage ?? {};
@@ -1014,6 +1106,7 @@ export class SetupStore {
             const organization = Object.entries(catalogue.root.organizations ?? {}).find(([, item]) =>
               item.portals.includes(id),
             )?.[0];
+            const sourceStatus = await inspectSource(sourceDir, { portal: true, selection: sourceSelection?.portal });
             return {
               id,
               source: site.source ?? '',
@@ -1042,7 +1135,8 @@ export class SetupStore {
               runtime: mirage.runtime ?? runtimeSettings(),
               effectiveMirage: redactSettings(mirage),
               ...(sourceChoices ? { sourceChoices } : {}),
-              sourceStatus: await inspectSource(sourceDir, { portal: true, selection: sourceSelection?.portal }),
+              sourceStatus,
+              ...(await this.startSettings(linkedSettings({ catalogue: mirage, sourceDir }), sourceStatus, { layers })),
               solutions: await Promise.all(
                 mirage.solutionRoots.map((folder) => inspectSource(folder, { selection: sourceSelection?.solutions })),
               ),
@@ -1067,6 +1161,15 @@ export class SetupStore {
             this.processEnv,
           );
           const row = result.sites.find((item) => item.id === site);
+          if (row?.sourceStatus && sources.has(site)) {
+            // A start enters the project: what the page says about the settings has to be true for it.
+            const { layers, ...own } = sources.get(site);
+            const settings = linkedSettings({ project, ...own });
+            const isOwn = settings.sourceDir === own.sourceDir;
+            const status = isOwn ? row.sourceStatus : await inspectSource(settings.sourceDir, { portal: true });
+            const declaredIn = settings.portal?.dataModel ? path.basename(linked.file) : undefined;
+            if (settings.portal) Object.assign(row, await this.startSettings(settings, status, { declaredIn, layers }));
+          }
           const port = projectPort(project, row?.mirage?.port);
           if (row && port != null) row.projectPort = port;
           const solutions = await Promise.all(project.solutions.map((solution) => inspectSource(solution.root)));
@@ -1081,6 +1184,7 @@ export class SetupStore {
         let message;
         if (item.code === 'project-outside')
           message = `Linked project file ${item.file} must be inside the catalogue folder and outside .paqvilo/. Setup neither shows nor edits it; change sites.${site}.mirage.project.`;
+        else if (item.removedKey) message = `${item.removedKey} Setup neither shows nor edits the file until then.`;
         else {
           const reason = item.reason ? ` (${item.reason})` : '';
           message = `${path.basename(item.file)} is not a Mirage project document (version 1 or 2 with project keys only)${reason}. Setup neither shows nor edits it; change sites.${site}.mirage.project or repair the file outside setup.`;
@@ -1089,11 +1193,12 @@ export class SetupStore {
       }
 
       addDuplicateFindings(result);
+      if (catalogue) addWarnings(result, catalogue);
     } catch (error) {
       result.findings.push({ code: 'configuration', message: error.message });
     }
     for (const finding of result.findings) finding.section = sectionOf(finding, this.kind); // NOSONAR: extra argument kept as originally written
-    result.ready = configured(files.shared) && result.findings.length === 0;
+    result.ready = configured(files.shared) && result.findings.every(isWarning);
     return result;
   }
   /**
@@ -1106,7 +1211,7 @@ export class SetupStore {
     const local = linkedSite ? before.projects[linkedSite]?.local : before.own.local;
     const found = local ? [[local.file, read(local.source)]] : [];
     // A project that extends a catalogue also shows what that catalogue's personal file sets for the site.
-    const catalogue = raw.catalogue ?? raw.extends;
+    const catalogue = raw.extends;
     if (typeof catalogue !== 'string') return found;
     const personalFile = path.join(
       path.dirname(path.resolve(path.dirname(file), catalogue)),
@@ -1219,6 +1324,7 @@ export class SetupStore {
           input.layer === 'shared' ? text : before.shared,
           input.layer === 'personal' ? text : before.personal,
           before.own,
+          before.projects,
         );
       }
 

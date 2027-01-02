@@ -591,6 +591,7 @@ test('a failed run names its failing action in error.action, output.failedAction
     type: 'OpenApiConnection',
     status: 'Failed',
     code: 'ActionFailed',
+    statusCode: 502,
     message: 'The action answered status 502.',
   });
   const [connector] = byKind(spans, 'connector');

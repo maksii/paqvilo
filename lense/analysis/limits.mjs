@@ -64,6 +64,28 @@ export function parseAnalysisLimitOptions(values = []) {
   return limits;
 }
 
+/**
+ * The rules that fail an analysis whatever their severity is (the catalogue's `analysis.failOnRules`): a list of rule ids.
+ * Whether a rule exists is checked where the rules are loaded.
+ */
+export function parseFailOnRules(value, label = 'analysis.failOnRules') {
+  if (!Array.isArray(value) || value.some((id) => typeof id !== 'string' || !/^[\w.-]{1,64}$/.test(id)))
+    throw new Error(`${label} must be a list of analysis rule ids, such as DV-ENV-001`);
+  return [...new Set(value)];
+}
+
+/** `--fail-on-rule <id>[,<id>]` values, repeatable; `none` alone names no rule. Undefined without the option. */
+export function parseFailOnRuleOptions(values) {
+  if (values === undefined) return undefined;
+  const ids = values.flatMap((value) => value.split(',')).map((id) => id.trim());
+  if (ids.length === 1 && ids[0] === 'none') return [];
+  try {
+    return parseFailOnRules(ids, '--fail-on-rule');
+  } catch (error) {
+    throw Object.assign(error, { code: 'invalid_argument' });
+  }
+}
+
 /** The ceiling each inventory skip reason exhausted (records and content units share the files ceiling). */
 export const LIMIT_REASONS = Object.freeze({
   'file-count-limit': 'files',

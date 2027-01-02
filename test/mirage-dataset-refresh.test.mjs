@@ -68,3 +68,50 @@ test('start and status warn about a changed dataset until start refreshes it, an
   assert.equal(state.plugins[0].set.name, 'two');
   assert.deepEqual(state.provenance.datasetSlices, ['items']);
 });
+
+test('a preset without a startup profile also gets the dataset files of hostedData, and a refresh of them', async (t) => {
+  const { directory, defaults, start, run } = await workspace(t);
+  const config = path.join(directory, 'team.json');
+  const target = ['--config', config, '--site', 'portal'];
+  const file = path.join(directory, 'labels.json');
+  const labels = (name) =>
+    fs.writeFile(
+      file,
+      JSON.stringify({
+        mappings: { x_label: { idColumn: 'x_labelid', entitySet: 'x_labels' } },
+        tables: { x_label: [{ x_labelid: '00000000-0000-4000-8000-000000000001', x_name: name }] },
+      }),
+    );
+  const mirage = {
+    port: 0,
+    dataPacks: ['./pack.mjs'],
+    preset: 'base',
+    presetMode: 'bootstrap',
+    hostedData: { labels: { file: './labels.json', tables: { x_label: { columns: ['x_name'] } } } },
+  };
+  const portal = { source: 'portal', environments: { dev: 'https://test.invalid' }, mirage };
+  await fs.writeFile(config, JSON.stringify({ sourceRoot: defaults, sites: { portal } }));
+  await fs.writeFile(path.join(directory, 'pack.mjs'), pack(1, 'one'));
+  const stop = async () => {
+    const stopped = await run(['mirage', 'stop', ...target, '--json']);
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+  };
+  const stored = async ({ stateFile }) => {
+    const { plugins, tables } = await readStateFile(stateFile);
+    return [plugins[0].set.name, tables.x_label.map(({ x_name: name }) => name)];
+  };
+  await labels('First');
+  const first = await start(target);
+  await stop();
+  assert.deepEqual(await stored(first), ['one', ['First']]);
+
+  await labels('Second');
+  const kept = await run(['mirage', 'start', ...target]);
+  assert.equal(kept.status, 0, kept.stdout + kept.stderr);
+  assert.match(kept.stdout, /Warning: Dataset 'labels' .*--refresh-dataset labels/);
+  await stop();
+  assert.deepEqual(await stored(first), ['one', ['First']]);
+  const refreshed = await start([...target, '--refresh-dataset', 'labels']);
+  await stop();
+  assert.deepEqual(await stored(refreshed), ['one', ['Second']]);
+});

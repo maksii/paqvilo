@@ -186,3 +186,56 @@ test('markup that a page script inserts loads the local files, and other markup 
   );
   assert.deepEqual(problems, []);
 });
+
+// What a page requests, next to addresses that are only text in it.
+const BLOCKED = `<html><head><script src="https://cdn.contoso.test/lib.js?key=invented-secret" integrity="sha256-AAAA" crossorigin="anonymous"></script>
+<link rel="stylesheet" href="https://cdn.contoso.test/site.css"><script src="https://cdn.contoso.test/mapped.js"></script></head>
+<body><p>https://cdn.contoso.test/text.js</p><img alt="" src="https://img.contoso.test/a.png">
+<iframe title="Report" src="https://reports.contoso.test/embed?id=7"></iframe>
+<script>
+  const late = document.createElement('script');
+  late.src = 'https://cdn.contoso.test/late.js';
+  document.head.append(late);
+</script></body></html>`;
+
+test('a confined page tells the runtime which external URLs were blocked', async (t) => {
+  const fixture = await profileFixture(t);
+  await fs.writeFile(path.join(fixture.sourceDir, 'web-templates/Main.webtemplate.source.html'), BLOCKED);
+  await fs.writeFile(path.join(fixture.root, 'mapped.js'), 'window.mapped = true;');
+  const app = await createSimulator({
+    sourceDir: fixture.sourceDir,
+    projectRoot: fixture.root,
+    stateFile: path.join(fixture.root, 'state.json'),
+    port: 0,
+    watch: false,
+    contentPolicyDefaults: { confinePortalPages: true },
+    localResources: [{ url: 'https://cdn.contoso.test/mapped.js', file: 'mapped.js' }],
+  });
+  fixture.onCleanup(() => app.close());
+  const browser = await chromium.launch(browserLaunchOptions({ headless: true }));
+  ownedFixture(t).add(() => browser.close());
+  const page = await browser.newPage();
+  const expected = 5;
+  let reports = 0;
+  const all = new Promise((resolve) => {
+    page.on('response', (response) => {
+      if (response.url().endsWith('/_sim-local/resources/blocked') && ++reports === expected) resolve();
+    });
+  });
+  await page.goto(app.url + '/');
+  await all;
+  const { recording, blocked } = await (await fetch(app.url + '/_sim/api/local-resources')).json();
+  assert.equal(recording, true);
+  assert.deepEqual(
+    blocked
+      .map(({ url, element, query, integrity, pages }) => [url, element, query, integrity, ...pages])
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1)),
+    [
+      ['https://cdn.contoso.test/late.js', 'script', false, null, '/'],
+      ['https://cdn.contoso.test/lib.js', 'script', true, 'sha256-AAAA', '/'],
+      ['https://cdn.contoso.test/site.css', 'link', false, null, '/'],
+      ['https://img.contoso.test/a.png', null, false, null, '/'],
+      ['https://reports.contoso.test/embed', 'iframe', true, null, '/'],
+    ],
+  );
+});

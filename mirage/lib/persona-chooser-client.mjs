@@ -64,7 +64,74 @@ if (root) {
       button.textContent = pinned ? '★' : '☆';
     }
   };
-  const refresh = async (address) => {
+  const pickerRequest = (address) => {
+    const request = new URL(address);
+    request.searchParams.set('view', 'picker');
+    for (const name of ['pin', 'recent']) {
+      request.searchParams.delete(name);
+      for (const value of preferences[name]) request.searchParams.append(name, value);
+    }
+    return request;
+  };
+  const pickerResults = async (request, signal) => {
+    const response = await fetch(request, { signal });
+    if (!response.ok) throw new Error('The persona list could not be refreshed. Use Search to retry.');
+    const parsed = new DOMParser().parseFromString(await response.text(), 'text/html'),
+      results = parsed.querySelector('.chooser-results');
+    if (!results) throw new Error('The sign-in request has changed. Reload this page to continue.');
+    return results;
+  };
+  // Groups that need no request when they open: loaded ones, and ones the page opened itself with the rows it has.
+  const settled = new WeakSet(),
+    loading = new WeakMap();
+  const restLink = (group) => group.querySelector('[data-chooser-group-link]');
+  const loadGroup = async (group) => {
+    const request = pickerRequest(location.href);
+    request.searchParams.set('personaSection', group.dataset.chooserGroup);
+    group.setAttribute('aria-busy', 'true');
+    try {
+      const results = await pickerResults(request);
+      if (!group.isConnected) return;
+      const next = results.querySelector('.chooser-group');
+      if (!next) throw new Error('The persona list has changed. Use Search to refresh it.');
+      const loaded = document.importNode(next, true),
+        summary = group.querySelector('summary');
+      // The summary stays in the page, so it keeps the keyboard focus.
+      summary.replaceChildren(...loaded.querySelector('summary').childNodes);
+      while (summary.nextSibling) summary.nextSibling.remove();
+      loaded.querySelector('summary').remove();
+      group.append(...loaded.childNodes);
+      settled.add(group);
+      group.dataset.chooserLoaded = '';
+      decorate();
+      root.querySelector('[data-chooser-error]').textContent = '';
+    } catch (error) {
+      if (group.isConnected) root.querySelector('[data-chooser-error]').textContent = error.message;
+    } finally {
+      group.removeAttribute('aria-busy');
+    }
+  };
+  const showGroup = (group) => {
+    if (!loading.has(group))
+      loading.set(
+        group,
+        loadGroup(group).finally(() => loading.delete(group)),
+      );
+    return loading.get(group);
+  };
+  /** After the list was drawn: the groups open as the page sent them, or as `before` had them. */
+  const settleGroups = (before) => {
+    const loads = [];
+    for (const group of root.querySelectorAll('.chooser-group')) {
+      const previous = before?.get(group.dataset.chooserGroup);
+      if (previous) group.open = previous.open;
+      if (!group.open) continue;
+      if (restLink(group) && (previous?.loaded || !group.querySelector('.chooser-card'))) loads.push(showGroup(group));
+      else settled.add(group);
+    }
+    return Promise.all(loads);
+  };
+  const refresh = async (address, { keepGroups = false } = {}) => {
     const count = [...new FormData(form)].filter(
       ([name, value]) => ['role', 'tag', 'group', 'subgroup', 'account', 'hasRoles'].includes(name) && value,
     ).length;
@@ -74,22 +141,24 @@ if (root) {
     const active = (controller = new AbortController());
     const visible = new URL(address, location.href);
     for (const name of ['view', 'pin', 'recent']) visible.searchParams.delete(name);
-    const request = new URL(visible);
-    request.searchParams.set('view', 'picker');
-    for (const name of ['pin', 'recent'])
-      for (const value of preferences[name]) request.searchParams.append(name, value);
+    const request = pickerRequest(visible);
     root.setAttribute('aria-busy', 'true');
     try {
-      const response = await fetch(request, { signal: active.signal });
-      if (!response.ok) throw new Error('The persona list could not be refreshed. Use Search to retry.');
-      const parsed = new DOMParser().parseFromString(await response.text(), 'text/html'),
-        results = parsed.querySelector('.chooser-results');
-      if (!results) throw new Error('The sign-in request has changed. Reload this page to continue.');
+      const results = await pickerResults(request, active.signal);
       if (controller !== active) return;
+      const before = keepGroups
+        ? new Map(
+            [...root.querySelectorAll('.chooser-group')].map((group) => [
+              group.dataset.chooserGroup,
+              { open: group.open, loaded: 'chooserLoaded' in group.dataset || loading.has(group) },
+            ]),
+          )
+        : null;
       root.querySelector('.chooser-results').replaceWith(document.importNode(results, true));
       history.replaceState(null, '', visible);
       decorate();
       root.querySelector('[data-chooser-error]').textContent = '';
+      await settleGroups(before);
     } catch (error) {
       if (error.name !== 'AbortError') root.querySelector('[data-chooser-error]').textContent = error.message;
     } finally {
@@ -127,7 +196,23 @@ if (root) {
         const others = preferences.pin.filter((v) => v !== value);
         preferences.pin = pinned ? others : [value, ...others].slice(0, 100);
       });
-      void refresh(location.href);
+      void refresh(location.href, { keepGroups: true }).then(() => {
+        // The list was drawn again: give the focus back to the same pin unless it has moved on.
+        if (document.activeElement !== document.body) return;
+        [...root.querySelectorAll('[data-chooser-pin]')]
+          .find((button) => button.dataset.chooserPin === value && button.getClientRects().length)
+          ?.focus();
+      });
+      return;
+    }
+    // A group that fits one request opens in place; a longer one follows the link to its own pages.
+    const rest = event.target.closest('[data-chooser-group-link="inline"]');
+    if (rest && !(event.ctrlKey || event.metaKey || event.shiftKey || event.altKey)) {
+      event.preventDefault();
+      const group = rest.closest('.chooser-group');
+      void showGroup(group).then(() => {
+        if (document.activeElement === document.body) group.querySelector('summary').focus();
+      });
       return;
     }
     const link = event.target.closest('[data-chooser-more],[data-chooser-clear]');
@@ -146,6 +231,18 @@ if (root) {
       root.querySelector('input[type=search]').focus();
     }
   });
+  // toggle does not bubble. The browser also sends it for a group that arrives open: settleGroups has seen those.
+  root.addEventListener(
+    'toggle',
+    (event) => {
+      const group = event.target;
+      if (!group.matches('.chooser-group')) return;
+      if (group.open && restLink(group) && !settled.has(group)) void showGroup(group);
+      // Folded and opened again, a group the page sent open with part of its rows loads the rest.
+      if (!group.open && !('chooserLoaded' in group.dataset)) settled.delete(group);
+    },
+    true,
+  );
   choice.addEventListener('submit', (event) => {
     const card = event.submitter?.closest('[data-chooser-key]');
     if (card) {
@@ -158,5 +255,6 @@ if (root) {
   globalThis.addEventListener('popstate', () => location.reload());
   presentation(root.dataset.presentation === 'dialog');
   decorate();
-  if (preferences.pin.length || preferences.recent.length) void refresh(location.href); // NOSONAR: module-level promise chain must not block evaluation
+  void settleGroups();
+  if (preferences.pin.length || preferences.recent.length) void refresh(location.href, { keepGroups: true }); // NOSONAR: module-level promise chain must not block evaluation
 }

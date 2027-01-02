@@ -204,3 +204,49 @@ test('expectedPageErrors entries classify their exact message, script and page; 
   await assert.rejects(run(['/plain'], [{ ...entry, script: 'thrower.js' }]), /script path/);
   await assert.rejects(run(['/plain'], [entry, { ...entry, id: 'again' }]), /twice/);
 });
+
+test('an entry with a sourceGuard applies while the sources have the defect, and strict asks for its removal after the fix', async (t) => {
+  const root = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-acceptance-source-guard-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const sources = path.join(root, 'portal');
+  const template = path.join(sources, 'Header.webtemplate.source.html');
+  await fs.mkdir(sources);
+  await fs.writeFile(template, `<script src="${LEGACY}"></script>`);
+  const { origin } = await loopbackServer(t, serve);
+  const run = (pagePath, strict = false) =>
+    runAcceptance({
+      browser: shared.browser,
+      localUrl: origin,
+      outputDir: path.join(root, 'evidence'),
+      timeout: ACCEPTANCE_HANG_GUARD_MS,
+      strict,
+      sourceRoots: [sources],
+      expectedConsole: [
+        {
+          id: 'legacy-widget',
+          message: refusal(origin),
+          evidence: 'reference capture of the same refusal',
+          sourceGuard: { file: 'Header.webtemplate.source.html', contains: `src="${LEGACY}"` },
+        },
+      ],
+      flows: [{ name: 'Open', steps: [{ action: 'navigate', path: pagePath }] }],
+    });
+
+  const present = await run('/legacy', true);
+  assert.equal(present.passed, true, JSON.stringify(present.flows[0].unexpectedConsoleErrors));
+  assert.equal(present.expectedConsole[0].matched, 1);
+  assert.equal(present.allowancesNoLongerNeeded, undefined);
+
+  await fs.writeFile(template, '<header></header>');
+  const fixed = await run('/plain');
+  assert.equal(fixed.passed, true, 'the entry is not stale: it does not apply');
+  assert.equal(fixed.unmatchedExpectedConsole, undefined);
+  assert.deepEqual(
+    fixed.allowancesNoLongerNeeded.map(({ id, reason }) => [id, reason]),
+    [['legacy-widget', `Header.webtemplate.source.html no longer contains ${JSON.stringify(`src="${LEGACY}"`)}`]],
+  );
+  assert.equal((await run('/plain', true)).passed, false);
+  const again = await run('/legacy');
+  assert.equal(again.passed, false, 'the message fails again once the sources are fixed');
+  assert.equal(again.flows[0].unexpectedConsoleErrors.length, 1);
+});

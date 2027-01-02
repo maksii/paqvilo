@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { DEV_PROBLEM_MATCHER, STANDALONE_PROBLEM_MATCHER } from './dev-messages.mjs';
+import { DEV_PROBLEM_MATCHER } from './dev-messages.mjs';
 import { assertScaffoldPath } from './scaffold.mjs';
 import { readPackageManifest, stripByteOrderMark } from './local-file.mjs';
 import { catalogueFolders, loadCatalogue, resolveMirageConfig } from './config.mjs';
@@ -114,7 +114,7 @@ export function editorFiles({
     tasks.push(cliTask(label(script), workflow, DEV_PROBLEM_MATCHER));
   for (const file of standaloneProjects) {
     const workflow = standaloneWorkflow({ file, browser, own: standaloneBrowsers[file] });
-    tasks.push(cliTask(label(`mirage:dev (${file})`), workflow, STANDALONE_PROBLEM_MATCHER));
+    tasks.push(cliTask(label(`mirage:dev (${file})`), workflow, DEV_PROBLEM_MATCHER));
   }
   const configurations = browserLaunches({ sites, portalSites, browser, label, sourceRoot, siteRoots });
   // Plug-ins run on the .NET Framework on Windows and on .NET on macOS and Linux; a project may be opened on any of them.

@@ -134,7 +134,7 @@ test('an unmanaged solution leaves its roles, profiles and masking rules when it
   assert.deepEqual([counts(org), await org.access()], [before, access]);
 });
 
-test('a solution that an earlier version stored on its rows leaves them too', async (t) => {
+test('a solution that its rows name leaves them too', async (t) => {
   const org = await organization(t);
   await org.importZip(zip('Tools', { role: { Read: 'Global' }, files: MASKING }));
   await assign(org);
@@ -548,7 +548,7 @@ test('two roles of one name with different ids stay two and are reported', async
   assert.deepEqual(conflicts(), []);
 });
 
-// @test-kind contract: a definition without an id is the one of its name, as in files of earlier versions
+// @test-kind contract: a definition without an id is the one of its name
 test('definitions match by id where both have one, and else by name', () => {
   const role = (layer, name, roleid) =>
     inventoryRecord({ component: 'role', id: roleid, name, solution: `S${layer}`, layer, privileges: [] });

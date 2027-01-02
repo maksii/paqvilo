@@ -6,6 +6,8 @@ export const DATASET_ERRORS = Object.freeze({
   ambiguous: 'DATASET_PACK_AMBIGUOUS',
   invalid: 'DATASET_INVALID',
   keyMissing: 'DATASET_KEY_MISSING',
+  keyConflict: 'DATASET_KEY_CONFLICT',
+  entitySetConflict: 'DATASET_ENTITY_SET_CONFLICT',
   lookup: 'DATASET_LOOKUP_UNRESOLVED',
   schema: 'DATASET_SCHEMA_VIOLATION',
   conflict: 'DATASET_SLICE_CONFLICT',

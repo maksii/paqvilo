@@ -12,13 +12,45 @@ import { waitOutSharingHold } from './record-file-lease.mjs';
 
 const sha256 = (text) => createHash('sha256').update(text).digest('hex');
 const INDEX_VERSION = 1;
-// What compact() may remove: another storage's root can be below this one (blobs/<id>).
-const OBJECT_NAME = /^[0-9a-f]{64}$/;
-const TEMP_NAME = /^(?:put|index)-/;
+// The whole names that this storage gives. compact() and a reset (state-reset.mjs) remove nothing else: another storage's
+// root can be below this one (blobs/<id>), and a person can keep files there.
+/** The name of stored bytes, and of a staged block and its folder. */
+export const OBJECT_NAME = /^[0-9a-f]{64}$/;
+const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
+/** The name of a file in `tmp`. */
+export const TEMP_NAME = new RegExp(String.raw`^(?:put-${UUID}|index-${UUID}\.json)$`);
 // putMany: objects received at a time, and objects or bytes per write of the index (a batch holds its bodies in memory).
 const RECEIVERS = 8;
 const INDEX_BATCH = 128;
 const INDEX_BATCH_BYTES = 32 * 1024 * 1024;
+
+/**
+ * Reads the objects below `root` while no provider runs, and creates nothing there: resolves to a function from a key to
+ * its bytes, or null where the root has no such object.
+ */
+export async function closedStorageReader(root) {
+  const file = path.join(root, 'index.json');
+  const text = await fs.readFile(file, 'utf8').catch((error) => {
+    if (error.code === 'ENOENT') return '{}';
+    throw error;
+  });
+  let entries;
+  try {
+    ({ entries } = JSON.parse(text));
+  } catch {
+    throw new ProviderError('Unavailable', `Storage index ${file} is unreadable.`, {
+      diagnostic: 'PROVIDER_INDEX_CORRUPT',
+    });
+  }
+  return async (key) => {
+    const digest = Object.hasOwn(entries ?? {}, key) ? entries[key]?.sha256 : null;
+    if (!OBJECT_NAME.test(digest)) return null;
+    return fs.readFile(path.join(root, 'objects', digest)).catch((error) => {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    });
+  };
+}
 
 /** createLocalDiskStorage({ root, id, clock, ids, maxBytes, sasBaseUrl, sasSecret }) → storage provider. */
 export function createLocalDiskStorage({

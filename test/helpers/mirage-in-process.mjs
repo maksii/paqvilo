@@ -23,6 +23,7 @@ import mirage, { mirageCommandConfiguration, portAvailable } from '../../lense/c
 import { LENSE_OPTIONS, parseOptions } from '../../lense/cli-options.mjs';
 import { failureDocument, jsonEnvelope } from '../../lense/cli-envelope.mjs';
 import { newStartIdentity } from '../../lense/process-identity.mjs';
+import { IDENTITY_PATH } from '../../mirage/lib/runtime-identity.mjs';
 import { START_CHANNEL_ENV, startChannelReporter } from '../../lense/start-channel.mjs';
 import {
   makeTemporaryDirectory,
@@ -319,6 +320,16 @@ function runtimeDouble({ pid, child, argv, options, reserved }) {
     const hold = holds.get(pathname);
     if (hold) return hold(request, response);
     if (runtime.respond?.(request, response, send)) return;
+    // The identity document of a runtime (mirage/docs/runtime-identity.md), as far as the toolkit commands read it.
+    if (request.method === 'GET' && pathname === IDENTITY_PATH)
+      return send(200, {
+        schemaVersion: 1,
+        service: 'mirage',
+        toolkit: { name: 'paqvilo', version: '0.0.0' },
+        instance: { id: `double-${pid}`, pid },
+        runtime: { kind: runtime.kind },
+        sources: values.source ? { folder: path.basename(values.source) } : null,
+      });
     if (request.method === 'GET' && pathname === '/_sim/api/status') return send(200, status());
     if (request.method === 'GET' && pathname === '/_sim/api/state') return send(200, { csrf, status: status() });
     if (request.method === 'POST' && pathname === '/_sim/api/shutdown') {

@@ -46,7 +46,6 @@ function ciFixture(t) {
      try { process.kill(pid, 0); return true; } catch (error) { return error.code === 'EPERM'; } }
    export const processIdentity = (pid) => (isAlive(pid) ? 'fixture:' + pid : null);
    export const processIdentityAsync = async (pid) => processIdentity(pid);
-   export const listProcesses = async () => null;
    export async function endRecordedWindowsProcess() { return 'refused'; }
    export const lockHost = () => 'fixture';
    export const isForeignHost = () => false;

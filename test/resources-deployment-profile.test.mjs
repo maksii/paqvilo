@@ -67,6 +67,16 @@ test('a profile with a Pages file is inspected with its patches', async (t) => {
   assert.deepEqual(snippets(run.stdout), ['Patched']);
 });
 
+test('an explicit profile that only the configuration declares is inspected with its patches', async (t) => {
+  const root = project(t, {
+    profile: '{ pages: dev.pages.yml }',
+    environment: '{ url: https://contoso-dev.example.invalid, deploymentProfile: dev }',
+  });
+  const run = await resources(root);
+  assert.equal(run.code, 0, `${run.stdout}${run.stderr}`);
+  assert.deepEqual(snippets(run.stdout), ['Patched']);
+});
+
 test("an environment's explicit profile that the export lacks still fails and names it", async (t) => {
   const root = project(t, {
     profile: '{ environmentVariables: dev.settings.json }',

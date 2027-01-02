@@ -140,7 +140,6 @@ test('a read that passes the join limit names the link, its rows and the setting
 test('a site that hides error detail keeps the join, its rows and the setting out of the visitor answers', async (t) => {
   const site = await start(t, {
     innerError: false,
-    observed: { liquidFetchExecution: 'lazy-query-drop', liquidFetchErrorMessage: 'target-invocation' },
   });
   const { status, body } = await site.portalApi();
   assert.equal(status, 400);

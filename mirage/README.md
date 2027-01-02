@@ -30,21 +30,22 @@ never reads it.
 
 ## Pick the session that fits
 
-| Command          | What it does                                                                                   |
-| ---------------- | ---------------------------------------------------------------------------------------------- |
-| `demo`           | Copies a populated, editable example and opens the development browser                         |
-| `init`           | Writes a per-site Mirage project file from your catalogue, for use with `--project`            |
-| `dev`            | Starts runtimes and opens the development browser; stops the runtimes it started when it ends  |
-| `start`          | Starts owned runtimes in the background                                                        |
-| `status`, `stop` | Inspects or stops the background runtimes of one selection (see below)                         |
-| `whoami`         | Asks a loopback address which Mirage serves it ([runtime identity](docs/runtime-identity.md))  |
-| `serve`          | Runs one foreground runtime without the development browser; stop with Ctrl+C                  |
-| `inspect`        | Prints what the importer read from the sources (`--json`)                                      |
-| `data`           | `data scaffold` and `data generate` write local datasets ([data packs](docs/data-packs.md))    |
-| `scene`          | Runs and monitors [scripted activity](docs/scenes.md) in the current workspace                 |
-| `preflight`      | Reports missing prerequisites for a scenario ([preflight](docs/capabilities-and-preflight.md)) |
-| `trace`          | Reads the activity of a running runtime ([request tracing](docs/tracing.md))                   |
-| `operations`     | Lists or changes operation modes ([operations](docs/operations.md#from-the-command-line))      |
+| Command                        | What it does                                                                                   |
+| ------------------------------ | ---------------------------------------------------------------------------------------------- |
+| `demo`                         | Copies a populated, editable example and opens the development browser                         |
+| `init`                         | Writes a per-site Mirage project file from your catalogue, for use with `--project`            |
+| `dev`                          | Starts runtimes and opens the development browser; stops the runtimes it started when it ends  |
+| `start`                        | Starts owned runtimes in the background                                                        |
+| `status`, `stop`               | Inspects or stops the background runtimes of one selection (see below)                         |
+| `whoami`                       | Asks a loopback address which Mirage serves it ([runtime identity](docs/runtime-identity.md))  |
+| `serve`                        | Runs one foreground runtime without the development browser; stop with Ctrl+C                  |
+| `inspect`                      | Prints what the importer read from the sources (`--json`)                                      |
+| `data`                         | `data scaffold` and `data generate` write local datasets ([data packs](docs/data-packs.md))    |
+| `capture-data`, `compare-data` | Take declared rows from the hosted site into a dataset file ([rows](docs/hosted-data.md))      |
+| `scene`                        | Runs and monitors [scripted activity](docs/scenes.md) in the current workspace                 |
+| `preflight`                    | Reports missing prerequisites for a scenario ([preflight](docs/capabilities-and-preflight.md)) |
+| `trace`                        | Reads the activity of a running runtime ([request tracing](docs/tracing.md))                   |
+| `operations`                   | Lists or changes operation modes ([operations](docs/operations.md#from-the-command-line))      |
 
 `paqvilo mirage --help` lists the other tools (render, inventories, parity and verification runners), `--state-dir` and
 the `setup` alias; every command answers `--help` with its own options.

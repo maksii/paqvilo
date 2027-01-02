@@ -122,7 +122,6 @@ const KINDS = Object.freeze([
   'servicebus',
   'eventhub',
   'eventgrid',
-  'webhook',
   'job',
   'workflow',
   'server-logic',
@@ -2256,7 +2255,9 @@ function describeSources(sources) {
       return {
         file: source.file ?? source.path,
         location: source.path + (source.line ? ':' + source.line : ''),
-        label: [source.kind, source.name].filter(Boolean).join(' · '),
+        label: [source.kind, source.name, source.correction && `correction ${source.correction}`]
+          .filter(Boolean)
+          .join(' · '),
       };
     if (missing.has(ref)) return { label: 'No source file found' };
     return { label: sources ? 'Source unavailable' : '…' };
@@ -2318,7 +2319,14 @@ function renderedRows(ctx, d, spans, sources, page = false) {
       { label: 'Result', render: (span) => resultBadge(span.status) },
     ],
   });
-  return warning + rows;
+  return warning + usedCorrections(sources) + rows;
+}
+/** The local corrections whose records a page used, or ''. */
+function usedCorrections(sources) {
+  const ids = [...new Set((sources?.items ?? []).map((item) => item.correction).filter(Boolean))];
+  if (!ids.length) return '';
+  const names = ids.map((id) => `<code>${e(id)}</code>`).join(', ');
+  return `<p class="ui-help">Local corrections used: ${names}</p>`;
 }
 /** The saved rendering evidence of a route, or ''. */
 function evidenceOf(ctx, route) {

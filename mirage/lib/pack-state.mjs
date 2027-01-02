@@ -5,10 +5,10 @@
 import { sameToken } from './admin-origin.mjs';
 import { STATE_ENTRY_CHECKS } from './data.mjs';
 import { DATASET_ERRORS, datasetError, nameList } from './dataset-error.mjs';
-import { preparePackRules, presetRules, refreshPackRules, stateRuleKeys } from './pack-rules.mjs';
+import { preparePackRules, presetRules, refreshPackRules, stateRuleFindings } from './pack-rules.mjs';
 import { builtinPresets } from './presets.mjs';
 import { presetVersionFindings } from './preset-version.mjs';
-import { unknownRuleKeys } from './rule-keys.mjs';
+import { ruleFindings } from './platform-columns.mjs';
 import { readStateFile } from './state-storage.mjs';
 
 const ROUTE = /^\/(?:_sim|__sim)\/api(\/(?:datasets|pack-rules)(?:\/.*)?)$/;
@@ -17,13 +17,62 @@ export const routes = Object.freeze(['/datasets', '/pack-rules']);
 
 const sliceDetails = (state, id) => state.provenance?.datasetSliceDetails?.[id];
 const isPresetVersion = ({ code }) => code === 'PRESET_DRIFT' || code === 'PRESET_VERSION_UNAVAILABLE';
-const isRules = (finding) => !finding.dataset && !isPresetVersion(finding);
+const isRules = (finding) => !finding.dataset && !finding.datasets && !isPresetVersion(finding);
 // A finding holds while the receipt it is about is the same: applying a preset, a reset or a refresh writes another.
 function receiptMark(state, finding) {
   let receipt = state.provenance?.presetRules;
   if (finding.dataset) receipt = sliceDetails(state, finding.dataset);
   else if (isPresetVersion(finding)) receipt = state.provenance?.presetVersions?.[finding.preset];
   return JSON.stringify(receipt ?? null, (key, value) => (key === 'added' ? undefined : value));
+}
+
+/** Whether a start without the slice takes it back: it was applied as a temporary one (markTemporary). */
+const isTemporary = (receipt) => receipt?.options?.temporary === true;
+const LISTED_ROWS = 5;
+const listed = (rows) =>
+  rows
+    .slice(0, LISTED_ROWS)
+    .map(({ table, id }) => `${table}(${id})`)
+    .join(', ') + (rows.length > LISTED_ROWS ? ` and ${rows.length - LISTED_ROWS} more` : '');
+
+/** What a start reports about a temporary slice that it took back (takeBackDatasets). */
+function takenBackFindings({ id, pack, removed, changedRows, changedRules, referencedRows, keptKeys }) {
+  const count = Object.values(removed).reduce((sum, rows) => sum + rows, 0);
+  const about = { dataset: id, pack };
+  const findings = [
+    {
+      code: 'DATASET_TAKEN_BACK',
+      severity: 'info',
+      ...about,
+      removed,
+      message: `Took back the temporary dataset '${id}', which this start does not name: ${count} row(s), with its rules, permissions, roles and personas.`,
+    },
+  ];
+  const kept = [
+    changedRows.length && `changed since: ${listed(changedRows)}`,
+    referencedRows.length && `needed by other data: ${listed(referencedRows)}`,
+    changedRules.length && `changed rules: ${changedRules.join(', ')}`,
+  ].filter(Boolean);
+  if (kept.length)
+    findings.push({
+      code: 'DATASET_ROWS_KEPT',
+      severity: 'warning',
+      ...about,
+      changedRows,
+      changedRules,
+      referencedRows,
+      message: `The temporary dataset '${id}' was taken back, but these stay in the state as your own data: ${kept.join('; ')}. Delete them there when you do not want them.`,
+    });
+  const keys = keptKeys.map(({ table, idColumn }) => `${table}.${idColumn}`).join(', ');
+  if (keptKeys.length)
+    findings.push({
+      code: 'DATASET_KEY_KEPT',
+      severity: 'warning',
+      ...about,
+      keptKeys,
+      message: `The temporary dataset '${id}' was taken back, but rows are still stored by the primary key that it stated and have no other ID, so the key stays: ${keys}. Another key for the table is refused until you delete these rows.`,
+    });
+  return findings;
 }
 
 const refreshIds = (value) => {
@@ -36,7 +85,7 @@ const refreshIds = (value) => {
  * `state()` is the live state and `library()` the presets of the loaded packs. `preset` is the startup preset and
  * `applying` says that this start applies it. `datasets` are the slices of the startup profile, `groupDatasets` the
  * slice IDs of every site in a shared organization, and `sources()` what applyStartupDatasets takes. `mergesPresets` says
- * that a preset replaces only its own tables, as in a runtime without a portal.
+ * that a preset replaces only its own tables, as in a runtime without a portal. `schema()` is that of the Solutions.
  */
 export function createPackState({
   state,
@@ -49,6 +98,7 @@ export function createPackState({
   groupDatasets = [],
   owner = true,
   sources = null,
+  schema = () => null,
   refreshDatasets = [],
   refreshRules = false,
   diagnostic,
@@ -84,6 +134,10 @@ export function createPackState({
     return items;
   };
 
+  // The slices of the state that neither this start nor a site of the group names. Only the owner answers for them.
+  const unnamed = (current) =>
+    owner ? (current.provenance?.datasetSlices ?? []).filter((id) => !configured.has(id)) : [];
+
   const describe = () => {
     const current = state();
     const differing = drift();
@@ -94,27 +148,38 @@ export function createPackState({
         return {
           id,
           pack: receipt?.packId ?? null,
-          version: receipt?.version ?? receipt?.provenance?.version ?? null,
+          version: receipt?.version ?? null,
           options: receipt?.options ?? null,
           drift: differing.some((finding) => finding.dataset === id),
         };
       }),
-      rules: presetRules
-        ? {
-            preset: presetRules.preset,
-            pack: presetRules.pack,
-            count: presetRules.rules.length,
-            drift: differing.some(isRules),
-          }
-        : null,
+      rules:
+        presetRules && !presetRules.own
+          ? {
+              preset: presetRules.preset,
+              pack: presetRules.pack,
+              count: presetRules.rules.length,
+              drift: differing.some(isRules),
+            }
+          : null,
       drift: differing,
     };
   };
 
   return {
     drift,
-    /** What to report about the packs and the state: the open differences, and rule keys that nothing reads. */
-    findings: () => [...drift(), ...stateRuleKeys(state())],
+    /** Report the rows that a dataset file shares with others. It is no difference between the state and a pack. */
+    async reportCollisions() {
+      if (!datasets.some(({ file }) => file)) return;
+      const { recordedLostColumns } = await import('./dataset-lost-columns.mjs');
+      for (const finding of recordedLostColumns(state(), datasets)) diagnostic(finding);
+      if (!preset) return;
+      const { collisionFindings } = await import('./dataset-collisions.mjs');
+      for (const finding of collisionFindings({ state: state(), libraries: libraries(), preset, datasets }))
+        diagnostic(finding);
+    },
+    /** What to report about the packs and the state: the open differences, and what is wrong with the rules. */
+    findings: () => [...drift(), ...stateRuleFindings(state(), schema())],
     describe,
     /** `prepare` of DataStore.init(). */
     prepare(stored) {
@@ -137,12 +202,41 @@ export function createPackState({
       return prepared;
     },
     requestedItems,
-    /** Refresh slices on a snapshot that the caller saves. */
-    async refreshOn(snapshot, items) {
-      const { refreshDataset } = await generation();
-      const reports = [];
-      for (const item of items) reports.push(await refreshDataset(snapshot, item, sources()));
-      return reports;
+    /** The temporary slices that this start takes back. */
+    leaving: (current) => unnamed(current).filter((id) => isTemporary(sliceDetails(current, id))),
+    /** The other slices that this start does not name: what they brought stays. */
+    staying: (current) => unnamed(current).filter((id) => !isTemporary(sliceDetails(current, id))),
+    /** For a start that changes several datasets of a snapshot: the rows that come to light, to check after the last change. */
+    async uncoveredOn(snapshot) {
+      const { uncoveredRows } = await generation();
+      return uncoveredRows(snapshot);
+    },
+    /** Takes slices back on a snapshot that the caller saves. Answers their reports, for takenBack(). */
+    async takeBackOn(snapshot, ids, uncovered) {
+      const { takeBackDatasets } = await generation();
+      return takeBackDatasets(snapshot, ids, { ...sources(), uncovered });
+    },
+    /** Before a preset drops the slices of a snapshot: takes the access along that temporary ones brought. */
+    async beforePreset(snapshot, preset) {
+      const slices = snapshot.provenance?.datasetSlices ?? [];
+      if (preset.tables && slices.length) {
+        const { takeBackMappings } = await import('./dataset-mappings.mjs');
+        // The preset drops all datasets, and its own mappings are there already.
+        takeBackMappings(snapshot, slices, { ...sources(), tables: (table) => !preset.mappings?.[table] });
+      }
+      const ids = slices.filter((id) => isTemporary(sliceDetails(snapshot, id)));
+      if (!preset.tables || !ids.length) return;
+      const { retireTemporaryAccess } = await generation();
+      retireTemporaryAccess(snapshot, ids, { portal: sources().portal, permissions: !preset.permissions });
+    },
+    /** Reports what was taken back, once it is saved. */
+    takenBack(reports) {
+      for (const finding of reports.flatMap(takenBackFindings)) report(finding, state());
+    },
+    /** Apply new and refreshed slices together in the order of the startup profile. */
+    async applyOn(snapshot, refreshing, uncovered) {
+      const { applyStartupDatasets } = await generation();
+      await applyStartupDatasets(snapshot, datasets, { ...sources(), uncovered }, refreshing);
     },
     /** Compare the slices that this start kept (`ids`) with the loaded packs. */
     async compare(ids) {
@@ -153,9 +247,8 @@ export function createPackState({
     },
     async refreshApplied(snapshot, id) {
       if (!sources) throw datasetError(DATASET_ERRORS.sliceUnknown, 'This runtime has no startup datasets.');
-      const { appliedDataset } = await generation();
-      const [result] = await this.refreshOn(snapshot, [appliedDataset(snapshot, id, datasets)]);
-      return result;
+      const { appliedDataset, refreshDataset } = await generation();
+      return refreshDataset(snapshot, appliedDataset(snapshot, id, datasets), sources());
     },
     refreshRulesOn: (snapshot) =>
       refreshPackRules(snapshot, { libraries: libraries(), configured: preset, checks: STATE_ENTRY_CHECKS }),
@@ -251,13 +344,26 @@ export async function savedStateFindings({
   datasets = [],
   sources,
 }) {
+  const schema = sources?.metadata?.schema;
+  const applying = Boolean(preset && presetMode === 'always');
+  const collisions = async () => {
+    if (!datasets.some(({ file }) => file)) return [];
+    const [{ collisionFindings }, { lostColumnFindings }] = await Promise.all([
+      import('./dataset-collisions.mjs'),
+      import('./dataset-lost-columns.mjs'),
+    ]);
+    const start = { state: saved, libraries: [library, builtinPresets], preset, datasets };
+    return [
+      ...collisionFindings(start),
+      ...lostColumnFindings({ ...start, kept: !applying, packs: sources?.packs ?? [] }),
+    ];
+  };
   const installed = (state) => {
     const { pack, rules } = preset ? presetRules(state, [library, builtinPresets], preset) : {};
-    return rules && unknownRuleKeys(rules, () => pack);
+    return rules && ruleFindings(rules, { packOf: () => pack, schema, mappings: state.mappings });
   };
-  if (!saved) return installed({}) ?? [];
+  if (!saved) return [...(installed({}) ?? []), ...(await collisions())];
   const findings = [];
-  const applying = Boolean(preset && presetMode === 'always');
   const packState = createPackState({
     state: () => saved,
     library: () => library,
@@ -267,6 +373,7 @@ export async function savedStateFindings({
     stateFile,
     datasets,
     sources: () => sources,
+    schema: () => schema,
     diagnostic: (finding) => findings.push(finding),
   });
   try {
@@ -277,5 +384,7 @@ export async function savedStateFindings({
   }
   if (!applying) await packState.compare(new Set(saved.provenance?.datasetSlices));
   const replaced = applying ? installed(saved) : undefined;
-  return [...findings, ...(replaced ? [...packState.drift(), ...replaced] : packState.findings())];
+  findings.push(...(await collisions()));
+  const open = replaced ? [...packState.drift(), ...replaced] : packState.findings();
+  return [...findings, ...open];
 }

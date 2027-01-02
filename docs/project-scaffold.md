@@ -65,13 +65,21 @@ and reconcile those values yourself.
 
 `paqvilo init --check [dir] [--config file] [--json]` reads the project without importing pack JavaScript; a relative
 `--config` (default `paqvilo.config.yml`) resolves from the project directory, as it does for `--ready` and
-`--refresh-editor`. It lists `TODO(paqvilo-init):` markers with file/line, validates the catalogue and site/environment
-selections, and reports placeholder `.example.test` origins, missing pack modules, and missing source/Solution folders.
+`--refresh-editor`. It lists `TODO(paqvilo-init):` markers with file/line, validates the catalogue, the site/environment
+selections and the deployment profile that an environment names, and reports placeholder `.example.test` origins, missing pack modules, and missing source/Solution folders.
 Personal environment overrides cannot hide a shared placeholder URL. Missing source paths have warning severity because
 an external checkout may be absent, but any unfinished item still yields exit code 1. A
 [personal project file](configuration.md#personal-project-settings) or a chosen state folder that Git does not ignore is
 an error too (`PROJECT_LOCAL_FILE_NOT_IGNORED`, `PROJECT_STATE_FOLDER_NOT_IGNORED`). Resolve them in the checkout where
-you validate readiness. Removing a marker is an explicit project decision, including confirming that no Solution roots
+you validate readiness.
+
+It also reads `.vscode/tasks.json`. A task with a background problem matcher that starts `lense dev`,
+`lense model-driven dev` or `mirage dev`, directly or through a package script, becomes ready only when its patterns
+match what the command prints. `editor-ready-pattern` names a task whose `endsPattern` cannot match the
+[ready line](cli.md#the-ready-line) of that tool: an error, or a warning when the pattern matches only other wording the
+toolkit prints and does not promise. `editor-begin-pattern` names a missing `beginsPattern` or one that matches nothing
+printed before the ready line. Each finding names the pattern to use, which is the one `init` writes. Other commands and
+a project's own scripts are not judged. Removing a marker is an explicit project decision, including confirming that no Solution roots
 are needed.
 
 The generated markers cover `paqvilo.config.yml`, each pack's `pack.mjs` (description and website match) and

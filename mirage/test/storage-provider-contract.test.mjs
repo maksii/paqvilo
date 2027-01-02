@@ -69,7 +69,7 @@ test('local-disk keeps bytes content-addressed, survives reopen and compacts orp
   ownedFixture(t).add(() => second.close());
   assert.equal((await second.head('x/one')).etag, a.etag);
   await fs.writeFile(path.join(blobs, 'objects', 'f'.repeat(64)), 'orphan');
-  await fs.writeFile(path.join(blobs, 'tmp', 'put-abandoned'), 'partial');
+  await fs.writeFile(path.join(blobs, 'tmp', 'put-00000000-0000-4000-8000-000000000001'), 'partial');
   assert.deepEqual(await second.compact(), { removed: 1, bytes: 6 });
   assert.deepEqual(await fs.readdir(path.join(blobs, 'tmp')), []);
   assert.equal(await second.delete('x/one'), true);

@@ -5,6 +5,7 @@ import {
   createSimulator,
   DataError,
   importSolutionData,
+  loadCompanionServices,
   loadProjectConfig,
   preflight,
 } from 'paqvilo/mirage';
@@ -32,6 +33,15 @@ const requests: number | undefined = simulator.dataverse?.requests().length;
 await simulator.store.update('x_item', 'invented', { x_name: 'Changed' }, { admin: true });
 await simulator.applyPreset('review');
 await simulator.settle();
+const quiet: string[] = (await simulator.settle({ companions: true, timeoutMs: 5000 })).notDrainable;
+const drained: string[] = (await simulator.settle({ companions: { timeoutMs: 5000 } })).drained;
+const reportIfRequested = await simulator.settle({ companions: listening });
+const services: string[] | undefined = reportIfRequested?.drained;
+// @ts-expect-error a boolean flag can be false, in which case there is no report
+reportIfRequested.drained;
+const companionOverrides = { worker: { env: { MODE: 'local', TOKEN: null }, args: ['--port', '0'] } };
+const [service] = await loadCompanionServices({ config: './paqvilo.config.yml', site: 'contoso', companionOverrides });
+const command: string[] = service.command;
 const blocking: number = (await simulator.preflight({ strict: true })).summary.blocking;
 const browser = await chromium.launch(browserLaunchOptions({ ...devices['Desktop Edge'], headless: true }));
 const browserContext = await browser.newContext();

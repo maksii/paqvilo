@@ -5,6 +5,7 @@
 // reserves its port 80 for administrators).
 // Two passes over one simulator: "soap" (UseWebApi=false, CRUD and messages on /XRMServices/2011/Organization.svc/web)
 // and "webapi" (UseWebApi=true, CRUD on the Web API, RetrieveEntityRequest still on SOAP).
+// The last tests run the client with a connection string, as a companion service with `serviceClient: true`.
 // Runs in the full verification gate (`node scripts/ci.mjs sdk`), or alone with
 // `node --test --test-timeout=600000 mirage/test-sdk/serviceclient/gate.test.mjs`.
 import test from 'node:test';
@@ -13,11 +14,14 @@ import { randomInt, randomUUID } from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { buildDotnetProject, dotnetGateFiles, dotnetGateSkip, jsonLines, runSdkChild } from '../dotnet-gate.mjs';
 import { startGate, clientCredentialsToken } from '../harness.mjs';
+import { createSimulator } from '../../api.mjs';
+import { makeTemporaryDirectory } from '../../testing/owned-fixture.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { project, exe } = dotnetGateFiles(here);
@@ -161,19 +165,22 @@ test(
   },
 );
 
-// Both routes run the same client. Build only after a gate binds, whichever test runs first.
+// All tests run the same client. Build only after a gate binds, whichever test runs first.
 let built = false;
+
+function buildGate(t) {
+  if (built && fs.existsSync(exe)) return;
+  const buildStarted = Date.now();
+  buildDotnetProject(project);
+  const buildMs = Date.now() - buildStarted;
+  assert.ok(fs.existsSync(exe), `built executable not found: ${exe}`);
+  t.diagnostic(`dotnet build: ${buildMs} ms`);
+  built = true;
+}
 
 /** Runs both passes of the built client, with `clientEnvironment` deciding how it reaches the simulator. */
 async function runPasses(t, gate, clientEnvironment) {
-  if (!built || !fs.existsSync(exe)) {
-    const buildStarted = Date.now();
-    buildDotnetProject(project);
-    const buildMs = Date.now() - buildStarted;
-    assert.ok(fs.existsSync(exe), `built executable not found: ${exe}`);
-    t.diagnostic(`dotnet build: ${buildMs} ms`);
-    built = true;
-  }
+  buildGate(t);
 
   const token = await clientCredentialsToken(gate);
 
@@ -295,3 +302,56 @@ test(
     });
   },
 );
+
+for (const outbound of ['loopback-only', undefined])
+  test(
+    `ServiceClient(connectionString) connects from a companion service ${outbound ? 'behind' : 'without'} the outbound guard`,
+    { timeout: 600_000, skip: dotnetSkip },
+    async (t) => {
+      buildGate(t);
+      const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-serviceclient-'));
+      t.after(() => fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+      const report = path.join(directory, 'report.json');
+      const appId = '44444444-4444-4444-8444-444444444444';
+      const runtime = await createSimulator({
+        projectRoot: directory,
+        stateDir: directory,
+        runtime: { kind: 'dataverse-api' },
+        dataverse: {
+          enabled: true,
+          port: 0,
+          tds: { enabled: false },
+          applications: [{ appId, displayName: 'Orders', roles: ['System Administrator'] }],
+        },
+        companionServices: [
+          {
+            name: 'orders',
+            command: [exe],
+            admin: false,
+            captureStderr: true,
+            entraAuthority: 'local',
+            clientId: appId,
+            serviceClient: true,
+            ...(outbound && { outbound }),
+            env: {
+              SIM_CONNECTION:
+                'AuthType=ClientSecret;Url=${dataverseOrigin};ClientId=${clientId};ClientSecret=${clientSecret}',
+              SIM_REPORT: report,
+            },
+          },
+        ],
+      });
+      t.after(() => runtime.close());
+
+      const { passes, network } = JSON.parse(await fs.promises.readFile(report, 'utf8'));
+      for (const pass of passes) {
+        assert.equal(pass.error, undefined);
+        assert.deepEqual([pass.name, pass.left], ['Contoso', 0]);
+        assert.match(pass.user, /^(?!0{8}-)[\da-f-]{36}$/);
+      }
+      // MSAL asks login.microsoftonline.com about an unknown authority: that question too stays on this computer.
+      assert.deepEqual(network, [new URL(runtime.dataverse.origin).host]);
+      const question = runtime.dataverse.requests().find((entry) => entry.path === '/common/discovery/instance');
+      assert.equal(question?.status, 200);
+    },
+  );

@@ -50,13 +50,13 @@ function queryValues(url) {
 }
 
 /** The RpcHttp message of a request, for a worker with the capabilities of the current .NET worker or of an older one. */
-function rpcRequest({ request, url, values, body, capabilities }) {
+function rpcRequest({ request, headers: received, url, values, body, capabilities }) {
   const has = (name) => Boolean(capabilities[name]);
   const maps = has('UseNullableValueDictionaryForHttp')
     ? ['nullableHeaders', 'nullableQuery', 'nullableParams', nullable]
     : ['headers', 'query', 'params', Object.fromEntries];
   const [headers, query, params, build] = maps;
-  const headerEntries = Object.entries(request.headers).map(([key, value]) => [key, [value].flat().join(',')]);
+  const headerEntries = Object.entries(received).map(([key, value]) => [key, [value].flat().join(',')]);
   const message = {
     method: request.method,
     url: url.href,
@@ -124,11 +124,17 @@ function endToEnd(headers) {
   );
 }
 
+/** Node.js writes one byte per character, and Kestrel reads header values as UTF-8. */
+const utf8Headers = (headers) =>
+  Object.fromEntries(
+    Object.entries(headers).map(([key, value]) => [key, Buffer.from(value, 'utf8').toString('latin1')]),
+  );
+
 /**
  * Forwards the request to the worker's web server while the worker runs the invocation that the header names. The answer
  * is held back until its first byte: a function that throws ends its request without an error of its own.
  */
-function forward({ target, request, response, invocationId, invocation, limit }) {
+function forward({ target, request, headers, identity, response, invocationId, invocation, limit }) {
   return new Promise((resolve, reject) => {
     const { hostname, port } = new URL(target);
     const outgoing = http.request({
@@ -136,7 +142,8 @@ function forward({ target, request, response, invocationId, invocation, limit })
       port,
       method: request.method,
       path: request.url,
-      headers: { ...endToEnd(request.headers), 'x-ms-invocation-id': invocationId },
+      // After endToEnd, so that a `Connection` header cannot take the identity away.
+      headers: { ...endToEnd(headers), ...utf8Headers(identity), 'x-ms-invocation-id': invocationId },
     });
     const fail = (error) => {
       outgoing.destroy();
@@ -196,10 +203,23 @@ function answerFailure(response, status, kept) {
 /**
  * Answers a request with an HTTP-triggered function. `invoke(fn, payload)` runs it and its other output bindings, and reports
  * its failures; `failed(fn, error)` receives any other reason for an error answer. `limit` is the largest request body in
- * bytes.
+ * bytes. `headers` are those of the request that the function may see, and `identity` those that the host adds.
  */
-export async function runHttpFunction({ route, values, request, response, url, capabilities, invoke, failed, limit }) {
+export async function runHttpFunction({
+  route,
+  values,
+  request,
+  headers: given,
+  identity = {},
+  response,
+  url,
+  capabilities,
+  invoke,
+  failed,
+  limit,
+}) {
   const { fn } = route;
+  const headers = { ...given, ...identity };
   let reported = false;
   const run = async (payload) => {
     try {
@@ -217,7 +237,7 @@ export async function runHttpFunction({ route, values, request, response, url, c
   // Route values also bind to parameters of the function by name, as trigger data.
   const triggerMetadata = {
     ...Object.fromEntries(Object.entries(values).map(([key, value]) => [key, { string: value }])),
-    Headers: { json: JSON.stringify(request.headers) },
+    Headers: { json: JSON.stringify(headers) },
     Query: { json: JSON.stringify(Object.fromEntries(queryValues(url))) },
   };
   const input = (data) => ({ triggerMetadata, inputData: [{ name: fn.trigger.name, data: { http: data } }] });
@@ -225,16 +245,25 @@ export async function runHttpFunction({ route, values, request, response, url, c
     if (Number(request.headers['content-length'] ?? 0) > limit) throw tooLarge();
     if (capabilities.HttpUri) {
       const data = capabilities.RequiresRouteParameters
-        ? rpcRequest({ request, url, values, body: Buffer.alloc(0), capabilities })
+        ? rpcRequest({ request, headers, url, values, body: Buffer.alloc(0), capabilities })
         : {};
       const invocation = run({ ...base, ...input(data) });
-      await forward({ target: capabilities.HttpUri, request, response, invocationId, invocation, limit });
+      await forward({
+        target: capabilities.HttpUri,
+        request,
+        headers: given,
+        identity,
+        response,
+        invocationId,
+        invocation,
+        limit,
+      });
       return;
     }
     const body = await requestBody(request, limit);
     const result = await run({
       ...base,
-      ...input(rpcRequest({ request, url, values, body, capabilities })),
+      ...input(rpcRequest({ request, headers, url, values, body, capabilities })),
     });
     writeResult(response, returned(result, fn.bindings));
   } catch (error) {
@@ -249,20 +278,24 @@ const listedOrigins = ({ origins }) =>
     .split(',')
     .map((item) => item.trim())
     .filter(Boolean);
-/** Why a request reaches no function: foreignCaller, with the pages of the origins that the project lists in Host.CORS. */
+/** Why a request reaches no function: foreignCaller, with the pages of the origins that --cors or Host.CORS lists. */
 export function refusedCaller(cors, request) {
   const listed = listedOrigins(cors);
   return foreignCaller(request, (origin) => listed.includes('*') || listed.includes(origin));
 }
 
-/** Cross-origin answers from local.settings.json (Host.CORS), as Core Tools gives them. True when the request is done. */
-export function applyCors({ origins, credentials }, request, response) {
+/**
+ * Cross-origin answers of the allowed origins, as Core Tools gives them; `exposed` is a local addition, which neither Core
+ * Tools nor the CORS setting of App Service has. True when the request is done.
+ */
+export function applyCors({ origins, credentials, exposed }, request, response) {
   const { origin } = request.headers;
   const allowed = listedOrigins({ origins });
   if (!origin || !allowed.length || !(allowed.includes('*') || allowed.includes(origin))) return false;
   response.setHeader('access-control-allow-origin', allowed.includes('*') && !credentials ? '*' : origin);
   response.setHeader('vary', 'Origin');
   if (credentials) response.setHeader('access-control-allow-credentials', 'true');
+  if (exposed?.length) response.setHeader('access-control-expose-headers', exposed.join(', '));
   if (request.method !== 'OPTIONS' || !request.headers['access-control-request-method']) return false;
   response.setHeader('access-control-allow-methods', request.headers['access-control-request-method']);
   const headers = request.headers['access-control-request-headers'];

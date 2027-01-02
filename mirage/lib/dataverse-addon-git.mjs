@@ -172,16 +172,19 @@ function pullOf(api, name) {
 
 async function applyPull(c, api, name, pull) {
   await importZip(c, api, pull.zips.unmanaged);
-  await write(api, () => {
-    Object.assign(
-      findRow(api, 'sourcecontrolbranchconfiguration', 'sourcecontrolbranchconfigurationid', pull.branchId),
-      {
-        branchsyncedcommitid: pull.head,
-        branchsyncedtime: stamp(api),
-      },
-    );
-    removeRows(api, 'sourcecontrolcomponent', (r) => r.solutionuniquename === name && r.action === ACTION.Pull);
-  });
+  // The import is committed: only this write starts again when it had to wait for a row.
+  await api.store.startAgainAfterWait(() =>
+    write(api, () => {
+      Object.assign(
+        findRow(api, 'sourcecontrolbranchconfiguration', 'sourcecontrolbranchconfigurationid', pull.branchId),
+        {
+          branchsyncedcommitid: pull.head,
+          branchsyncedtime: stamp(api),
+        },
+      );
+      removeRows(api, 'sourcecontrolcomponent', (r) => r.solutionuniquename === name && r.action === ACTION.Pull);
+    }),
+  );
 }
 
 // The zip a git export returns: the release branch's head, else the connected branch's head.
@@ -331,15 +334,26 @@ function installGit(api) {
         ); // status is a guess
       }
       const parent = head ? readCommit(repo, head) : null;
-      const id = writeCommit(repo, {
-        parent: head,
-        message: a.CommitMessage,
-        author: c.caller?.systemuserid ?? null,
-        time: stamp(api),
-        solutions: { ...parent?.solutions, [solution.uniquename]: zips },
-      });
-      setHead(repo, branch.branchname, id);
-      await write(api, () => {
+      const pushed = (r) => r.solutionuniquename === solution.uniquename && r.action === ACTION.Push;
+      let id;
+      await write(api, async () => {
+        // Before the remote has the commit: a message that waits for a row of another request starts again after it.
+        await api.store.claimRows([
+          ['sourcecontrolbranchconfiguration', branch.sourcecontrolbranchconfigurationid],
+          ['solution', solution.solutionid],
+          ...rowsOf(api, 'sourcecontrolcomponent')
+            .filter(pushed)
+            .map((row) => ['sourcecontrolcomponent', row.sourcecontrolcomponentid]),
+        ]);
+        api.store.noteOutsideEffect();
+        id = writeCommit(repo, {
+          parent: head,
+          message: a.CommitMessage,
+          author: c.caller?.systemuserid ?? null,
+          time: stamp(api),
+          solutions: { ...parent?.solutions, [solution.uniquename]: zips },
+        });
+        setHead(repo, branch.branchname, id);
         Object.assign(
           findRow(
             api,
@@ -355,11 +369,7 @@ function installGit(api) {
         Object.assign(findRow(api, 'solution', 'solutionid', solution.solutionid), {
           sourcecontrolsyncstatus: SYNC.Committed,
         });
-        removeRows(
-          api,
-          'sourcecontrolcomponent',
-          (r) => r.solutionuniquename === solution.uniquename && r.action === ACTION.Push,
-        );
+        removeRows(api, 'sourcecontrolcomponent', pushed);
       });
       return { Type: 0, CommitId: id }; // Type is a guess
     },

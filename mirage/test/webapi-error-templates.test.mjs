@@ -103,24 +103,19 @@ test('a refused template export names its pack once', () => {
     (error) => error.message === 'Data pack: webApiErrorTemplates must be an explicit data property',
   );
 });
-test('default, SDK errors, disabled innererror, unsupported descriptors and reader mode stay untouched', () => {
+test('default, SDK errors, disabled innererror and unsupported descriptors stay untouched', () => {
   const templates = collectWebApiErrorTemplates([pack()]),
     error = attachODataReaderDetails(
       new DataError('Original', 400, 'InvalidValue'),
       odataConversionDetails('bad', 'Edm.Int32', 'quantity'),
     );
-  const base = { innerError: true, errorDetails: 'odata-wrapper', errorTemplates: templates, errorMethod: 'PATCH' };
+  const base = { innerError: true, errorTemplates: templates, errorMethod: 'PATCH' };
   assert.equal(webApiErrorResponse(error, base).body.error.innererror.message.includes(suffix), false);
   assert.equal(
     webApiErrorResponse(error, { ...base, errorStacks: 'response-template' }).body.error.innererror.message.endsWith(
       suffix,
     ),
     true,
-  );
-  assert.equal(
-    webApiErrorResponse(error, { ...base, errorStacks: 'response-template', errorDetails: 'diagnostic' }).body.error
-      .innererror.message,
-    'Original',
   );
   assert.equal(
     webApiErrorResponse(error, { ...base, errorStacks: 'response-template', innerError: false }).body.error.innererror,
@@ -225,7 +220,6 @@ async function fixture(t, { mode = 'response-template', match = true, inner = tr
     watch: false,
     dataPacks: register ? [{ id: 'reader-format', module: file }] : [],
     observed: {
-      webApiErrorDetails: 'odata-wrapper',
       webApiErrorStacks: mode,
       evidence: 'Invented loopback response capture and fresh variations',
     },
@@ -298,12 +292,11 @@ test('a GET count error template cannot label an unrelated reader failure or ano
     new DataError('Scalar count.', 400, 'InvalidQuery', { innerCode: '0x80060888', phase: 'backend' }),
     entry.descriptor,
   );
-  const response = (error, method = 'GET', mode = 'response-template', detail = 'odata-wrapper') =>
+  const response = (error, method = 'GET', mode = 'response-template') =>
     webApiErrorResponse(error, {
       innerError: true,
       innerErrorScope: 'all-errors',
       errorStacks: mode,
-      errorDetails: detail,
       errorTemplates: templates,
       errorMethod: method,
     }).body.error.innererror;
@@ -311,7 +304,6 @@ test('a GET count error template cannot label an unrelated reader failure or ano
   for (const entry of [
     response(query, 'POST'),
     response(query, 'GET', 'diagnostic'),
-    response(query, 'GET', 'response-template', 'diagnostic'),
     response(new DataError('Scalar count.', 400, 'InvalidQuery', { phase: 'backend' })),
   ])
     assert.equal(entry.message, 'Scalar count.');

@@ -272,29 +272,25 @@ test('serverLogicTimeoutMs raises the local server-logic limit up to ServerLogic
 // @test-kind contract: the applied server-logic limit is the option capped at ServerLogic/TimeoutInSeconds
 test('a serverLogicTimeoutMs above ServerLogic/TimeoutInSeconds runs exported code under the site limit', async (t) => {
   // Either limit may end the run: the worker's script limit, or the host's limit when the worker thread is descheduled
-  // past its own. Both answer the same timeout naming the bound they applied, so the cap is read from the answer.
-  const { status, body } = await serverLogicHost(t, {
+  // past its own. Both report the bound they applied, so the cap is read from the finding.
+  const { sim, status, body } = await serverLogicHost(t, {
     settings: [['ServerLogic/TimeoutInSeconds', '1']],
     logic: 'function get(){ for(;;){} }',
-    options: {
-      serverLogicTimeoutMs: 10_000,
-      // Only the local response mode names the bound it applied.
-      observed: { serverLogicResponse: 'local' },
-    },
+    options: { serverLogicTimeoutMs: 10_000 },
     expectedStatus: null,
   });
-  assert.equal(status, 500, JSON.stringify(body));
-  assert.deepEqual(body.error, {
-    code: 'ServerLogicTimeout',
-    message:
-      'Server logic exceeded its time limit of 1000 ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).',
-  });
+  assert.equal(status, 400, JSON.stringify(body));
+  assert.equal(body.error, 'Script execution timed out after 1 seconds');
+  assert.equal(
+    sim.state().diagnostics.find((entry) => entry.code === 'SERVER_LOGIC_TIME_LIMIT')?.message,
+    'Server logic exceeded its time limit of 1000 ms (serverLogicTimeoutMs, at most ServerLogic/TimeoutInSeconds).',
+  );
 });
 
-// @test-kind contract: observed hosted timeouts may shorten the site deadline, never raise it or change local mode.
+// @test-kind contract: observed hosted timeouts may shorten the site deadline, never raise it.
 test('the hosted deadline follows a recorded cap and validates its optional flow boundary', async (t) => {
   const { observedConfig } = await import('../lib/project-config.mjs');
-  const observed = { serverLogicResponse: 'hosted', evidence: 'Invented site with an observed cap' };
+  const observed = { evidence: 'Invented site with an observed cap' };
   for (const serverLogicTimeout of [
     null,
     {},
@@ -379,7 +375,6 @@ test('hosted Server Logic returns the portal connector errors for bound and unkn
   const { data } = await serverLogicHost(t, {
     options: {
       observed: {
-        serverLogicResponse: 'hosted',
         serverLogicCollectionActionErrors: ['x_Group'],
         evidence: 'Synthetic example reproducing sl-dec21 actions',
       },

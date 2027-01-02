@@ -128,6 +128,7 @@ async function configuredPort({ sites, configDir }, name) {
   timeout = 0,
   onProgress,
   'no-rich-text': noRichText = false,
+  'only-rich-text': onlyRichText = false,
   launchBrowser = launchCaptureBrowser,
   createLocalSimulator = async (options) => (await import('./server.mjs')).createSimulator(options),
 } = {}) {
@@ -135,6 +136,7 @@ async function configuredPort({ sites, configDir }, name) {
   if (!Number.isInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > 2147483647)
     throw new Error('--timeout must be an integer from 0 to 2147483647 milliseconds (0 disables the client timeout)');
   validateLivePath(pagePath);
+  if (noRichText && onlyRichText) throw new Error('--no-rich-text and --only-rich-text are mutually exclusive');
   if (all && env) throw new Error('--all and --env are mutually exclusive');
   if (cdp) cdp = captureCdpUrl(cdp);
   const catalogue = loadCatalogue({ config });
@@ -263,6 +265,7 @@ async function configuredPort({ sites, configDir }, name) {
           throw new Error('Runtime already has a live connection; disconnect it before shell capture');
       } else {
         await assertOfflineState(target.mirage.stateFile, { operation: 'capturing the shell offline' });
+        const { observedWithoutProfiles } = await import('./lib/project-settings.mjs');
         simulator = await createLocalSimulator({
           sourceDir: target.sourceDir,
           stateFile: target.mirage.stateFile,
@@ -274,7 +277,7 @@ async function configuredPort({ sites, configDir }, name) {
             ? { solutionOrder: cfg.mirageConfig.solutionOrder, ...selectedPluginSettings(cfg.mirageConfig) }
             : {}),
           dataPacks: cfg.mirageConfig.dataPacks,
-          observed: cfg.mirageConfig.observed,
+          observed: observedWithoutProfiles(cfg.mirageConfig.observed),
           localOverrides: cfg.mirageConfig.localOverrides,
         });
         // A cached state may have been last used with another selected environment.
@@ -299,7 +302,11 @@ async function configuredPort({ sites, configDir }, name) {
       reports.push({
         site: cfg.siteName,
         env: cfg.envName,
-        ...(await captureThroughRuntime(client, cdpUrl, pagePath, { richText: !noRichText, timeoutMs })),
+        ...(await captureThroughRuntime(client, cdpUrl, pagePath, {
+          richText: !noRichText,
+          ...(onlyRichText ? { shell: false } : {}),
+          timeoutMs,
+        })),
       });
     } catch (error) {
       if (!all) throw error;

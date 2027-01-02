@@ -224,7 +224,9 @@ const lookupOf = (primaryentity) => `bpf_${primaryentity}id`;
 
 // ---- Writes
 
-const flowRows = (store) => store.tableRows('workflow').filter((row) => Number(row.category) === BPF_CATEGORY);
+// Every write asks: a table that is only read here is not taken, and copied, by its transaction.
+const flowRows = (store) =>
+  store.tableRows('workflow', { readOnly: true }).filter((row) => Number(row.category) === BPF_CATEGORY);
 const lower = (value) =>
   String(value ?? '')
     .trim()
@@ -247,7 +249,7 @@ function stageListOf(store, flow) {
   const stages = stagesOf(flow, lower(flow.primaryentity)) ?? [];
   const known = new Set(stages.map(({ id }) => id));
   const processId = bare(flow.workflowid);
-  for (const row of store.tableRows('processstage')) {
+  for (const row of store.tableRows('processstage', { readOnly: true })) {
     const id = bare(row.processstageid);
     if (bare(row.processid) === processId && !known.has(id)) stages.push({ id, name: row.stagename });
   }

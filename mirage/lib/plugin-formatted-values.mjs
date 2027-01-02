@@ -12,22 +12,20 @@
 //   (2026-10-30T14:55:48+00:00), a date-only or time-zone-independent value without one.
 import { dateTimeBehavior, fieldKind, formattedValue, isDateOnlyField } from './dataverse-values.mjs';
 import { exactNumeric } from './exact-numeric.mjs';
-import { TIME_ZONE_IDS } from './platform-time-zones.mjs';
+import { TIME_ZONE_IDS, UTC_CODE, userTimeZoneCode } from './platform-time-zones.mjs';
 import { baseCurrencyRow } from './dataverse-security.mjs';
 import { organizationRecord } from './organization-context.mjs';
 import { standardFieldDefinition } from './dataverse-standard.mjs';
 
-const UTC_CODE = 92;
 const bare = (value) =>
   String(value?.id ?? value ?? '')
     .replace(/[{}]/g, '')
     .toLowerCase();
 const pad = (value) => String(value).padStart(2, '0');
 
-// The user's time zone: usersettings.timezonecode, UTC when the user has no row (as staff-session.mjs staffContext).
+// The user's time zone, UTC for an unknown code (as staff-session.mjs staffContext).
 function userTimeZone(store, userId) {
-  const settings = store.tableRows?.('usersettings')?.find((row) => bare(row.systemuserid) === bare(userId)) ?? {},
-    code = Number(settings.timezonecode ?? UTC_CODE);
+  const code = userTimeZoneCode(store, userId);
   return (TIME_ZONE_IDS.find(([id]) => id === code) ?? TIME_ZONE_IDS.find(([id]) => id === UTC_CODE))?.[2] ?? 'UTC';
 }
 function offsetMinutes(iana, ms) {

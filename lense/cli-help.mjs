@@ -168,8 +168,16 @@ const sharedOptionHelp = {
       '  --analysis-limit <ceiling>=<n> raise or lower one ceiling (files, directories, entries, fileBytes, archiveBytes, totalBytes, roots; repeatable)',
   },
   'fail-on': {
+    'mirage inspect':
+      '  --fail-on <none|error|warning|hint> fail on a finding of this severity or a higher one (default: none)',
     doctor: '  --fail-on <none|error|warning|hint> static analysis threshold (default: none, advisory)',
     analyze: '  --fail-on <none|error|warning|hint> static analysis threshold (default: error)',
+  },
+  'fail-on-unreachable': {
+    '*': '  --fail-on-unreachable  count findings in code that nothing uses (PP-API-006) for --fail-on too',
+  },
+  'fail-on-rule': {
+    '*': '  --fail-on-rule <id>[,<id>] also fail on any finding of these rules, whatever --fail-on is (default: analysis.failOnRules of the site; none: no rule)',
   },
   summary: {
     list: '  --summary         only the sites, the selection and the errors, without the resolved settings',
@@ -180,6 +188,8 @@ const sharedOptionHelp = {
     '*': '  --min-severity <error|warning|hint> leave out the findings below this severity (default: hint)',
   },
   strict: {
+    doctor:
+      '  --strict          fail on a source checkout on another branch, a deployment profile that is not compared and a stale accepted finding',
     verify: '  --strict          fail on new diagnostics',
     audit: '  --strict          fail on blocked or unmapped resources',
   },
@@ -204,6 +214,17 @@ const sharedOptionHelp = {
     '*': "  --allow-live-writes  let the runtime send create, update and delete\n                    requests to the live environment once _sim's live-writes switch is on\n                    (default: off; without it no live write can leave the runtime)",
   },
   site: { 'mirage status': '  --site <name>     only the runtimes of this catalogue site' },
+  settings: {
+    list: '  --settings        also show every setting .env understands',
+    doctor:
+      '  --settings        where each Mirage setting of a site comes from, and what applies without the declaration',
+  },
+  'deployment-profile': {
+    doctor:
+      '  --deployment-profile <id> with --settings: the configured deployment profile to report\n                    (default: the one that a start uses)',
+    analyze:
+      "  --deployment-profile <id> deployment profile whose site settings the Web API field check reads\n                    (default: the one named like the environment, else the site's default)",
+  },
   project: {
     analyze: "  --project <file>  review a Mirage project's sources and inherited portal (portals: [] excludes it)",
   },

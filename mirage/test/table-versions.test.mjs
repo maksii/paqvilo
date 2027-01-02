@@ -333,10 +333,7 @@ test('an answer kept for the next question holds no replaced version', async (t)
     'the metadata with the mapped tables': () => mapped(metadata, store.state),
     'the committed metadata': () => committed.current(metadata),
     'the rows a visitor reads': () => count(['x_part'], {}, []),
-    'the section copies of a journaled write': async () => {
-      await rename(1, { incremental: true });
-      assert.ok(store.sectionSnapshot);
-    },
+    'the rollback point of a journaled write': () => rename(1, { incremental: true }),
   };
   for (const [name, answer] of Object.entries(answers)) {
     await answer();

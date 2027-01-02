@@ -75,7 +75,7 @@ test('a path takes 4,096 characters: an unknown table answers as with a short na
 });
 
 test('HEAD and DELETE have the same limit; a short HEAD is 406', async (t) => {
-  const { app, send } = await openSite(t, { webApiReadResponse: 'jsonnet-indented' });
+  const { app, send } = await openSite(t, {});
   const list = '/_api/x_children?$select=x_name&unused=';
   const head = async (length) => (await send(padded(list, length), { method: 'HEAD' })).status;
   assert.deepEqual([await head(40), await head(LIMIT), await head(LIMIT + 1)], [406, 406, 404]);

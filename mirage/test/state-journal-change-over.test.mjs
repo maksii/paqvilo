@@ -1,4 +1,4 @@
-// @test-kind contract: a plain JSON state of 1 to 16 MiB, as an earlier release wrote it, becomes a journal with the first write and by nothing else (mirage/docs/state-storage.md)
+// @test-kind contract: a plain JSON state of 1 to 16 MiB, as a higher journal threshold leaves it, becomes a journal with the first write and by nothing else (mirage/docs/state-storage.md)
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -11,7 +11,7 @@ import { SCENARIO_HANG_GUARD_MS } from '../../test/helpers/bounded-command.mjs';
 import { ownedFixture } from '../testing/owned-fixture.mjs';
 import { solutionProject, SOLUTION_FILES } from './support/solution-project.mjs';
 
-const JOURNAL = 'mirage-state-journal-v3';
+const JOURNAL = 'mirage-state-journal-v4';
 const EARLIER = { persistence: { journalThresholdBytes: 16 * 1024 * 1024 } };
 const FILES = {
   ...SOLUTION_FILES,

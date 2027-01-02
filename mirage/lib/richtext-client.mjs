@@ -65,6 +65,8 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       }),
     );
   };
+  // The hosted toolbar's buttons end at 830 pixels; its padding and border follow.
+  const HOSTED_TOOLBAR_WIDTH = 839;
   const BLOCKS =
     'address,article,aside,blockquote,details,dialog,div,dl,fieldset,figcaption,figure,footer,form,h1,h2,h3,h4,h5,h6,header,hgroup,hr,main,menu,nav,ol,p,pre,section,table,ul';
   // Every line of the editor sits in a block, as the hosted editor's paragraphs do: text or inline markup beside a block
@@ -287,6 +289,44 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
     const bytes = { 'content-type': 'application/octet-stream', 'x-ms-file-name': name };
     await send('(' + row + ')/' + column, 'PUT', bytes, file);
     return '/api/data/v9.1/' + images.entitySet + '(' + row + ')/' + column + '/$value?size=full';
+  };
+  /**
+   * A toolbar too narrow for the hosted buttons shows one row: what fits and "More items", which opens the others in
+   * place (recorded 2027-01-01 on a standard and an enhanced site: one row at 1207 pixels, folded at 342).
+   */
+  const foldToolbar = (toolbar) => {
+    const buttons = [...toolbar.children];
+    const more = document.createElement('button');
+    for (const [name, value] of Object.entries({
+      type: 'button',
+      'aria-label': 'More items',
+      title: 'More items',
+      'aria-haspopup': 'menu',
+    }))
+      more.setAttribute(name, value);
+    more.textContent = '…';
+    const fit = () => {
+      const width = toolbar.offsetWidth;
+      const folded = width > 0 && width < HOSTED_TOOLBAR_WIDTH;
+      toolbar.classList.toggle('sim-richtext-folded', folded);
+      for (const button of buttons) button.hidden = false;
+      if (!folded) return more.remove();
+      toolbar.append(more);
+      for (const button of buttons.toReversed()) {
+        if (toolbar.scrollWidth <= toolbar.clientWidth) break;
+        button.hidden = true;
+      }
+    };
+    const observer = new ResizeObserver(fit);
+    more.addEventListener('mousedown', (event) => event.preventDefault());
+    more.addEventListener('click', () => {
+      observer.disconnect();
+      toolbar.classList.remove('sim-richtext-folded');
+      for (const button of buttons) button.hidden = false;
+      more.remove();
+    });
+    fit();
+    observer.observe(toolbar);
   };
   const compatibilityEditor = (id, input, container, configuration) => {
     state.richTextCompatibilityStyle ||= installStyles();
@@ -587,6 +627,7 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       toolbar.after(menu);
     }
     button('Create or modify a link', insertLink);
+    foldToolbar(toolbar);
     show();
     editing.addEventListener('input', sync);
     editing.addEventListener('blur', sync);
@@ -666,6 +707,24 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
       'Local rich text compatibility editor active for ' + id + '; native CKEditor assets were not captured.',
     );
   };
+  // The hosted control draws its buttons from the icon sheet of its own skin, one icon every 24 pixels in this order, and
+  // not from CKEditor's sheet, which has other icons in another order (hosted editor styles, 2027-01-01).
+  const useSkinIcons = (library, skin) => {
+    if (skin !== 'superowa' || !library.skin?.icons) return;
+    const icons = (
+      'about bold italic strike subscript superscript underline bidiltr bidirtl blockquote copy-rtl copy cut-rtl cut ' +
+      'paste-rtl paste bgcolor textcolor templates-rtl templates copyformatting creatediv find-rtl find replace flash ' +
+      'button checkbox form hiddenfield imagebutton radio select-rtl select textarea-rtl textarea textfield-rtl ' +
+      'textfield horizontalrule iframe image indent-rtl indent outdent-rtl outdent smiley justifyblock justifycenter ' +
+      'justifyleft justifyright language anchor-rtl anchor link unlink bulletedlist-rtl bulletedlist numberedlist-rtl ' +
+      'numberedlist maximize newpage-rtl newpage pagebreak-rtl pagebreak pastetext-rtl pastetext pastefromword-rtl ' +
+      'pastefromword preview-rtl preview print removeformat save selectall showblocks-rtl showblocks source-rtl source ' +
+      'specialchar scayt table redo-rtl redo undo-rtl undo spellchecker userpersonalization'
+    ).split(' ');
+    const path = base + 'libs/ckeditor_latest/skins/superowa/icons_hidpi.png';
+    for (const [index, name] of icons.entries())
+      library.skin.icons[name] = { path, offset: index * -24, bgsize: '16px' };
+  };
   await Promise.all(
     Object.entries(settings).map(async ([id, configuration]) => {
       const input = document.getElementById(id);
@@ -686,9 +745,27 @@ export async function mountRichTextEditors(settings, purifier, compatibilityStyl
           configuration.configUrl ? loadJson(configuration.configUrl) : configuration.configuration,
         ]);
         library.timestamp = '';
+        const shared = globalConfiguration.defaultSupportedProps ?? {};
+        const own = fieldConfiguration.defaultSupportedProps ?? {};
+        useSkinIcons(library, own.skin ?? shared.skin);
+        if (!state.richTextPageStyle) {
+          state.richTextPageStyle = true;
+          // A plugin of the captured library adds the text "NaN" before the next rule; the empty rule takes it.
+          library.addCss?.("html{}body.cke_editable{margin:8px;font:12px 'Segoe UI','Helvetica Neue',sans-serif}");
+        }
         const editor = library.replace(id + '_editor', {
-          ...globalConfiguration.defaultSupportedProps,
-          ...fieldConfiguration.defaultSupportedProps,
+          // The hosted RichTextEditorControl sets these itself (hosted editor configuration, 2027-01-01).
+          resize_enabled: false,
+          rteplaceholder: 'Enter text...',
+          ...shared,
+          ...own,
+          // Plugins that a column names are added to the shared ones; they do not replace them.
+          extraPlugins: [shared.extraPlugins, 'rteplaceholder', own.extraPlugins].filter(Boolean).join(','),
+          // The hosted control did not load uploadfile; collapser folds the toolbar of an editor in a frame of its own.
+          removePlugins: [own.removePlugins ?? shared.removePlugins, 'uploadfile', 'collapser']
+            .filter(Boolean)
+            .join(','),
+          autoGrow_minHeight: own.autoGrow_minHeight ?? own.height ?? shared.autoGrow_minHeight ?? shared.height,
           stylesSet: false,
           contentsCss: [base + 'libs/ckeditor_latest/contents.css'],
           language: document.documentElement.lang?.split('-')[0] || 'en',

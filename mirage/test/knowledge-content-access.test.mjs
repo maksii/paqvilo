@@ -558,7 +558,6 @@ test('an enhanced site with content access levels off lists every article everyw
 test('the enhanced article page failure carries the RTDV01 entry on the generic error page', async (t) => {
   const { sim } = await knowledgeSite(t, {
     dataModel: 'enhanced',
-    observed: { pageErrorPresentation: 'generic-error', evidence: 'Invented loopback observation' },
   });
   const body = await (await fetch(`${sim.url}/article/`)).text();
   assert.match(body, /"MessageCode": "RTDV01"/);

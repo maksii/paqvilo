@@ -410,7 +410,7 @@ describe('async steps write asyncoperation system jobs when the Dataverse API is
 
 // @test-kind contract: Paqvilo design: the Dataverse API switch adds system jobs without changing portal results
 describe('the portal path is unchanged by system jobs', () => {
-  it('a portal write that triggers an async step returns the same rows with the Dataverse API on and off; only the system job differs', async () => {
+  it('a portal write that triggers an async step returns the same rows with the Dataverse API on and off; only the system job and the row version differ', async () => {
     const handlers = pluginHandlers([{ id: 'invented', pluginSteps: { [STEP]: () => {} } }]);
     const run = async (dataverse) => {
       // A fixed clock: createdon and modifiedon are stamped by the write, so both runs must see the same instant.
@@ -424,9 +424,16 @@ describe('the portal path is unchanged by system jobs', () => {
           { admin: true },
         );
         await world_.runner.drain();
+        // Only the Dataverse API counts row versions: with it, the answer and the stored row hold the same one.
+        const { versionnumber, ...answered } = response;
+        const widgets = world_.store.tableRows('contoso_widget').map(({ versionnumber: stored, ...columns }) => {
+          assert.equal(stored, versionnumber);
+          return columns;
+        });
         return {
-          response: JSON.stringify(response),
-          widgets: JSON.stringify(world_.store.tableRows('contoso_widget')),
+          versionnumber,
+          response: JSON.stringify(answered),
+          widgets: JSON.stringify(widgets),
           jobs: (world_.store.state.tables.asyncoperation ?? []).length,
           completed: world_.diagnostics.filter((entry) => entry.code === 'PLUGIN_ASYNC_COMPLETED').length,
         };
@@ -440,6 +447,8 @@ describe('the portal path is unchanged by system jobs', () => {
     assert.equal(on.response, off.response);
     assert.equal(on.widgets, off.widgets);
     assert.equal(on.completed, off.completed);
+    assert.equal(off.versionnumber, undefined);
+    assert.ok(Number.isSafeInteger(on.versionnumber) && on.versionnumber > 0);
     assert.equal(off.jobs, 0);
     assert.equal(on.jobs, 1);
   });

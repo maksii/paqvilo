@@ -5,7 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { immutableStatus } from './immutable-status.mjs';
-import { pluginHandlers, pluginCatalogue } from './exported-plugins.mjs';
+import { pluginHandlers, pluginCatalogue, stepRunsItself } from './exported-plugins.mjs';
 import {
   pluginRuntimeDescriptors,
   sharedClrRuntimePreparer,
@@ -18,11 +18,19 @@ import { sweepClrDirectories } from './clr-cache-owner.mjs';
 import { readSandboxAssemblies, releaseStaleUploadedRuntimes, releaseUploadedRuntime } from './plugin-uploaded.mjs';
 import { overlayRegisteredSteps } from './dataverse-plugin-registration.mjs';
 import { bulkMessageAvailabilityRecord } from './bulk-message-availability.mjs';
-import { pluginBypassOwnership } from './plugin-bypass.mjs';
+import { pluginBypassOwnership, pluginStepBypassed } from './plugin-bypass.mjs';
 import { operationHandlers, describe as serverLogicDescribe } from './exported-operations.mjs';
 import { flowGrants } from './flow-grants.mjs';
 import { FlowIdentities } from './flow-identities.mjs';
+import { flowReadiness } from './flow-readiness.mjs';
 import { operationLayers } from './operation-defaults.mjs';
+import { possibleModes } from './operation-keys.mjs';
+import { caseFindings, caseRuleFindings, chosenStep, decidedStep } from './plugin-step-cases.mjs';
+import { multipleMessage } from './plugin-single-multiple.mjs';
+import { pluginStepMatchesAttributes, pluginStepMatchesEntity } from './plugin-message-admission.mjs';
+import { OWNER_COLUMNS, SYSTEM_COLUMNS, customColumns } from './dataverse-standard.mjs';
+import { isStepName, stepIdOf, stepsNamed } from './plugin-step-names.mjs';
+import { createDefinitionsMemo } from './revision-memo.mjs';
 import { operationCatalogue } from './operation-catalogue.mjs';
 import { classicWorkflowReadiness, workflowHandlers, workflowsWithActivation } from './dataverse-workflows.mjs';
 import { customApiHandlers, powerFxRequirements } from './dataverse-customapi.mjs';
@@ -62,7 +70,9 @@ import {
   readWorkerFindings,
 } from './dataverse-settings.mjs';
 import { runtimeSettings } from './runtime-config.mjs';
-import { resolveDeploymentProfiles, loadDeploymentProfiles } from './deployment-profiles.mjs';
+import { correctionsReport } from './corrections-report.mjs';
+import { resolveCorrections } from './corrections-settings.mjs';
+import { resolveDeploymentProfiles, loadPortalProfile } from './deployment-profiles.mjs';
 import { readCanvasSources, canvasSourceCoverageGaps } from './canvas-source.mjs';
 import { unsupportedControls } from './canvas-controls.mjs';
 import { CANVAS_ASSETS } from './canvas-assets.mjs';
@@ -166,6 +176,11 @@ const DATAVERSE_LOG_FIELDS = {
   requestId: 'requestId',
   path: 'requestPath',
   status: 'status',
+  // An item of a batch: its place, its message and the code of its fault.
+  itemIndex: 'itemIndex',
+  operation: 'operation',
+  errorCode: 'errorCode',
+  severity: 'severity',
   clientId: 'clientId',
   grant: 'grant',
   error: 'error',
@@ -259,20 +274,35 @@ export function graphBindings({ environmentVariables = {}, profile = null, conne
   };
 }
 
-/** Loads the deployment profile a runtime starts with (the configured default, or the pinned one); null when none is configured. */
+/** Whether a configuration has something that `/_sim/` can select and pin: deployment profiles or corrections. */
+export const hasSelection = ({ deploymentProfiles, corrections }) =>
+  Object.keys(deploymentProfiles?.profiles ?? {}).length > 0 || (corrections?.files.length ?? 0) > 0;
+
+/**
+ * Loads the deployment profile a runtime starts with (the configured default, or the pinned one) with the site's
+ * corrections; null when neither is configured.
+ */
 export async function activeDeploymentProfile({
   deploymentProfiles,
+  corrections: given,
+  exportedProfile = null,
   projectRoot = process.cwd(),
   sourceDir,
   pin = null,
   pinStateFile = null,
 } = {}) {
-  if (!deploymentProfiles?.profiles || !Object.keys(deploymentProfiles.profiles).length) return null;
+  const corrections = resolveCorrections(given, projectRoot);
+  if (!hasSelection({ deploymentProfiles, corrections })) return null;
   const config = resolveDeploymentProfiles(deploymentProfiles, projectRoot, {
     sourceDir: sourceDir ?? projectRoot,
     sourceRoot: projectRoot,
   });
-  return Object.assign(await loadDeploymentProfiles(config, pin, { pinStateFile }), { config });
+  return Object.assign(
+    await loadPortalProfile({ deploymentProfiles: config, corrections, deploymentProfile: exportedProfile }, pin, {
+      pinStateFile,
+    }),
+    { config },
+  );
 }
 
 /** Status `routes`: the /_sim/api prefixes of the routers a host mounts (each router's `routes` export), in mounting order, unique. */
@@ -677,6 +707,7 @@ async function hostContext({
   sourcesKey = () => null,
   overrides = () => ({}),
   overrideSource = () => null,
+  nameSteps = () => {},
   portalOperations = () => null,
   workflowOverrides = () => ({}),
   timeoutMs = () => 120000,
@@ -704,6 +735,7 @@ async function hostContext({
     sourcesKey,
     overrides,
     overrideSource,
+    nameSteps,
     portalOperations,
     workflowOverrides,
     timeoutMs,
@@ -814,7 +846,8 @@ function configureHostServices(c, inventory = () => []) {
 
 /**
  * Step 2: the catalogues, memoised on the committed store revision, the sources and overrides identities and the CLR runtimes
- * epoch; inside an isolated transaction they are rebuilt, since its uncommitted writes are not in the revision.
+ * epoch; inside an isolated transaction they are rebuilt, since its uncommitted writes are not in the revision. The
+ * flows, the operations and the steps follow the definitions only (createDefinitionsMemo).
  */
 function hostCatalogues(c) {
   const { store, sources, handlers, overrides } = c;
@@ -826,14 +859,15 @@ function hostCatalogues(c) {
     }
     return items;
   };
+  const parts = () => [overrides(), Boolean(c.organization), c.epoch, ...[c.sourcesKey()].flat()];
+  // Requests outside the isolated transaction read the committed state, which the revision identifies.
+  const isolated = () => store.isolatedCount && store.inTransaction() && !store.readsCommitted();
   c.memo = (build) => {
     let key = null,
       value;
     return () => {
-      const next = [store.revision, overrides(), Boolean(c.organization), c.epoch, ...[c.sourcesKey()].flat()];
-      // Requests outside the isolated transaction read the committed state, which the revision identifies.
-      const isolated = store.isolatedCount && store.inTransaction() && !store.readsCommitted();
-      if (isolated) return build();
+      const next = [store.revision, ...parts()];
+      if (isolated()) return build();
       if (!key || next.some((part, index) => part !== key[index])) {
         value = build();
         key = next;
@@ -841,9 +875,21 @@ function hostCatalogues(c) {
       return value;
     };
   };
-  c.pluginSteps = c.memo(() => {
+  // The same for what is read of definitions only: a write of business rows keeps it.
+  const definitionsMemo = (build) => {
+    const kept = createDefinitionsMemo(store, build, parts);
+    return () => (isolated() ? build() : kept());
+  };
+  const registered = () => (c.organization ? overlayRegisteredSteps(sources.plugins(), store) : sources.plugins());
+  // Apart from `parts`, because the overrides themselves are resolved with it.
+  const registrations = createDefinitionsMemo(store, registered, () => [
+    Boolean(c.organization),
+    ...[c.sourcesKey()].flat(),
+  ]);
+  c.nameSteps(() => (isolated() ? registered() : registrations())?.steps ?? []);
+  c.pluginSteps = definitionsMemo(() => {
     const steps = pluginCatalogue({
-      plugins: c.organization ? overlayRegisteredSteps(sources.plugins(), store) : sources.plugins(),
+      plugins: registered(),
       handlers: handlers.plugins,
       runtimes: c.runtimes,
       descriptors: c.descriptors,
@@ -854,8 +900,8 @@ function hostCatalogues(c) {
     if (!store.isolatedCount) releaseStaleUploadedRuntimes(store, c.runtimes, steps, c.diagnostic);
     return withSource(steps);
   });
-  c.workflows = () => workflowsWithActivation(sources.workflows(), c.organization ? store : null);
-  c.operations = c.memo(() => [
+  c.workflows = definitionsMemo(() => workflowsWithActivation(sources.workflows(), c.organization ? store : null));
+  c.operations = definitionsMemo(() => [
     ...withSource(
       operationCatalogue({
         portal: c.portalOperations() ?? undefined,
@@ -891,31 +937,107 @@ function hostCatalogues(c) {
 
 /**
  * The store hook declarative rules with `pluginSteps` ask (data.mjs applyPlugins): whether a registered step runs an
- * implementation of its own now, that is enabled, supported and in a mode other than placeholder or disabled. Without an
- * organization no step runs. The id set follows the memoised catalogue, so a /_sim/ mode choice counts at once.
+ * implementation of its own now, that is enabled, supported and in a mode other than placeholder or disabled. A step with
+ * `cases` answers for the record of `subject` ({ entity, record, target }). Without an organization no step runs. The id
+ * set follows the memoised catalogue, so a /_sim/ mode choice counts at once.
  */
 function installPluginStepExecutes(c, store) {
-  let cached = { steps: null, ids: null };
-  store.pluginStepExecutes = (id) => {
-    if (!c.organization) return false;
+  let cached = { steps: null, ids: null, byRecord: null, named: null };
+  const current = () => {
     const steps = c.pluginSteps();
     if (cached.steps !== steps)
       cached = {
         steps,
-        ids: new Set(
-          steps
-            .filter(
-              (item) =>
-                item.kind === 'plugin-step' &&
-                item.enabled &&
-                !item.unsupported &&
-                !['placeholder', 'disabled'].includes(item.mode),
-            )
-            .map((item) => canonical(item.id)),
-        ),
+        ids: new Set(steps.filter((item) => !item.cases && stepRunsItself(item)).map((item) => canonical(item.id))),
+        byRecord: new Map(steps.filter((item) => item.cases).map((item) => [canonical(item.id), item])),
+        named: new Map(),
       };
-    return cached.ids.has(canonical(id));
+    return cached;
   };
+  const runs = (id, subject) => {
+    const item = cached.byRecord.get(id);
+    if (!item) return cached.ids.has(id);
+    // The cases read records of the step's own table.
+    if (!subject || (item.entity && item.entity !== subject.entity)) return false;
+    return stepRunsItself(chosenStep(item, { ...subject, store }));
+  };
+  const runsAfterRules = (item, { entity, target, bypassCustomPlugins, bypassStepIds }) =>
+    item.stage === 40 &&
+    item.contract?.mode !== 1 &&
+    !pluginStepBypassed(item, { bypassCustomPlugins, bypassStepIds }) &&
+    pluginStepMatchesAttributes(item, {
+      store,
+      entity,
+      operation: String(item.message).toLowerCase(),
+      changedAttributes: Object.keys(target ?? {}),
+    });
+  // Chooses the modes of the operation's steps before its rules run, so that no rule changes what it stands aside for.
+  store.settlePluginStepCases = (subject) => {
+    if (!c.organization || !current().byRecord.size) return;
+    const messages = new Set([subject.operation, multipleMessage(subject.operation)]);
+    for (const item of cached.byRecord.values())
+      if (
+        item.enabled &&
+        messages.has(String(item.message).toLowerCase()) &&
+        pluginStepMatchesEntity(item, subject.entity, store)
+      ) {
+        const { failure } = decidedStep(item, () => chosenStep(item, { ...subject, store }));
+        // A synchronous step that still runs refuses the write here, before the rules and the row. An asynchronous one
+        // fails its job, and a step that its filter leaves out fails nothing.
+        if (failure && runsAfterRules(item, subject)) throw failure;
+      }
+  };
+  store.pluginStepExecutes = (id, subject) => {
+    if (!c.organization) return false;
+    const { steps } = current();
+    if (!isStepName(id)) return runs(canonical(id), subject);
+    // A name of several steps is refused: the rule could run beside the step it models.
+    if (!cached.named.has(id))
+      cached.named.set(
+        id,
+        stepIdOf(id, steps, (message, status) => new DataError(message, status)),
+      );
+    return runs(canonical(cached.named.get(id)), subject);
+  };
+}
+
+/** What is wrong with the cases of the steps (plugin-step-cases.mjs), from the columns and the rules of this organization. */
+function stepCaseFindings(c) {
+  const steps = c.pluginSteps();
+  if (!steps.some((item) => item.cases)) return [];
+  const columns = (entity) => {
+    const names = Object.keys(c.store.fieldDefinitions(entity, c.metadataFields));
+    if (!names.length) return null;
+    const idColumn = c.store.state.mappings?.[entity]?.idColumn ?? `${entity}id`;
+    const platform = { ...SYSTEM_COLUMNS, ...OWNER_COLUMNS, ...customColumns() };
+    return { idColumn, names: new Set([...names, ...Object.keys(platform), idColumn]) };
+  };
+  // A name of several steps is refused by checkRuleSteps.
+  const stepOf = (name) => {
+    const named = isStepName(name) ? stepsNamed(name, steps) : steps.filter((item) => canonical(item.id) === name);
+    return named.length === 1 ? named[0] : null;
+  };
+  return [...caseFindings(steps, columns), ...caseRuleFindings(c.store.state.plugins ?? [], stepOf)];
+}
+
+/**
+ * Checks the steps that the declarative rules name, and the cases of the steps, once at a start: one of several steps
+ * stops it, the rest is reported.
+ */
+function checkRuleSteps(c, { error }) {
+  for (const finding of stepCaseFindings(c)) c.diagnostic(finding);
+  const steps = c.pluginSteps();
+  for (const rule of c.store.state.plugins ?? [])
+    for (const name of (rule.pluginSteps ?? []).filter(isStepName)) {
+      const refuse = (message, status) => error(`Rule ${rule.id ?? rule.name}: pluginSteps: ${message}`, status);
+      if (stepIdOf(name, steps, refuse) !== null) continue;
+      c.diagnostic({
+        code: 'PLUGIN_RULE_STEP_UNKNOWN',
+        severity: 'warning',
+        rule: rule.id ?? null,
+        message: `Rule ${rule.id ?? rule.name} names the plug-in step '${name}' in pluginSteps, but no registered step has this type, message and table. The rule always applies.`,
+      });
+    }
 }
 
 /**
@@ -1185,6 +1307,7 @@ function hostLifecycle(c, releaseStore) {
         diagnostic,
         scheduler: c.scheduler,
         systemJobs: () => Boolean(c.organization),
+        registrationsKnown: () => Boolean(c.organization),
         ready,
         asyncStartDelayMs: () => c.organization?.settings?.asyncStartDelayMs ?? ASYNC_START_DELAY_MS,
         connectors: c.connectors,
@@ -1270,9 +1393,11 @@ function hostLifecycle(c, releaseStore) {
         }),
       initializing = false,
       deferSave = false,
+      corrections,
     }) {
       if (c.pluginOutbound.entraAuthority && !settings.enabled)
         throw new Error('pluginOutbound.entraAuthority requires the local Dataverse API listener.');
+      c.metadataFields = metadataFields;
       await lifecycle.loadExtensions();
       c.installed = c.extensions;
       // The extensions register job runners before a host that creates its backend later could hold them.
@@ -1295,10 +1420,13 @@ function hostLifecycle(c, releaseStore) {
         providers,
         packs: c.packs,
         diagnostic,
+        ...(corrections ? { corrections } : {}),
         ...(c.clock ? { clock: c.clock } : {}),
         ...(c.ids ? { ids: c.ids } : {}),
         ...(c.scheduler ? { scheduler: c.scheduler } : {}),
       });
+      // The organization holds the uploaded assemblies, so the steps without a descriptor can be judged now.
+      await c.backend?.prepareSteps();
       c.flowRuns.attach(c.organization.api, { rearm: false });
       runsAttached = true;
       for (const { flow, message } of c.handlers.operations.flowIdentities.unresolved())
@@ -1350,6 +1478,8 @@ function hostLifecycle(c, releaseStore) {
       return c.dataverse;
     },
     applyOperationOverrides: (next, commit) => applyOperationOverrides(c, next, commit),
+    checkRuleSteps: (options) => checkRuleSteps(c, options),
+    stepCaseFindings: () => stepCaseFindings(c),
     settle: async () => {
       await c.backend?.settle();
       await settleProviders(providers);
@@ -1426,11 +1556,14 @@ async function applyOperationOverrides(c, next, commit) {
   const { runtimes, diagnostic } = c;
   const steps = c.pluginSteps().filter((item) => item.kind === 'plugin-step'),
     prepared = new Map(),
-    selected = (item) => next?.[item.key]?.mode ?? item.defaultMode;
+    selectsClr = (item) => {
+      const configuration = next?.[item.key];
+      return possibleModes({ mode: configuration?.mode ?? item.defaultMode, configuration }).includes('clr');
+    };
   try {
     for (const item of steps) {
       // An uploaded assembly without a trusted descriptor is prepared when its step first runs (plugin-uploaded.mjs).
-      if (selected(item) !== 'clr' || runtimes.has(item.id) || (item.uploadedAssemblyId && !c.descriptors.has(item.id)))
+      if (!selectsClr(item) || runtimes.has(item.id) || (item.uploadedAssemblyId && !c.descriptors.has(item.id)))
         continue;
       if (!item.clrAvailable)
         throw new DataError(
@@ -1449,7 +1582,7 @@ async function applyOperationOverrides(c, next, commit) {
     c.epoch++;
     throw error;
   }
-  closeDeselectedOverrides(steps, runtimes, selected, diagnostic);
+  closeDeselectedOverrides(steps, runtimes, selectsClr, diagnostic);
   c.epoch++;
   // Recurrence and connector trigger hosts follow the new operation modes (flow-triggers.mjs syncTriggers).
   await c.backend?.triggerRunner?.syncTriggers?.();
@@ -1482,10 +1615,10 @@ function closePreparedOverrides(prepared, runtimes, diagnostic) {
   }
 }
 
-/* NOSONAR */ function closeDeselectedOverrides(steps, runtimes, selected, diagnostic) {
+/* NOSONAR */ function closeDeselectedOverrides(steps, runtimes, selectsClr, diagnostic) {
   for (const item of steps) {
     const runtime = runtimes.get(item.id);
-    if (runtime && selected(item) !== 'clr') {
+    if (runtime && !selectsClr(item)) {
       if (runtime.uploaded) releaseUploadedRuntime(runtimes, item.id, diagnostic);
       else {
         runtimes.delete(item.id);
@@ -1508,6 +1641,17 @@ function hostReports(c) {
   };
   const storedAttachmentRow = (row, logical) => locateAttachmentRow(row, logical) ?? row;
   return {
+    /** { flowReadiness, draftFlowReadiness }: whether each cloud flow could run as exported (flow-readiness.mjs). */
+    flowReadiness: (unread, grantChecks) =>
+      flowReadiness({
+        unread,
+        grantChecks,
+        operations: c.operations(),
+        workflows: c.workflows(),
+        store,
+        connectors: c.connectors,
+        handlers: c.handlers.operations,
+      }),
     /**
      * A simulation report (simulation-persistence.mjs report) with the private blob directory listed as a target when an
      * explicit persistent level keeps file and note bytes under <stateDir>/blobs.
@@ -1581,6 +1725,7 @@ function hostReports(c) {
       strict = false,
       diagnostics = [],
       preparedCanvas = null,
+      corrections = null,
       env = process.env,
     } = {}) {
       const localServices = c.config.localServices ? await preflightLocalServices(c.config.localServices, { env }) : [];
@@ -1647,6 +1792,7 @@ function hostReports(c) {
         ],
         plugins: c.sources.plugins?.(),
         pluginAssemblyBuilds: c.config.pluginAssemblyBuilds ?? null,
+        corrections,
         packs: c.packs,
         localServices,
         portal,
@@ -1720,6 +1866,17 @@ const isPendingHandler = (step) => Boolean(step.eventHandlerId) && !step.service
  * names. `presets` is the library that the caller has already listed; without one the packs are asked for their presets
  * in that case alone.
  */
+// The store of a description. What a start has beside the Solutions is added only when a flow needs it (`started`).
+async function describedStore(state, { started, registrations, portal, sources }) {
+  Object.assign(state.tables, registrations.tables);
+  if (!started) return new DataStore({ state });
+  const { addSiteTables, addStartTables } = await import('./described-start.mjs');
+  addStartTables(state, started);
+  const store = new DataStore({ state });
+  if (portal) addSiteTables(store, [portal, ...(started.portals ?? [])], sources);
+  return store;
+}
+
 function startupRegistrations({ preset, presets, packs, portal, sources }) {
   const none = { tables: {}, diagnostics: [] };
   if (!preset) return none;
@@ -1759,7 +1916,8 @@ function startupRegistrations({ preset, presets, packs, portal, sources }) {
  *   output; deploymentProfile: the active profile (activeDeploymentProfile / loadDeploymentProfiles output) or null;
  *   host: 'power-pages' | 'standalone' (default from runtime.kind); runtime; simulation (simulationSettings output);
  *   projectRoot; diagnostic; preset: the startup preset, read for its registrations and never applied (startupRegistrations);
- *   presets: the preset library, when the caller has listed it.
+ *   presets: the preset library, when the caller has listed it; flows: the caller reads flowReadiness(), which needs the rows
+ *   of the Solutions; startRows: (tables, mappings) => the rows and tables of a start (start-rows.mjs), or null when no flow needs them.
  * Returns { runtime, host, surfaces, registry, operations, providers, bindings, graph, canvas, preflight({ scenario, strict,
  * env, diagnostics }), close() }. A pack provider factory that throws rejects with PROVIDER_FACTORY_FAILED. The caller closes it.
  * The one difference from GET /_sim/api/preflight: operation modes are the source defaults (no /_sim/ overrides).
@@ -1779,6 +1937,8 @@ export async function composeHostDescription({
   env = process.env,
   preset = null,
   presets = null,
+  flows = false,
+  startRows = null,
 } = {}) {
   const settings = runtimeSettings(runtime);
   host ??= settings.kind === 'power-pages' ? 'power-pages' : 'standalone';
@@ -1788,16 +1948,20 @@ export async function composeHostDescription({
     modelDriven: config.modelDriven?.enabled !== false,
   });
   // The state a running host starts with (standalone-runtime.mjs). The packs only add their preset libraries to it.
-  const bootState = () =>
+  const bootState = (withProfile = false) =>
     initialOrganizationState({
       solutionData: sources.solutionData,
       packs: [],
-      environmentVariables: config.environmentVariables,
+      environmentVariables: withProfile
+        ? { ...deploymentProfile?.environmentVariables, ...config.environmentVariables }
+        : config.environmentVariables,
+      ...(withProfile ? { connectionReferences: deploymentProfile?.connectionReferences } : {}),
     }).state;
   const registrations = startupRegistrations({ preset, presets, packs, portal, sources });
-  const state = preset && sources.solutionData ? bootState() : emptyState();
-  Object.assign(state.tables, registrations.tables);
-  const store = new DataStore({ state });
+  const withFlows = flows && sources.workflows?.size > 0;
+  const state = (preset || withFlows) && sources.solutionData ? bootState(withFlows) : emptyState();
+  const started = withFlows && startRows ? await startRows(state.tables, state.mappings) : null;
+  const store = await describedStore(state, { started, registrations, portal, sources });
   const releaseStore = () => store.closeRecordStorage();
   let composed;
   try {
@@ -1810,6 +1974,7 @@ export async function composeHostDescription({
       packs,
       overrides: () => modes,
       overrideSource: operationModes.source,
+      nameSteps: operationModes.nameSteps,
       runtime: settings,
       config,
       stateDirectory: null,
@@ -1844,6 +2009,7 @@ export async function composeHostDescription({
       operations: composed.operations,
       error: (message, status) => new DataError(message, status, 'InvalidOperationConfiguration'),
       diagnostic,
+      clock: store.clock,
     });
     const bindings = graphBindings({
       environmentVariables: config.environmentVariables,
@@ -1873,6 +2039,12 @@ export async function composeHostDescription({
       registry: composed.capabilities(),
       operations: composed.operations(),
       sourceFindings: composed.sourceFindings,
+      stepCaseFindings: composed.stepCaseFindings(),
+      /** Whether each cloud flow could run as exported (flow-readiness.mjs); needs the option `flows`. */
+      flowReadiness: (grantsFor) =>
+        withFlows
+          ? composed.flowReadiness(started?.unread, grantsFor?.(store, started, sources.schema.contentFingerprint))
+          : { flowReadiness: [], draftFlowReadiness: [] },
       providers: providerDescriptors(composed.providers),
       // The state of this description is empty, so the caller passes the `dataverse` section of the saved state.
       unsetSecrets: (dataverse) => unsetApplicationSecrets(organization.settings, dataverse),
@@ -1881,6 +2053,7 @@ export async function composeHostDescription({
           simulation,
           graph: sourceGraph(),
           portal,
+          corrections: correctionsReport(deploymentProfile, portal),
           scenario,
           strict,
           env,

@@ -1,4 +1,5 @@
 // Offline checks shared by Doctor and the Mirage commands that prepare a local runtime.
+import { declaredFacts } from '../mirage/lib/platform-facts.mjs';
 import fs from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -67,13 +68,21 @@ export function portAvailable(port, host = '127.0.0.1') {
 
 /**
  * Mirage readiness for one resolved site, without starting it: dependencies, catalogued project,
- * Solution roots, data pack modules, a writable state folder and the configured port.
+ * Solution roots, data pack modules, a writable state folder and the configured port. With `settingsProfile` (the ID of a
+ * deployment profile, or null for the default one) the report also says where each setting comes from.
  */
 /* NOSONAR: single-pass routine, splitting it would change shared state */ export async function mirageReadiness(
   cfg,
-  { dependencies, stateRoot = miragePaths(cfg).discoveryRoot, checkPort = portAvailable } = {},
+  {
+    dependencies,
+    stateRoot = miragePaths(cfg).discoveryRoot,
+    checkPort = portAvailable,
+    compareProfiles = false,
+    settingsProfile,
+    sdkReadiness = installedSdk,
+  } = {},
 ) {
-  const { loadProjectConfig, observedConfig, projectPort, projectStateFile } =
+  const { loadProjectConfig, observedConfig, observedForProfile, projectPort, projectStateFile } =
     await import('../mirage/lib/project-settings.mjs');
   const configured = cfg.mirageConfig ?? { project: null, solutionRoots: [], dataPacks: [], port: null, preset: null };
   const errors = [],
@@ -175,26 +184,39 @@ export function portAvailable(port, host = '127.0.0.1') {
     warnings.push(
       'No Solution roots are configured or discovered; forms, views and table metadata come from the portal export only.',
     );
-  // Platform behaviour observed on the environment: with a project file its portal entry applies
-  // (as in the Mirage), else the catalogue site's mirage.observed.
-  let observed = null,
-    observedSource = null;
-  const projectPortal = loaded
-    ? (loaded.portals.find((item) => item.id === loaded.defaultPortal) ?? loaded.portals[0])
-    : null;
+  // What a start of the site uses: the project file is entered at the portal of the site's source, and a setting that it
+  // does not state comes from the catalogue.
+  const { linkedSettings, readPortalFacts } = await import('../mirage/lib/linked-settings.mjs');
+  const settings = linkedSettings({ project: loaded, catalogue: configured, sourceDir: cfg.sourceDir });
+  const projectPortal = settings.portal;
+  const projectObserved = settings.observedSource === 'project' ? settings.observed : null;
+  let observed = projectObserved,
+    observedSource = projectObserved ? 'project' : null;
+  const inPortal = projectPortal ? `portal ${projectPortal.id} in ` : '';
   if (configured.observed) {
     try {
-      const catalogued = observedConfig(configured.observed, `sites.${cfg.siteName}.mirage.observed`);
-      if (!configured.project) [observed, observedSource] = [catalogued, catalogued ? 'catalogue' : null];
-      else if (loaded && JSON.stringify(catalogued) !== JSON.stringify(projectPortal?.observed ?? null))
+      const catalogued = observedConfig(configured.observed, `sites.${cfg.siteName}.mirage.observed`, {
+        // A project that cannot be read has an error of its own.
+        deploymentProfiles: settings.deploymentProfiles ?? (configured.project && !loaded ? undefined : {}),
+      });
+      if (!projectObserved) {
+        if (loaded || !configured.project) [observed, observedSource] = [catalogued, catalogued ? 'catalogue' : null];
+      } else if (JSON.stringify(catalogued) !== JSON.stringify(projectObserved))
         warnings.push(
-          `sites.${cfg.siteName}.mirage.observed differs from portal ${projectPortal?.id} in ${configured.project}, whose observed behaviour applies; run ${mirageCommandHint([['mirage', 'init', ...configurationHintScope(cfg), '--force']], { cli: TOOLKIT_CLI })} to rewrite the project file`,
+          `sites.${cfg.siteName}.mirage.observed differs from ${inPortal}${configured.project}, whose observed behaviour applies; run ${mirageCommandHint([['mirage', 'init', ...configurationHintScope(cfg), '--force']], { cli: TOOLKIT_CLI })} to rewrite the project file`,
         );
     } catch (error) {
       errors.push(`Mirage observed behaviour: ${error.message.split('\n')[0]}`);
     }
   }
-  if (projectPortal?.observed) [observed, observedSource] = [projectPortal.observed, 'project'];
+  const declared = settings.facts;
+  for (const [name, value] of Object.entries(declaredFacts(configured)))
+    if (declared[name] !== value)
+      warnings.push(
+        `sites.${cfg.siteName}.mirage.${name} is ${value}, but portal ${projectPortal.id} in ${configured.project} has ${declared[name]}, which applies; set it in the project file`,
+      );
+  const dotnetSdk = await sdkReadiness({ project: loaded, catalogue: configured });
+  if (dotnetSdk && !dotnetSdk.ok) warnings.push(`${dotnetSdk.reason} Needed by: ${dotnetSdk.neededBy.join(', ')}.`);
   const dataPacks = (configured.dataPacks ?? []).map((pack) => ({ ...pack, exists: isFile(pack.module) }));
   for (const pack of dataPacks.filter((item) => !item.exists))
     errors.push(`Mirage data pack module does not exist: ${pack.module}`);
@@ -231,15 +253,62 @@ export function portAvailable(port, host = '127.0.0.1') {
   } catch {
     /* Missing state uses the structural fallback. */
   }
-  const { deploymentProfilesStatus, resolveDeploymentProfiles } = await import('../mirage/lib/deployment-profiles.mjs');
-  const deploymentProfiles = await deploymentProfilesStatus(
-    configured.deploymentProfiles ?? projectPortal?.deploymentProfiles ?? resolveDeploymentProfiles(),
-  );
+  const { correctionsStatus, deploymentProfilesStatus, resolveDeploymentProfiles } =
+    await import('../mirage/lib/deployment-profiles.mjs');
+  const deploymentProfiles = await deploymentProfilesStatus(settings.deploymentProfiles ?? resolveDeploymentProfiles());
   for (const profile of deploymentProfiles.profiles)
     if (!profile.valid) {
       const message = `Deployment profile '${profile.id}': ${profile.error.message}`;
-      (profile.id === deploymentProfiles.default ? errors : warnings).push(message);
+      ([deploymentProfiles.default, settingsProfile].includes(profile.id) ? errors : warnings).push(message);
     }
+  const profiled = {
+    deploymentProfiles: settings.deploymentProfiles,
+    deploymentProfile: settings.deploymentProfile,
+    corrections: settings.corrections,
+  };
+  const corrections = await correctionsStatus(profiled);
+  // A start with any of the profiles reads every entry, so a refused one stops them all.
+  errors.push(...(corrections?.errors ?? []));
+  // The comparison reads the same export.
+  const sourceCache = compareProfiles
+    ? new (await import('../mirage/lib/portal-source-cache.mjs')).PortalSourceCache()
+    : null;
+  // The profile that `--deployment-profile` names, else the one of a start: the observed values, the platform facts and
+  // the findings all describe this one. The checks above are about a start, or about every profile.
+  const activeProfile = settingsProfile ?? deploymentProfiles.default;
+  const configuredObserved = observed;
+  observed = observedForProfile(configuredObserved, profiled.deploymentProfiles, activeProfile);
+  const { observedProfilesReport } = await import('../mirage/lib/observed-profiles.mjs');
+  const observedProfiles = observedProfilesReport(configuredObserved, observed, activeProfile);
+  // Null without a source that can be read: the checkout checks report that.
+  const facts = await readPortalFacts(settings, {
+    observed,
+    sourceCache,
+    activeProfile,
+    pin: settingsProfile ? { profile: settingsProfile } : null,
+  });
+  const { observedFindings } = await import('../mirage/lib/observed-export-findings.mjs');
+  // A declared fact that the export contradicts.
+  for (const { code, message } of facts?.ignored ?? []) warnings.push(`${code}: ${message}`);
+  const settingSources = settingsProfile === undefined ? null : await settingsReport();
+  const profileComparison = compareProfiles
+    ? await comparedProfiles(settings.deploymentProfiles, {
+        sourceDir: settings.sourceDir,
+        facts: declared,
+        sourceCache,
+        solutionRoots: effective,
+        solutionOrder: order,
+        analysisLimits: loaded?.analysisLimits ?? configured.analysisLimits,
+        corrections: profiled.corrections,
+      })
+    : null;
+  const hostedComparison = compareProfiles
+    ? await comparedWithHosted(cfg, configured, { loaded, settings, sourceCache, effective, order })
+    : null;
+  async function settingsReport() {
+    const { settingSourcesOf } = await import('./setting-sources.mjs');
+    return settingSourcesOf({ cfg, project: loaded, settings, profile: settingsProfile, sourceCache });
+  }
   return {
     ready: errors.length === 0,
     catalogue: configured,
@@ -249,17 +318,68 @@ export function portAvailable(port, host = '127.0.0.1') {
     solutionRoots,
     observed,
     observedSource,
+    ...(observedProfiles ? { observedProfiles } : {}),
+    platformFacts: facts?.platformFacts ?? null,
+    ...(settingSources ? { settings: settingSources } : {}),
     dataPacks,
+    ...(dotnetSdk ? { dotnetSdk } : {}),
     stateDir,
     port,
     platformStyles,
     deploymentProfiles,
-    platform: withoutEvidence(configured.platform) ?? projectPortal?.platform ?? null,
+    ...(profileComparison ? { profileComparison } : {}),
+    ...(hostedComparison ? { hostedComparison } : {}),
+    corrections,
+    platform: withoutEvidence(settings.platform) ?? null,
     localOverrides: configured.localOverrides,
     errors,
     warnings,
-    findings: await configurationFindings(cfg, configured, loaded),
+    findings: [
+      ...(await configurationFindings(cfg, configured, loaded)),
+      ...(facts?.observedFindings ?? observedFindings(null, observed)),
+      ...(facts?.undeclared ?? []),
+    ],
   };
+}
+
+const installedSdk = async (settings) =>
+  (await import('../mirage/lib/dotnet-sdk-readiness.mjs')).dotnetSdkReadiness(settings);
+
+/** How far the deployment profiles drift apart, or why that is unknown; null without profiles. */
+async function comparedProfiles(config, inputs) {
+  const { profileComparisonSummary } = await import('../mirage/lib/profile-comparison.mjs');
+  try {
+    return await profileComparisonSummary(config, inputs);
+  } catch (error) {
+    return { error: error.message };
+  }
+}
+
+/** How old the captures of the hosted environments are and how far they differ, or why that is unknown. */
+async function comparedWithHosted(cfg, configured, { loaded, settings, sourceCache, effective, order }) {
+  // A project that cannot be read is an error of this report already.
+  if (configured.project && !loaded) return { error: `the project file ${configured.project} cannot be used` };
+  const { hostedSummary } = await import('../mirage/lib/hosted-comparison.mjs');
+  const { plainNamesOf } = await import('../mirage/lib/harmless-values.mjs');
+  const { portal, deploymentProfiles, corrections } = settings;
+  const inputs = {
+    sourceDir: settings.sourceDir,
+    facts: settings.facts,
+    sourceCache,
+    solutionRoots: portal?.solutionRoots ?? effective,
+    solutionOrder: order,
+    analysisLimits: loaded?.analysisLimits ?? configured.analysisLimits,
+  };
+  try {
+    return await hostedSummary(cfg, {
+      profileConfig: deploymentProfiles,
+      inputs,
+      corrections,
+      plainValues: plainNamesOf(configured, loaded),
+    });
+  } catch (error) {
+    return { error: error.message };
+  }
 }
 
 /** What the settings of the catalogue site and its project file say without effect. Information only: no gate reads it. */

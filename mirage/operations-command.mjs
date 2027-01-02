@@ -26,13 +26,21 @@ const operationEntry = (item) => ({
   name: item.name ?? null,
   mode: item.mode,
   modeSource: modeSource(item),
+  ...(item.cases ? { cases: item.cases } : {}),
   configurable: item.configurable === true,
   unsupported: item.unsupported ? String(item.unsupported) : null,
   ...(item.kind === 'plugin-step' ? { uploadedAssembly: Boolean(item.uploadedAssemblyId) } : {}),
 });
 
-/** The override that gives `item` this mode and keeps its mock answer, action choices and activation; null resets it. */
-const overrideOf = (item, mode) => (mode === 'default' ? null : { ...item.configuration, mode });
+/**
+ * The override that gives `item` this mode and keeps its mock answer, action choices and activation; null resets it. The
+ * cases of a step go: the mode is for every record.
+ */
+function overrideOf(item, mode) {
+  if (mode === 'default') return null;
+  const { cases, ...kept } = item.configuration ?? {};
+  return { ...kept, mode };
+}
 
 function namedOperation(items, key) {
   const wanted = operationKey(key);
@@ -67,13 +75,22 @@ function listLines({ operations }) {
     item.name ?? '',
   ]);
   const table = [['KIND', 'MODE', 'CHOSEN BY', 'KEY', 'NAME'], ...rows];
+  // A step with cases: each case and its mode follow the table.
+  const byRecord = operations
+    .filter((item) => item.cases)
+    .map((item) => {
+      const cases = item.cases.map((entry) => `case ${entry.case} (${entry.condition}): ${entry.mode}`);
+      cases.push(`otherwise: ${item.mode}`);
+      return `${item.key} by record: ${cases.join('; ')}`;
+    });
   const widths = table[0].map((_, column) => Math.max(...table.map((row) => row[column].length)));
-  return table.map((row) =>
+  const lines = table.map((row) =>
     row
       .map((cell, column) => cell.padEnd(widths[column]))
       .join('  ')
       .trimEnd(),
   );
+  return byRecord.length ? [...lines, '', ...byRecord] : lines;
 }
 
 function changeLines({ applied, skipped }) {

@@ -8,6 +8,7 @@ import { MIRAGE_SETTINGS, parseSetting } from '../mirage/lib/config-keys.mjs';
 import { catalogueRoot } from '../lense/config.mjs';
 import { resolveProjectConfig } from '../mirage/lib/project-config.mjs';
 import { ANALYSIS_LIMITS } from '../lense/analysis/limits.mjs';
+import { choiceValue } from '../lense/setup/quick.mjs';
 import { SetupStore } from '../lense/setup/store.mjs';
 import { organizationWorkspace } from './helpers/setup-organization.mjs';
 
@@ -48,6 +49,16 @@ test('Lense and Mirage source-map controls retain distinct scopes and descriptio
   assert.match(entries[0].doc, /overlaid resources/);
   assert.equal(entries[1].doc, MIRAGE_SETTINGS.sourceMaps.doc);
   assert.equal(kinds.project.find((item) => item.key === 'sourceMaps').doc, MIRAGE_SETTINGS.sourceMaps.doc);
+});
+
+test('the option of every choice setting stands for its value, not for its text', () => {
+  const choices = all.filter((item) => item.kind === 'choice');
+  assert.ok(choices.some((item) => item.choices.some((choice) => typeof choice === 'number')));
+  for (const { key, choices: values } of choices)
+    for (const choice of values) assert.equal(choiceValue(values, String(choice)), choice, key);
+  const typed = [true, false, null, 0];
+  for (const choice of typed) assert.equal(choiceValue(typed, String(choice)), choice);
+  assert.equal(choiceValue(typed, 'other'), 'other', 'the check of the setting refuses it');
 });
 
 // A key the workspace does not list as a setting of its own, and why. A new key in a schema needs a row in
@@ -165,7 +176,14 @@ test('choices match the parsers that enforce them', () => {
   };
   const entry = (key) =>
     kinds.catalogue.find((item) => item.key === key) ?? kinds.project.find((item) => item.key === key);
-  for (const key of ['solutionOrder', 'presetMode', 'presetConfiguration', 'dataModel'])
+  for (const key of [
+    'solutionOrder',
+    'presetMode',
+    'presetConfiguration',
+    'dataModel',
+    'authorizationModel',
+    'bootstrapVersion',
+  ])
     check(key, entry(key).choices, (value) => value);
   check('runtime', entry('runtime').choices, (kind) => ({ kind }));
   check('simulation', entry('simulation').choices, (level) => ({ level }));

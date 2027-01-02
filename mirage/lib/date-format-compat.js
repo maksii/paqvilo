@@ -135,6 +135,8 @@
       return isoDate === undefined ? null : isoDate;
     };
     parse.__ppSimDatejs = true;
+    // Datejs keeps the browser's own parser under this name.
+    Date._parse = nativeParse;
     Date.parse = parse;
     if (typeof Date.today !== 'function')
       Date.today = function () {

@@ -528,6 +528,55 @@ test('acceptance reports a refused --cdp endpoint with the shared message and st
   assert.equal(failed.error, "browserType.launch: Executable doesn't exist");
 });
 
+// @test-kind contract: a runtime without portal pages has no coverage route (404); any other failed answer is an error
+test('acceptance goes without page coverage only for a runtime that has no such route', async (t) => {
+  const http = await import('node:http');
+  const { chromium } = await import('playwright-core');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'paqvilo-acceptance-coverage-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const state = {
+    config: { mode: 'local', pageMode: 'local', endpoints: [] },
+    status: { sourceFingerprint: 'source', implementationFingerprint: 'implementation' },
+  };
+  let coverage;
+  const server = http.createServer((req, res) => {
+    if (req.url === '/__sim/api/page-coverage') return coverage(res);
+    res.setHeader('content-type', 'application/json');
+    res.end(JSON.stringify(state));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.mock.method(chromium, 'launch', async () => {
+    throw new Error('the run reached its browser');
+  });
+  const run = (answer) => {
+    coverage = answer;
+    return runAcceptance({
+      localUrl: `http://127.0.0.1:${server.address().port}`,
+      outputDir: path.join(root, 'evidence'),
+      flows: [{ name: 'home', steps: [{ action: 'navigate', path: '/' }] }],
+    });
+  };
+  const standalone = await run((res) => res.writeHead(404).end('{"error":"Admin endpoint not found."}'));
+  assert.equal(standalone.error, 'the run reached its browser');
+  assert.equal(standalone.pageCoverage, undefined);
+  await assert.rejects(
+    run((res) => res.writeHead(500).end()),
+    { message: 'Page coverage returned HTTP 500' },
+  );
+  await assert.rejects(
+    run((res) => res.destroy()),
+    /^Error: Nothing answers at the --local origin /,
+  );
+  for (const body of ['null', 'not a report', ''])
+    await assert.rejects(
+      run((res) => res.writeHead(200).end(body)),
+      {
+        message: `Page coverage of http://127.0.0.1:${server.address().port} (/__sim/api/page-coverage) is not a JSON object`,
+      },
+    );
+});
+
 // @test-kind contract: an unreachable --local origin is one line naming it, never fetch's "fetch failed"
 test('acceptance with a --local origin nothing answers names that origin in one line', async (t) => {
   const http = await import('node:http');

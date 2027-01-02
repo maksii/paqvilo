@@ -5,6 +5,7 @@
 // The upstream-* suites recorded whole pages with a query string; they run on their own invented site
 // (upstream-replay.mjs, lane `page`).
 import { createPortalRenderer } from '../../../lib/liquid.mjs';
+import { replaySettings } from '../../support/recorded-settings.mjs';
 import { openUpstreamReplay } from '../upstream-replay.mjs';
 
 const EMPTY_PORTAL = {
@@ -29,7 +30,7 @@ function rendererFor(observed, templates) {
     portal.templates = Object.fromEntries(
       Object.entries(templates ?? {}).map(([id, source]) => [id, { id, name: id, source }]),
     );
-    renderers.set(key, createPortalRenderer(portal, { observed: observed ?? {} }));
+    renderers.set(key, createPortalRenderer(portal, { observed: replaySettings(observed) ?? {} }));
   }
   return renderers.get(key);
 }

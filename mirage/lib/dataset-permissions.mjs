@@ -60,30 +60,26 @@ function existingPermissionIds(state, websiteId) {
   return existing;
 }
 
-export function mergeDatasetPermissions(
-  state,
-  permissions = [],
-  base = [],
-  { sliceId, additivePermissions = false, portal } = {},
-) {
-  if (typeof additivePermissions !== 'boolean') throw new Error('additivePermissions must be a boolean.');
+/** Adds permissions that the state does not have yet. Answers how many. */
+export function mergePermissions(state, permissions) {
   const ids = new Set(state.permissions.map((rule) => rule.id));
-  let added = 0;
-  for (const rule of additivePermissions ? base : [...base, ...permissions]) {
+  const before = state.permissions.length;
+  for (const rule of permissions) {
     if (!rule.id || ids.has(rule.id)) continue;
     state.permissions.push(structuredClone(rule));
     ids.add(rule.id);
-    added++;
   }
-  if (!additivePermissions) return added;
+  return state.permissions.length - before;
+}
+
+/** Keeps the additive permissions of a dataset apart, for its website. `order` has the datasets in their order. */
+export function grantDatasetPermissions(state, permissions = [], { sliceId, portal, order }) {
   if (typeof sliceId !== 'string' || !sliceId.trim()) throw new Error('additivePermissions requires a sliceId.');
   const websiteId = portalWebsiteId(portal);
   const grants = slicePermissions(permissions, existingPermissionIds(state, websiteId));
-  state.datasetPermissions = {
-    ...state.datasetPermissions,
-    [sliceId]: { websiteId, permissions: grants },
-  };
-  return added + grants.length;
+  const all = { ...state.datasetPermissions, [sliceId]: { websiteId, permissions: grants } };
+  state.datasetPermissions = Object.fromEntries(order.filter((id) => all[id]).map((id) => [id, all[id]]));
+  return grants.length;
 }
 
 export function addDatasetPermissions(permissions, portal, state, shared) {
@@ -100,4 +96,34 @@ export function addDatasetPermissions(permissions, portal, state, shared) {
       });
     }
   }
+}
+
+/**
+ * With `exported` only the exported grants and those of slices with `additivePermissions` count. One finding for each
+ * other applied slice names how many of its grants do not. `state` holds the configured rules as its permissions.
+ */
+export function inactiveDatasetPermissions(state, source) {
+  if (source !== 'exported') return [];
+  const kept = new Set(
+    (state.permissions ?? []).filter((rule) => !rule.imported && rule.enabled !== false).map((rule) => rule.id),
+  );
+  const { datasetSlices = [], datasetSliceDetails = {} } = state.provenance ?? {};
+  return datasetSlices.flatMap((dataset) => {
+    // The receipt of an additive slice names only the grants of its base preset, which the setting never adds.
+    if (Object.hasOwn(state.datasetPermissions ?? {}, dataset)) return [];
+    const { packId = null, added } = datasetSliceDetails[dataset] ?? {};
+    const inactive = (added?.permissions ?? []).filter((id) => kept.has(id)).length;
+    if (!inactive) return [];
+    const finding = {
+      code: 'DATASET_PERMISSIONS_INACTIVE',
+      severity: 'info',
+      dataset,
+      pack: packId,
+      count: inactive,
+      message:
+        `Dataset '${dataset}' brought ${inactive} local table permission${inactive === 1 ? '' : 's'} that ${inactive === 1 ? 'does' : 'do'} not count: the grant source is 'exported'. ` +
+        "To add the dataset's own permissions to the exported ones, set additivePermissions: true on its entry under datasets in the startup profile, and give the entry a new id if the state is kept.",
+    };
+    return [finding];
+  });
 }

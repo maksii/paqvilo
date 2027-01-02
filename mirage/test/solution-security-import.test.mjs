@@ -10,7 +10,7 @@ import path from 'node:path';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { dataverseSettings } from '../lib/dataverse-settings.mjs';
 import { startDataverseApi } from '../lib/dataverse-api.mjs';
-import { ensureSecurityModel, createPrincipals } from '../lib/dataverse-security.mjs';
+import { createPrincipals, ensureSecurityModel, importSolutionSecurity } from '../lib/dataverse-security.mjs';
 import { readSolutionZip } from '../lib/solution-documents.mjs';
 import { scanSolutionSources, buildSolutionSchema } from '../lib/solution-schema.mjs';
 import { securityDefinitions, inventoryEntry } from '../lib/solution-inventory.mjs';
@@ -28,6 +28,7 @@ const importFlags = () => ({
 const ROLE = '77777777-7777-4777-8777-777777777781';
 const FSP = '77777777-7777-4777-8777-777777777782';
 const USER_OID = '77777777-7777-4777-8777-777777777783';
+const ORGANIZATION = '77777777-7777-4777-8777-777777777790';
 const APP = '55555555-5555-4555-8555-555555555555';
 const roleXml = (privileges) =>
   `<Role id="{${ROLE}}" name="Fx Clerk"><RolePrivileges>${privileges.map(([name, level]) => `<RolePrivilege name="${name}" level="${level}" />`).join('')}</RolePrivileges></Role>`;
@@ -65,7 +66,7 @@ async function seeded(schema) {
   const store = await new DataStore({ state: emptyState() }).init();
   const settings = dataverseSettings({
     enabled: true,
-    organizationId: '77777777-7777-4777-8777-777777777790',
+    organizationId: ORGANIZATION,
     tenantId: '77777777-7777-4777-8777-777777777791',
     users: [{ domainname: 'clerk@example.test', objectId: USER_OID, fullname: 'Clerk', roles: ['Fx Clerk'] }],
   });
@@ -176,6 +177,212 @@ test('a configured user holds a Solution role with its privileges and Solution i
       .map((row) => [row.entityname, row.attributelogicalname, row.canread, row.canupdate]),
     [['fx_item', 'fx_secret', 4, 0]],
   );
+});
+
+// The state that a start keeps, opened by the next start of the same sources.
+async function restarted(store, schema) {
+  const again = await new DataStore({ state: store.snapshot() }).init();
+  await ensureSecurityModel(again, dataverseSettings({ enabled: true, organizationId: ORGANIZATION }), { schema });
+  return again;
+}
+const clerkGrants = (store) =>
+  store
+    .tableRows('roleprivileges')
+    .filter((row) => row.roleid.id === ROLE)
+    .map((row) => [row.privilegeid.name.toLowerCase(), row.privilegedepthmask]);
+
+// @test-kind contract: a role has one row of a privilege, whose id follows from both, so a start can open the state it wrote
+test('a privilege that a role file lists twice is one row, and the next start opens the state', async (t) => {
+  const privileges = [
+    ['prvReadfx_item', 'Global'],
+    ['prvCreatefx_item', 'Basic'],
+    ['PRVREADFX_ITEM', 'Global'],
+  ];
+  const files = { 'Entities/fx_item/Entity.xml': entityXml, 'Roles/Fx Clerk.xml': roleXml(privileges) };
+  const schema = await sourceSchema(t, [['base', files]]);
+  const { store } = await seeded(schema);
+  const expected = [
+    ['prvreadfx_item', 8],
+    ['prvcreatefx_item', 1],
+  ];
+  assert.deepEqual(clerkGrants(store), expected);
+  assert.deepEqual(clerkGrants(await restarted(store, schema)), expected);
+});
+
+// @test-kind contract: what Dataverse does with such a file is not recorded, so Mirage refuses it and says what to correct
+test('a role file that lists one privilege at two depths is refused with the role, the privilege and the depths', async (t) => {
+  for (const levels of [
+    ['Basic', 'Deep', 'Basic'],
+    ['Deep', 'Basic'],
+  ]) {
+    const privileges = levels.map((level) => ['prvReadfx_item', level]);
+    const files = { 'Entities/fx_item/Entity.xml': entityXml, 'Roles/Fx Clerk.xml': roleXml(privileges) };
+    const schema = await sourceSchema(t, [['base', files]]);
+    const depths = [...new Set(levels)].join(', ');
+    await assert.rejects(seeded(schema), (error) => {
+      assert.deepEqual([error.status, error.code], [409, 'SecuritySeedIdentityConflict']);
+      assert.match(
+        error.message,
+        new RegExp(`^Role Fx Clerk has the privilege prvReadfx_item at different depths: ${depths}\\.`, 'i'),
+      );
+      assert.match(error.message, /Correct the role file/);
+      return true;
+    });
+  }
+});
+
+// Imports the security of a schema into an organization that runs, as ImportSolution does.
+const importedInto = (store, schema) =>
+  store.transact(() => importSolutionSecurity(store, ORGANIZATION, schema, { solutionId: randomUUID() }));
+
+// @test-kind contract: an import follows the rule of a start, also where the two lines spell the privilege differently
+test('an import of a role with two spellings of one privilege at two depths is refused and leaves the role as it was', async (t) => {
+  const roleSchema = (privileges) =>
+    sourceSchema(t, [
+      ['base', { 'Entities/fx_item/Entity.xml': entityXml, 'Roles/Fx Clerk.xml': roleXml(privileges) }],
+    ]);
+  const { store } = await seeded(await roleSchema([['prvCreatefx_item', 'Basic']]));
+  const conflicting = await roleSchema([
+    ['prvReadfx_item', 'Basic'],
+    ['PRVREADFX_ITEM', 'Global'],
+  ]);
+  await assert.rejects(importedInto(store, conflicting), {
+    status: 409,
+    code: 'SecuritySeedIdentityConflict',
+    message: /^Role Fx Clerk has the privilege prvReadfx_item at different depths: Basic, Global\./i,
+  });
+  assert.deepEqual(clerkGrants(store), [['prvcreatefx_item', 1]]);
+});
+
+const PERMISSION = '77777777-7777-4777-8777-777777777784';
+const OTHER_PERMISSION = '77777777-7777-4777-8777-777777777786';
+const permissionXml = (entity, attribute, canread, id = `{${PERMISSION}}`) =>
+  `<FieldPermission ${id && `fieldpermissionid="${id}"`} entityname="${entity}" attributelogicalname="${attribute}" canread="${canread}" cancreate="0" canupdate="0" />`;
+const profileSchema = (t, permissions) => {
+  const [before, after] = profileXml.split(/<FieldPermission .*\/>/);
+  const files = {
+    'Entities/fx_item/Entity.xml': entityXml,
+    'Roles/Fx Clerk.xml': roleXml([]),
+    'FieldSecurityProfiles/Fx Secret Readers.xml': before + permissions.join('') + after,
+  };
+  return sourceSchema(t, [['base', files]]);
+};
+const profilePermissions = (store) =>
+  store
+    .tableRows('fieldpermission')
+    .filter((row) => row.fieldsecurityprofileid.id === FSP)
+    .map((row) => [row.entityname, row.attributelogicalname, row.canread]);
+
+// @test-kind contract: a column security profile follows the rule of a role file: the same permission again is one row
+test('a permission that a profile file lists twice is one row, and the next start keeps it', async (t) => {
+  for (const ids of [
+    [`{${PERMISSION}}`, PERMISSION.toUpperCase()],
+    ['', ''],
+  ]) {
+    const schema = await profileSchema(t, [
+      permissionXml('fx_item', 'fx_secret', 4, ids[0]),
+      permissionXml('fx_item', 'fx_name', 4, '{77777777-7777-4777-8777-777777777785}'),
+      permissionXml('FX_ITEM', 'FX_SECRET', 4, ids[1]),
+    ]);
+    const { store } = await seeded(schema);
+    const expected = [
+      ['fx_item', 'fx_secret', 4],
+      ['fx_item', 'fx_name', 4],
+    ];
+    assert.deepEqual(profilePermissions(store), expected);
+    assert.deepEqual(profilePermissions(await restarted(store, schema)), expected);
+  }
+});
+
+// @test-kind contract: a column security profile follows the rule of a role file: one identity with two contents is refused with what to correct
+test('a profile file that lists one permission with two contents is refused with the profile, the permission and the columns', async (t) => {
+  for (const [other, canread] of [
+    ['fx_name', 4],
+    ['fx_secret', 0],
+  ]) {
+    const schema = await profileSchema(t, [
+      permissionXml('fx_item', 'fx_secret', 4),
+      permissionXml('fx_item', other, canread),
+    ]);
+    await assert.rejects(seeded(schema), (error) => {
+      assert.deepEqual([error.status, error.code], [409, 'SecuritySeedIdentityConflict']);
+      assert.ok(
+        error.message.startsWith(
+          `Column security profile Fx Secret Readers lists the permission ${PERMISSION} more than once with different content: for fx_item.fx_secret and for fx_item.${other}.`,
+        ),
+        error.message,
+      );
+      assert.match(error.message, /Correct the profile file/);
+      return true;
+    });
+  }
+});
+
+// @test-kind contract: access and the export go by the column, so two IDs with equal rights are one permission stated twice
+test('two permission IDs for one column with equal rights are one row with the first ID, and the next start keeps it', async (t) => {
+  const schema = await profileSchema(t, [
+    permissionXml('fx_item', 'fx_secret', 4),
+    permissionXml('FX_ITEM', 'FX_SECRET', 4, OTHER_PERMISSION),
+    permissionXml('fx_item', 'fx_name', 4, ''),
+  ]);
+  const { store } = await seeded(schema);
+  for (const opened of [store, await restarted(store, schema)]) {
+    assert.deepEqual(profilePermissions(opened), [
+      ['fx_item', 'fx_secret', 4],
+      ['fx_item', 'fx_name', 4],
+    ]);
+    const [{ fieldpermissionid }] = opened.tableRows('fieldpermission');
+    assert.equal(fieldpermissionid, PERMISSION);
+  }
+});
+
+// @test-kind contract: a profile that gives one column two sets of rights contradicts itself, like a role with one privilege at two depths
+test('two permission IDs for one column with different rights are refused with the profile, the column and both IDs', async (t) => {
+  const conflicting = await profileSchema(t, [
+    permissionXml('fx_item', 'fx_secret', 4),
+    permissionXml('fx_item', 'fx_secret', 0, OTHER_PERMISSION),
+  ]);
+  const refusal = {
+    status: 409,
+    code: 'SecuritySeedIdentityConflict',
+    message: `Column security profile Fx Secret Readers has two permissions with different rights for the column fx_item.fx_secret: ${PERMISSION} and ${OTHER_PERMISSION}. A profile has one permission for a column. Correct the profile file.`,
+  };
+  await assert.rejects(seeded(conflicting), refusal);
+  const { store } = await seeded(await profileSchema(t, [permissionXml('fx_item', 'fx_name', 4)]));
+  await assert.rejects(importedInto(store, conflicting), refusal);
+  assert.deepEqual(profilePermissions(store), [['fx_item', 'fx_name', 4]]);
+});
+
+// @test-kind contract: a kept state is refused for the sources for which a new one is, also where a person's change keeps the definition from being applied
+test('a contradiction that the sources get later is refused although a person changed the role or the profile', async (t) => {
+  const securitySchema = (privileges, permissions) => {
+    const [before, after] = profileXml.split(/<FieldPermission .*\/>/);
+    const files = {
+      'Entities/fx_item/Entity.xml': entityXml,
+      'Roles/Fx Clerk.xml': roleXml(privileges),
+      'FieldSecurityProfiles/Fx Secret Readers.xml': before + permissions.join('') + after,
+    };
+    return sourceSchema(t, [['base', files]]);
+  };
+  const grant = ['prvReadfx_item', 'Basic'];
+  const permission = permissionXml('fx_item', 'fx_secret', 4);
+  const { store } = await seeded(await securitySchema([grant], [permission]));
+  await store.transact(() => {
+    const { roleprivileges, fieldpermission } = store.state.tables;
+    roleprivileges.splice(
+      roleprivileges.findIndex((row) => row.roleid.id === ROLE),
+      1,
+    );
+    for (const row of fieldpermission) row.canupdate = 4;
+  });
+  for (const conflicting of [
+    await securitySchema([grant, ['prvReadfx_item', 'Global']], [permission]),
+    await securitySchema([grant], [permission, permissionXml('fx_item', 'fx_secret', 0, OTHER_PERMISSION)]),
+  ]) {
+    const refusal = { status: 409, code: 'SecuritySeedIdentityConflict' };
+    await assert.rejects(seeded(conflicting), refusal);
+    await assert.rejects(restarted(store, conflicting), refusal);
+  }
 });
 
 test('a later layer replaces the role privilege set', async (t) => {

@@ -93,12 +93,16 @@ Other
   --debug-port <n>  dev: launched browser's debugger port (0 = off; incompatible with CDP attachment)
   --check           map: request every mapped URL online
   --settings        list: also show every setting .env understands
+                    doctor: where each Mirage setting of a site comes from, and what applies without the declaration
   --all             doctor/analyze: check the default environment of each site
                     audit: check every configured environment of each site offline
   --mirage          doctor: also gate Sources diagnostics and Mirage configuration
   --lint-profiles   doctor: lint all exported deployment-profiles as warnings
+  --strict          doctor: fail on a source checkout on another branch and on a stale accepted finding
   --timings         doctor: also report how long the check of each site took (elapsedMs)
   --fail-on <none|error|warning|hint> doctor/analyze: static analysis threshold
+  --fail-on-unreachable  doctor/analyze: count findings in code that nothing uses for --fail-on too
+  --fail-on-rule <id>[,<id>] doctor/analyze: also fail on any finding of these rules, whatever --fail-on is
   --analysis-limit <ceiling>=<n> doctor/analyze: raise or lower one static analysis ceiling (repeatable)
                     doctor defaults to none (advisory); analyze defaults to error
   --summary         list/doctor/analyze/audit: only the verdict, the number of findings and the errors
@@ -147,6 +151,8 @@ Mirage and model-driven projects
   --dataverse-port <n> mirage start/dev: enable the API on this port (0 chooses a free port)
   --apply-configuration          mirage: also apply the selected preset’s linked configuration
   --preset-mode bootstrap|always  mirage: seed new state only, or reset on every start
+  --corrections all|faithful|none mirage: local corrections to apply: every one (default), all but those
+                    that repair a defect of the hosted site, or none
   --refresh-dataset <id> mirage start/dev: replace this applied startup dataset by what its pack now
                     provides, local edits of it included (repeatable)
   --refresh-rules   mirage start/dev: replace the applied preset's rules by those of the loaded pack,
@@ -161,7 +167,13 @@ Mirage and model-driven projects
                     order (derived, default), or only the listed order (explicit)
   --data-model <standard|enhanced> mirage inspect: data model of a YAML source
                     (a .powerpages-site export defaults to enhanced)
-  --deployment-profile <name> mirage inspect: exported Pages deployment profile to apply
+  --authorization-model <standard|enhanced> mirage inspect: authorization model of a source that
+                    does not record it (default: standard)
+  --bootstrap-version <3|5> mirage inspect: Bootstrap version of a source without the site
+                    setting Site/BootstrapV5Enabled (default: 3)
+  --deployment-profile <id> mirage inspect: read with this one of the site's deploymentProfiles, or,
+                    without configured ones, with a Pages deployment profile of the export;
+                    doctor --settings: the configured deployment profile to report
   --resource-map <file> model-driven: JSON version 1 resources [{path,resource}] binding
                     observed native PCF paths to declared Solution component resources
   --local-simulation  model-driven: loopback-only panel workflow; no remote targets

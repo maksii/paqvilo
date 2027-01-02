@@ -20,12 +20,8 @@ const CONTACT = '66666666-6666-4666-8666-666666666604';
 const ABSENT = '66666666-6666-4666-8666-666666666699';
 
 const HOSTED = {
-  webApiReadResponse: 'jsonnet-indented',
-  webApiErrorDetails: 'odata-wrapper',
   webApiCdsErrorCode: 'cdscode',
-  webApiWriteHeaders: 'ignored',
   webApiWriteResponse: 'portal-empty-204',
-  webApiMutationPermissionText: 'table',
   webApiInnerError: 'all-errors',
 };
 
@@ -251,13 +247,6 @@ test('a JSON.NET portal routes hosted URL shapes as the hosted Web API does', as
   assert.equal(head.text, '');
 });
 
-test('a site without the JSON.NET gateway keeps the local routes', async (t) => {
-  const { call } = await portal(t, {
-    observed: { webApiReadResponse: 'local' },
-  });
-  assert.equal((await call('GET', `/_api/x_items(${ITEM})/?$select=x_name`)).status, 404);
-});
-
 // dec17-portal method-head-entity and method-options, and a later HEAD of a row on another site (two runs each): every
 // recorded hosted site answers 406, so no site setting selects it.
 test('HEAD and OPTIONS of a published table answer 406 without a site observation', async (t) => {
@@ -270,16 +259,6 @@ test('HEAD and OPTIONS of a published table answer 406 without a site observatio
       assert.equal(answer.headers.get('content-length'), '0', `${method} ${route}`);
       assert.equal(answer.headers.get('content-type'), null, `${method} ${route}`);
     }
-});
-
-// @test-kind unproven: HEAD and OPTIONS of an address that names no table were not recorded
-test('the service documents keep their answers on a site without the JSON.NET gateway', async (t) => {
-  const { call } = await portal(t, {
-    observed: { webApiReadResponse: 'local' },
-  });
-  for (const route of ['/_api/$metadata', "/_api/EntityDefinitions(LogicalName='x_item')"])
-    for (const method of ['HEAD', 'OPTIONS'])
-      assert.notEqual((await call(method, route)).status, 406, `${method} ${route}`);
 });
 
 // dec17-portal method-put-entity, method-delete-collection and method-post-entity-key (demo runs a and b of two sessions).
@@ -347,7 +326,7 @@ test('a DELETE $ref of an N:N link asks no column list, whether the link exists 
 // dec17-portal file-column-delete after.a and after.b (spare): PUT and DELETE on a listed file column answered 204, and the
 // download sent cache-control no-cache.
 test('a file column write addresses the column even with a relationship of the same name', async (t) => {
-  const { call } = await portal(t, { observed: { ...HOSTED, webApiFileDownload: 'portal-range' } });
+  const { call } = await portal(t, { observed: { ...HOSTED } });
   const put = await call('PUT', `/_api/x_items(${ITEM})/x_doc`, 'bytes', {
     'content-type': 'application/octet-stream',
     'x-ms-file-name': 'invented.txt',
@@ -446,7 +425,7 @@ async function hostedLogic(t, code, name = 'invented') {
     await createSimulator({
       sourceDir: dir,
       watch: false,
-      observed: { ...HOSTED, serverLogicResponse: 'hosted', evidence: 'Invented loopback fixture (dec17-portal).' },
+      observed: { ...HOSTED, evidence: 'Invented loopback fixture (dec17-portal).' },
       initial: {
         version: 1,
         tables: {},
@@ -509,7 +488,7 @@ test('the hosted server logic envelope wraps the result, an unknown name, a miss
 // dec17-portal bind-absolute-portal-url:foreign (demo runs a and b): an @odata.bind to another host reached Dataverse and
 // was refused as a payload error naming the service root, 400 with cdscode 0x80048d19.
 test('an @odata.bind to another host answers the payload refusal on an OData wrapper site', async (t) => {
-  const { app, call } = await portal(t, { observed: { ...HOSTED, webApiReferenceErrors: 'unexpected' } });
+  const { app, call } = await portal(t, { observed: { ...HOSTED } });
   const foreign = `https://elsewhere.invalid/_api/x_tags(${TAG})`;
   const answer = await call('PATCH', `/_api/x_items(${ITEM})`, { 'x_item_tags@odata.bind': [foreign] });
   assert.equal(answer.status, 400, answer.text);

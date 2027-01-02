@@ -211,6 +211,7 @@ export function printSummary(session, log = console.log) {
       `            (site from ${cfg.chosen.site}, environment from ${cfg.chosen.env}; "${paqviloCommand(['lense', 'list'], { script: 'list', config: cfg.configFile })}" shows the choices)`,
     );
   for (const note of cfg.notes ?? []) log(`  note: ${note}`);
+  if (cfg.localCorrections) log(`  note: ${printable(cfg.localCorrections.message)}.`);
   if (cfg.caution)
     log(
       `  CAUTION: ${cfg.envName} holds real data. Nothing is uploaded, but what you do in the browser there is real.`,

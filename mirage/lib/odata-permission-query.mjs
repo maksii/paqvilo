@@ -8,6 +8,7 @@ import {
   permissionOrderGraphFingerprint,
   visitorId,
   opensEveryRow,
+  TOP_OF_READ_CHAIN,
 } from './permission-query.mjs';
 import { parseODataExpression } from './odata-query.mjs';
 import { isExactNumeric } from './exact-numeric.mjs';
@@ -71,6 +72,14 @@ const navigationFailure = (message, status, innerCode, permissionId, lookupHops)
     lookupHops,
   });
 };
+const nestedLookupFailure = (permissionId, lookupHops) =>
+  navigationFailure(
+    '$filter clauses with more than 1 nested lookup are not supported.',
+    501,
+    '0x8006088a',
+    permissionId,
+    lookupHops,
+  );
 const braced = (value) => {
   if (!guid.test(key(value))) fail('A scoped OData identity must have an actual GUID.');
   return `{${key(value).toUpperCase()}}`;
@@ -103,6 +112,88 @@ const parentSteps = (selected, identity, byId, contactPath) => (child, parent, s
     right = parentRight(right, byId.get(id) ?? child, { direct: index === 0, signedIn, contactPath, byId });
   return selected(parent.entity, right).some((grant) => key(grant.id) === key(parent.id));
 };
+
+/**
+ * The lookups from the table of `leaf` up to the first permission of another scope than Parent, with the many-to-many
+ * relationships on the way. Null for a path that is broken for this visitor, or that has a step within one table or to
+ * child rows.
+ */
+function lookupPath(leaf, byId, passesTo) {
+  let current = leaf,
+    lookups = 0,
+    intersects = 0,
+    lookupAfterIntersect = false;
+  const seen = new Set();
+  while (current.scope === 'parent') {
+    if (seen.has(key(current.id)) || seen.size >= 64) return null;
+    seen.add(key(current.id));
+    const parent = byId.get(key(current.parentPermissionId ?? current.parentId)),
+      r = current.relationship;
+    if (
+      current.enabled === false ||
+      current.observedOrphanParent ||
+      !parent ||
+      !passesTo(current, parent, seen) ||
+      r?.entity !== parent.entity ||
+      !r.from ||
+      !r.to
+    )
+      return null;
+    if (r.intersect) intersects++;
+    else if (current.entity === parent.entity || r.many === true) return null;
+    else if (intersects) lookupAfterIntersect = true;
+    else lookups++;
+    current = parent;
+  }
+  return { lookups, intersects, lookupAfterIntersect, top: current };
+}
+/** From this count on Dataverse refuses the $filter that the portal writes for a path. */
+const REFUSED_LOOKUPS = 4;
+const isGlobal = (grant) => (grant.scope ?? 'global') === 'global';
+const isRecordedTop = (grant) => isGlobal(grant) || grant.scope === 'contact';
+/** The lookups of a path, and one more for the contact lookup that its end compares. */
+const nestedLookupCount = ({ lookups, top }) => lookups + (top.scope === 'contact' ? 1 : 0);
+/**
+ * What the length of the visitor's Parent paths does to a list of `table` over the portal Web API (recorded 2026-12-31, two
+ * runs, also for notes): `refused` are the paths of four or more lookups, one of which fails the list with 501, and `empty`
+ * those of exactly three to a Global permission, which give no row. A Global Read of the visitor on the table lifts both,
+ * except with `globalGrantParentPaths` "nested-lookup-error". A path to an Account or Self permission is not recorded, so
+ * it is left out. `alone`: the visitor reads the table through nothing but the empty paths.
+ */
+export function longParentPaths(
+  table,
+  { permissions = [], identity = {}, rules, contactPath, globalGrantParentPaths } = {},
+) {
+  const selected = readGrants(permissions, identity, rules);
+  const grants = selected(table);
+  const global = grants.some(opensEveryRow);
+  const none = { refused: [], empty: [], alone: false };
+  if (global && globalGrantParentPaths !== 'nested-lookup-error') return none;
+  const byId = new Map(permissions.map((grant) => [key(grant.id), grant]));
+  const passesTo = parentSteps(selected, identity, byId, contactPath);
+  // The list filter also binds a terminal Contact lookup with every right except Read.
+  // This is only evidence of a refused filter. Never use it to authorize a row.
+  const binds = (child, parent, seen) =>
+    passesTo(child, parent, seen) ||
+    (!global &&
+      seen.size === REFUSED_LOOKUPS - 1 &&
+      parent.scope === 'contact' &&
+      !isAnonymous(identity) &&
+      selected(parent.entity, TOP_OF_READ_CHAIN).some((grant) => key(grant.id) === key(parent.id)));
+  const paths = grants
+    .filter((grant) => grant.scope === 'parent')
+    .map((grant) => ({ grant, path: lookupPath(grant, byId, binds) }))
+    .filter(({ path }) => path && !path.intersects && !path.top.identityRelationship && isRecordedTop(path.top));
+  const refused = paths.filter(({ path }) => nestedLookupCount(path) >= REFUSED_LOOKUPS);
+  const empty = global
+    ? []
+    : paths.filter(({ path }) => isGlobal(path.top) && nestedLookupCount(path) === REFUSED_LOOKUPS - 1);
+  return { refused, empty, alone: empty.length > 0 && empty.length === grants.length };
+}
+/** The refusal of a list by the first of `refused` (longParentPaths). */
+export function refuseLongPath([{ grant, path }]) {
+  nestedLookupFailure(grant.id, path.lookups);
+}
 
 /** Structural calibration features, not an authorization or admission result.
  * The documented multi-level CDS limitation must be evidenced independently of
@@ -359,64 +450,22 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
   let bound = global || skipUnrecorded ? [] : grants;
   if (globalParentPaths) bound = grants.filter((grant) => grant.scope === 'parent');
   for (const leaf of bound) {
-    let current = leaf,
-      lookups = 0,
-      intersects = 0,
-      lookupAfterIntersect = false,
-      qualified = true;
-    const seen = new Set();
-    while (current?.scope === 'parent') {
-      if (seen.has(key(current.id)) || seen.size >= 64) {
-        qualified = false;
-        break;
-      }
-      seen.add(key(current.id));
-      const parent = byId.get(key(current.parentPermissionId ?? current.parentId)),
-        r = current.relationship;
-      if (
-        current.enabled === false ||
-        current.observedOrphanParent ||
-        !parent ||
-        !passesTo(current, parent, seen) ||
-        r?.entity !== parent.entity ||
-        !r.from ||
-        !r.to
-      ) {
-        qualified = false;
-        break;
-      }
-      if (r.intersect) intersects++;
-      else if (current.entity === parent.entity || r.many === true) {
-        qualified = false;
-        break;
-      } else if (intersects) lookupAfterIntersect = true;
-      else lookups++;
-      current = parent;
-    }
-    if (
-      qualified &&
-      current &&
-      !current.identityRelationship &&
-      ['contact', 'account', 'self'].includes(current.scope) &&
-      intersects <= 1 &&
-      !lookupAfterIntersect
-    )
+    const path = lookupPath(leaf, byId, passesTo);
+    if (!path || path.top.identityRelationship || path.intersects > 1 || path.lookupAfterIntersect) continue;
+    const { lookups, intersects, top } = path;
+    if (['contact', 'account', 'self'].includes(top.scope))
       navigationPaths.push({
         permissionId: leaf.id,
         lookups,
         intersects,
         scalarDepth: intersects ? Math.max(0, lookups - 1) : lookups,
       });
+    // Without a comparison at its end a path to a Global permission may have one lookup more (longParentPaths).
+    else if (!intersects && nestedLookupCount(path) >= REFUSED_LOOKUPS)
+      navigationPaths.push({ permissionId: leaf.id, lookups, intersects, scalarDepth: lookups });
   }
   for (const path of navigationPaths) {
-    if (path.scalarDepth > 2)
-      navigationFailure(
-        '$filter clauses with more than 1 nested lookup are not supported.',
-        501,
-        '0x8006088a',
-        path.permissionId,
-        path.lookups,
-      );
+    if (path.scalarDepth > 2) nestedLookupFailure(path.permissionId, path.lookups);
     if (!globalParentPaths && path.lookups > 0 && path.intersects > 0)
       navigationFailure(
         'entityRelationshipRole for given navigation property not found',
@@ -541,14 +590,7 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
         // The generated scalar null guards bind before the collection lambda.
         // `seen` holds this permission too: without it, rendering it is no cycle.
         render(current, undefined, new Set([...seen].filter((entry) => entry !== key(current.id))));
-        if (chain.length > 3)
-          navigationFailure(
-            '$filter clauses with more than 1 nested lookup are not supported.',
-            501,
-            '0x8006088a',
-            grant.id,
-            chain.length,
-          );
+        if (chain.length > 3) nestedLookupFailure(grant.id, chain.length);
         navigationFailure(
           'entityRelationshipRole for given navigation property not found',
           400,
@@ -559,14 +601,7 @@ const signedIn = (identity) => Boolean(identity.contactId || identity.id);
       }
       const terminal = render(current, undefined, seen);
       if (terminal.name !== 'condition') fail('This Parent terminal requires a separately qualified OData conversion.');
-      if (chain.length > 2)
-        navigationFailure(
-          '$filter clauses with more than 1 nested lookup are not supported.',
-          501,
-          '0x8006088a',
-          grant.id,
-          chain.length,
-        );
+      if (chain.length > 2) nestedLookupFailure(grant.id, chain.length);
       // The key of a Self row is the lookup itself, so its table is not joined (recorded 2026-12-24, two runs, for one lookup,
       // for a signed-in visitor and for one who is not).
       const [own] = chain;

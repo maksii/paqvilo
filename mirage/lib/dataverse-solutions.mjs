@@ -86,7 +86,7 @@ import {
   ownerColumns,
   securityComponents,
 } from './dataverse-security.mjs';
-import { nextRowVersion } from './dataverse-changes.mjs';
+import { nextRowVersion, withStoredVersions } from './dataverse-changes.mjs';
 import { dropUnpublished } from './dataverse-unpublished.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 import { forgetSourceSecurity, isSourceSecurity, listSourceSecurity } from './solution-security-members.mjs';
@@ -233,7 +233,12 @@ export function seedMappings(store) {
     for (const [name, type] of Object.entries(def.fields)) mapping.fields[name] ??= type;
     store.state.tables[logical] ??= [];
   }
-  store.state.tables.solutioncomponentdefinition = componentDefinitionRows();
+  const { tables } = store.state;
+  tables.solutioncomponentdefinition = withStoredVersions(
+    componentDefinitionRows(),
+    tables.solutioncomponentdefinition,
+    'solutioncomponentdefinitionid',
+  );
 }
 
 // ---- XML writing
@@ -247,6 +252,19 @@ const el = (name, text) =>
 const nilEl = (name, text) =>
   text === undefined || text === null || text === '' ? `<${name} xsi:nil="true" />` : `<${name}>${esc(text)}</${name}>`;
 const XSI = 'http://www.w3.org/2001/XMLSchema-instance';
+// The version of a Solution that states none (recorded 2027-01-01, two runs).
+const DEFAULT_VERSION = '1.0';
+// A write of the solution row takes two to four numeric parts, while an import keeps any text. The update refusals follow
+// the create ones: the recording holds no refused update.
+function checkRowVersion(version) {
+  const parts = version.split('.');
+  let problem = null;
+  if (parts.length < 2 || parts.length > 4) problem = 'Invalid number of components in version.';
+  else if (!parts.every((part) => /^\d{1,10}$/.test(part) && Number(part) <= 2147483647))
+    problem = 'The version is in an invalid format.';
+  if (problem)
+    throw new DataError(`${problem} Version: ${version}`, 400, 'InvalidRequest', { innerCode: '0x8004f01e' });
+}
 const ORG_VERSION = '9.2.0.0'; // NOSONAR: version string, not a network target; the simulated organization's version as the export header states it
 const labelRows = (tag, labels, row) =>
   `<${tag}>${Object.entries(labels ?? {})
@@ -459,6 +477,7 @@ function entityXml(state, mapping, logical, names, formulas) {
     el('IsActivity', dm.IsActivity === true ? 1 : 0),
     el('HasRelatedNotes', dm.HasNotes === true ? 1 : 0),
     el('HasRelatedActivities', 0),
+    optionalBooleanXml(dm.IsConnectionsEnabled?.Value, 'IsConnectionsEnabled'),
   ].join('')}</entity></EntityInfo></Entity>`;
 }
 
@@ -1119,7 +1138,7 @@ async function buildSolutionArchive(api, row, { managed = false } = {}) {
     labelRows('LocalizedNames', { [DEFAULT_LCID]: row.friendlyname ?? row.uniquename }, 'LocalizedName'),
     labelRows('Descriptions', row.description ? { [DEFAULT_LCID]: row.description } : {}, 'Description'),
     parent ? el('ParentUniqueName', parent.uniquename) : '', // of a patch (recorded 2026-12-24, two runs)
-    el('Version', row.version ?? '1.0.0.0'), // NOSONAR: version string or loopback address, not a network target
+    el('Version', row.version ?? DEFAULT_VERSION),
     el('Managed', managed ? 1 : 0),
     `<Publisher>${[
       el('UniqueName', publisher?.uniquename ?? 'mirage'),
@@ -1270,7 +1289,7 @@ function readArchiveParts(base64) {
   archive.solution = {
     uniqueName: archive.manifest.solution.uniqueName,
     friendlyName: pickLabel(labelsOf(child(manifest, 'LocalizedNames')), DEFAULT_LCID),
-    version: archive.manifest.solution.version ?? '1.0.0.0', // NOSONAR: version string or loopback address, not a network target
+    version: archive.manifest.solution.version ?? DEFAULT_VERSION,
     managed: archive.manifest.solution.managed === '1',
     description: pickLabel(labelsOf(child(manifest, 'Descriptions')), DEFAULT_LCID),
     publisher: {
@@ -1402,9 +1421,13 @@ function entityBody(entity, attributes) {
     IsActivity: entity.isActivity === true,
     HasActivities: false,
     HasNotes: entity.relatedNotes === true,
+    ...connectionsBody(entity),
     Attributes: [primary, ...others],
   };
 }
+
+const connectionsBody = ({ connections }) =>
+  connections === undefined ? {} : { IsConnectionsEnabled: { Value: connections } };
 
 function globalSetBody(set) {
   return {
@@ -1469,6 +1492,7 @@ const entityLayerBody = (entity) => ({
   Description: blockOf(entity.descriptionLabels ?? {}),
   IsActivity: entity.isActivity === true,
   HasNotes: entity.relatedNotes === true,
+  ...connectionsBody(entity),
 });
 
 // Applies the archive's components in the store (inside the caller's transaction) and returns its members: { kind, logical, name,
@@ -2082,28 +2106,21 @@ export function stampImportedRow(store, caller, row, mapping, { existing }) {
   return row;
 }
 
-// Refuses custom APIs whose plug-in type neither the organization nor this archive holds. An import of an earlier release added
-// no plugintype row, so a type without a record of its import is read from the kept files. Nothing is refused when the files do
-// not tell which types they bring (archivePluginTypeIds).
+// Refuses custom APIs whose plug-in type neither the organization nor this archive holds. Nothing is refused when the files of
+// this archive or of an earlier import do not tell which types they bring (archivePluginTypeIds).
 function assertPluginTypes(api, archive) {
   const entries = archive.assetEntries ?? [];
   if (!archive.manifest || !entries.some((entry) => /^customapis\//i.test(entry.name))) return;
   const imported = solutionAssetLayers(api.store.state).flatMap((layer) =>
     layer.entries.map((entry) => ({ name: entry.name, data: Buffer.from(entry.content, 'base64') })),
   );
-  const earlier = archivePluginTypeIds(imported);
   const brought = archivePluginTypeIds(entries);
-  if (!earlier || !brought) return;
-  const recorded = api.store.state.dataverse?.solutionPayloads ?? {};
+  if (!brought || !archivePluginTypeIds(imported)) return;
   assertImportedPluginTypes({
     solution: archive.holdingFor ?? archive.solution.uniqueName,
     manifest: parseSolutionXml(archive.manifest.xml, { recover: true }),
     entries,
-    known: new Set([
-      ...api.store.tableRows('plugintype').map((row) => lower(row.plugintypeid)),
-      ...brought,
-      ...earlier.filter((id) => !Object.hasOwn(recorded, id)),
-    ]),
+    known: new Set([...api.store.tableRows('plugintype').map((row) => lower(row.plugintypeid)), ...brought]),
   });
 }
 
@@ -2114,6 +2131,7 @@ async function importArchive(api, archive, { overwrite, publishWorkflows, jobId,
   overwrite ||= archive.solution.managed !== true;
   const log = [];
   const revision = api.changes?.current();
+  const committedRevision = api.store.revision;
   let created = [];
   try {
     await api.change(() =>
@@ -2168,7 +2186,8 @@ async function importArchive(api, archive, { overwrite, publishWorkflows, jobId,
     );
   } catch (error) {
     await api.store.flushCommittedEvents?.();
-    api.changes?.rewind(revision);
+    // What another request committed meanwhile stays in the change log.
+    api.changes?.rewind(api.store.revision === committedRevision ? revision : api.changes.current());
     await api.change(() => api.store.transact(() => writeJob(api, { jobId, archive, log: [], error, progress: 0 })));
     throw error instanceof DataError ? error : invalid(`The solution import failed: ${error.message}`);
   }
@@ -2213,8 +2232,8 @@ function stagedArchive(api, archive, body) {
 }
 
 // Writes a row that a Solution source defines. A value the source changes replaces the one listed before; a value that was
-// changed since (an update through the API) is kept. state.dataverse.sourceSolutions remembers what was listed: a row that an
-// earlier version listed has no record of it, so only the columns it lacks are written.
+// changed since (an update through the API) is kept. state.dataverse.sourceSolutions remembers what was listed: a row that a
+// data pack brings has no record of it, so only the columns it lacks are written.
 function listSourceRow(store, table, idColumn, id, values) {
   const listed = store.state.dataverse.sourceSolutions;
   const rows = rowsOf(store, table);
@@ -2240,25 +2259,6 @@ function dropSourceTables(store, org, solutionid, uniquename, tables) {
     if (bag[name]) bag[name] = bag[name].filter((item) => item.kind !== 'entity' || lower(item.logical) !== logical);
   }
   listed[key] = tables;
-}
-
-// An earlier version stored behavior 0 for each imported table. The solution.xml that came with the import still states it: the
-// members take it from there once for a state, except the tables that a source states, so later changes stay.
-function restoreImportedBehaviors({ store, settings }) {
-  const dataverse = (store.state.dataverse ??= {});
-  const listed = (dataverse.sourceSolutions ??= {});
-  if (listed.importedBehaviors) return;
-  listed.importedBehaviors = true;
-  const org = settings.organizationId ?? organizationRecord(store)?.organizationid;
-  const layers = (dataverse.solutionAssets?.layers ?? []).toSorted((a, b) => a.sequence - b.sequence);
-  for (const { ownerSolutionId, entries } of layers) {
-    const solutionid = lower(ownerSolutionId);
-    for (const { content } of entries.filter(isManifest))
-      for (const [logical, behavior] of tableBehaviors(statedRoots(Buffer.from(content, 'base64')))) {
-        const row = tableMember(store, org, solutionid, logical);
-        if (row && listed[`behaviors/${solutionid}`]?.[logical] === undefined) row.rootcomponentbehavior = behavior;
-      }
-  }
 }
 
 function tableMember(store, org, solutionid, logical) {
@@ -2331,7 +2331,7 @@ function seedSourceSolutions(api) {
     listSourceRow(store, 'solution', 'solutionid', solutionid, {
       uniquename: layer.solution,
       friendlyname: pickLabel(layer.names, DEFAULT_LCID) ?? layer.solution,
-      version: layer.version ?? null,
+      version: layer.version ?? DEFAULT_VERSION,
       ismanaged: ['1', 'true'].includes(lower(layer.managed)),
       isvisible: true,
       publisherid,
@@ -2358,8 +2358,8 @@ function seedSourceSolutions(api) {
   }
 }
 
-// Solution rows that an earlier version wrote carry no isvisible.
-function showEarlierSolutions(store) {
+// A patch (CloneAsPatch) and the solution row of a data pack carry no isvisible.
+function showSolutions(store) {
   for (const row of rowsOf(store, 'solution')) row.isvisible ??= true;
 }
 
@@ -2367,8 +2367,7 @@ export function install(api) {
   seedMappings(api.store);
   markStagedUpgrades(api.store.state);
   seedSourceSolutions(api);
-  showEarlierSolutions(api.store);
-  restoreImportedBehaviors(api);
+  showSolutions(api.store);
   const { store } = api;
   // A solution row deleted through the record pipeline (a Web API delete or a bulk delete) takes the holding markers that name
   // it. Inside a transaction the drop waits for the commit, so a rolled-back delete keeps its markers.
@@ -2377,6 +2376,11 @@ export function install(api) {
     const removed = new Set([lower(id)]);
     if (store.inTransaction()) store.onCommit(() => dropHoldingMarkers(store, removed));
     else dropHoldingMarkers(store, removed);
+  });
+  api.recordHooks.add('beforeWrite', (_c, mapping, { operation, data }) => {
+    if (mapping.logicalName !== 'solution' || operation === 'delete') return;
+    if (operation === 'create' && !data.version) data.version = DEFAULT_VERSION;
+    else if (typeof data.version === 'string' && data.version) checkRowVersion(data.version);
   });
   // A name of no Solution refuses the write of any row, before it is stored (recorded 2026-12-24, two runs).
   api.recordHooks.add('beforeWrite', (c, _mapping, { operation }) => {
@@ -2577,7 +2581,6 @@ export function reset(api) {
     seedMappings(api.store);
     markStagedUpgrades(api.store.state);
     seedSourceSolutions(api);
-    restoreImportedBehaviors(api);
   });
 }
 

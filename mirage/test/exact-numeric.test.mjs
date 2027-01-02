@@ -240,10 +240,6 @@ test('Loopback API reads and writes numeric JSON literals without rounding their
   const app = await createSimulator({
     sourceDir: root,
     watch: false,
-    observed: {
-      webApiReadResponse: 'local',
-      webApiWriteHeaders: 'local',
-    },
     initial: {
       ...initial,
       simulator: {
@@ -262,22 +258,20 @@ test('Loopback API reads and writes numeric JSON literals without rounding their
     headers: {
       'content-type': 'application/json',
       __RequestVerificationToken: app.csrf,
-      Prefer: 'return=representation',
     },
     body:
       '{"precisionrowid":"' +
       id +
       '","counter":9223372036854775807,"quantity":99999999999.1234567891,"price":99999999999.1234}',
   });
-  const body = await response.text();
-  assert.equal(response.status, 201, body);
-  assert.match(body, /"counter":9223372036854775807/);
-  assert.match(body, /"quantity":99999999999\.1234567891/);
-  assert.match(body, /"price":99999999999\.1234/);
-  assert.doesNotMatch(body, /DataverseNumeric/);
+  assert.equal(response.status, 204, await response.text());
   const read = await fetch(app.url + '/_api/precisionrows(' + id + ')?$select=counter,quantity,price');
   assert.equal(read.status, 200);
-  assert.match(await read.text(), /"counter":9223372036854775807/);
+  const body = await read.text();
+  assert.match(body, /"counter": 9223372036854775807/);
+  assert.match(body, /"quantity": 99999999999\.1234567891/);
+  assert.match(body, /"price": 99999999999\.1234/);
+  assert.doesNotMatch(body, /DataverseNumeric/);
   const raw = await fetch(app.url + '/_api/precisionrows(' + id + ')/counter/$value');
   assert.equal(await raw.text(), '9223372036854775807');
   const rejected = await fetch(app.url + '/_api/precisionrows(' + id + ')', {

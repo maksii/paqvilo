@@ -605,8 +605,7 @@ const every = (own, foreign, none) => ({ own, foreign, none });
 /** The answers to every write of one table: the status, or the code of the refusal. */
 async function writes(t, records, level, { lookups = false } = {}) {
   const { table, lookup: column, set, own, other, foreign } = LEVELS[level];
-  const observed = { webApiMutationPermissionText: 'table' };
-  const site = await start(t, await writeExport(t, records), { observed, initial: writableState(LEVELS[level]) });
+  const site = await start(t, await writeExport(t, records), { initial: writableState(LEVELS[level]) });
   const texts = new Set();
   const stored = (tail) => {
     const row = site.app.store.state.tables[table].find((entry) => entry[`${table}id`] === id(tail));
@@ -873,9 +872,7 @@ test('without the Write right, no row below an inactive permission can be change
   for (const change of [allActive, undefined, middleInactive]) {
     const records = writable(change);
     records.parts.adx_write = false;
-    const site = await start(t, await writeExport(t, records), {
-      observed: { webApiMutationPermissionText: 'table' },
-    });
+    const site = await start(t, await writeExport(t, records));
     const before = JSON.stringify(site.app.store.state.tables.x_part);
     for (const tail of Object.values(PARTS)) {
       const { status, body } = await site.write('PATCH', `x_parts(${id(tail)})`, { x_name: 'changed' });
@@ -1021,8 +1018,7 @@ for (const [name, change, rights, { read, update, remove }] of [
       x_step: PAIRS[row][0] && ref(PAIRS[row][0], 'x_step'),
       x_person: PAIRS[row][1] && ref(PAIRS[row][1], 'contact'),
     }));
-    const observed = { webApiMutationPermissionText: 'table' };
-    const { app, api, write, liquid } = await start(t, await writeExport(t, records), { initial, observed });
+    const { app, api, write, liquid } = await start(t, await writeExport(t, records), { initial });
     const stored = (row) => app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId(row));
     const answers = async (ask) => {
       const result = {};
@@ -1657,7 +1653,7 @@ async function besideAnonymously(t, { observed, given, answers }) {
   const directory = await writeExport(t, records, RELATIONSHIPS, anonymousRole);
   const { app, api, write } = await start(t, directory, {
     initial: anonymousState(),
-    observed: { ...observed, webApiMutationPermissionText: 'table' },
+    observed,
     anonymous: true,
   });
   const stored = (row) => app.store.state.tables.x_part.find((entry) => entry.x_partid === pairId(row));

@@ -3,14 +3,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { flowRunsOf } from '../lib/flow-runs.mjs';
 import { runTrackedFlow } from '../lib/flow-runtime.mjs';
-import { CASE, callbackHost, dataverse, post, reply, request } from './support/flow-callback-host.mjs';
+import { CASE, CONNECTOR, callbackHost, dataverse, post, reply, request } from './support/flow-callback-host.mjs';
 
 const id = (n) => `77777777-7777-4777-8777-0000000000${n}`;
 const STEPS = id('b1'),
   SET = id('b3'),
   CALLS = id('b4'),
   PARENT = id('b5'),
-  CHILD = id('b6');
+  CHILD = id('b6'),
+  WORKS = id('b7'),
+  STARTS = id('b8');
 const NEW = id('b9'),
   NONE = id('ba'),
   OWN = id('bb');
@@ -78,6 +80,31 @@ const flows = (origin) => ({
     actions: {
       Row: create({ 'item/x_caseid': NEW, 'item/x_name': 'of the child', 'item/x_number': 'flow-b1' }),
       Reply: reply('Row'),
+    },
+  },
+});
+const connectorCall = {
+  type: 'OpenApiConnection',
+  runAfter: after('Own'),
+  inputs: { host: { apiId: `/providers/Microsoft.PowerApps/apis/${CONNECTOR}`, operationId: 'Work' }, parameters: {} },
+};
+const ownUpdate = dataverse('UpdateOnlyRecord', {
+  entityName: 'x_cases',
+  recordId: CASE,
+  'item/x_name': 'of the run',
+});
+/** Flows whose service is called by a custom connector, and by a child flow. */
+const joined = () => ({
+  [WORKS]: { triggers: request, actions: { Own: ownUpdate, Call: connectorCall, Reply: reply('Call') } },
+  [STARTS]: {
+    triggers: request,
+    actions: {
+      Child: {
+        type: 'Workflow',
+        runAfter: {},
+        inputs: { host: { workflowReferenceName: WORKS }, body: {} },
+      },
+      Reply: reply('Child'),
     },
   },
 });
@@ -224,6 +251,38 @@ test('a run inside the transaction of its caller commits nothing of it', LIMIT, 
   });
   assert.deepEqual([await names(), notes()], [['by the service', 'of the service'], 1]);
 });
+
+for (const [caller, flow] of [
+  ['a custom connector', WORKS],
+  ['a child flow', STARTS],
+])
+  test(
+    `a service that ${caller} of a joined run calls changes its row without waiting for the caller`,
+    LIMIT,
+    async (t) => {
+      const { sim, service, api, names } = await callbackHost(t, joined);
+      const { store } = sim,
+        runs = flowRunsOf(store),
+        statuses = [];
+      service.connector = async () => {
+        statuses.push((await api('PATCH', `x_cases(${CASE})`, { x_name: 'by the service' })).status);
+      };
+      const { definition, serviceProfile, connectors, connectionReferences } = runs.flowOf(flow);
+      const run = store.transact(() =>
+        runTrackedFlow({
+          runs,
+          processId: flow,
+          trigger: 'Automated',
+          input: {},
+          store,
+          ...{ definition, serviceProfile, connectors, connectionReferences },
+        }),
+      );
+      await assert.rejects(run, { status: 409, code: 'StateConflict' });
+      assert.deepEqual(statuses, [204]);
+      assert.deepEqual(await names(), ['by the service']);
+    },
+  );
 
 test('a reset during a call ends the run, which writes nothing into the new state', LIMIT, async (t) => {
   const { sim, service, admin, run } = await callbackHost(t, only(CALLS), { portal: true });

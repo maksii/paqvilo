@@ -58,6 +58,7 @@ const TOP_KEYS = [
   'asyncStartDelayMs',
   'readCache',
   'readWorkers',
+  'requestLogSize',
   'currencyCode',
   'currencySymbol',
   'localeId',
@@ -602,6 +603,8 @@ export function dataverseSettings(value, label = 'dataverse') {
     readCache: boolean(input.readCache, `${label}.readCache`, false),
     // How many threads besides the main one answer record reads, each with a copy of the data (dataverse-read-workers.mjs).
     readWorkers: integer(input.readWorkers, `${label}.readWorkers`, 0, 0, MAX_READ_WORKERS),
+    // How many finished requests the listener keeps for the administration (dataverse-request-log.mjs).
+    requestLogSize: integer(input.requestLogSize, `${label}.requestLogSize`, 5000, 100, 50000),
     currencyCode: text(input.currencyCode, `${label}.currencyCode`, 'USD', /^[A-Z]{3}$/),
     currencySymbol: text(input.currencySymbol, `${label}.currencySymbol`, '$'),
     localeId: integer(input.localeId, `${label}.localeId`, 1033, 1, 65535),

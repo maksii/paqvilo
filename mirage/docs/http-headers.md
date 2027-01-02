@@ -6,6 +6,9 @@ handles the headers that belong to that difference: `Strict-Transport-Security` 
 modelled from observations, and what stays out) are described at the end, with the Lense report that reads them on the
 live site.
 
+Mirage also marks its own answers: `x-sim-corrections` names the [local corrections](corrections.md#see-what-applied) that
+apply. The hosted site never sends it.
+
 ## Strict-Transport-Security
 
 Learn's Advanced settings page says that the HSTS header of a site cannot be modified. The hosted front end sends it on
@@ -103,13 +106,83 @@ site. A value that a header cannot carry (a line break, a control character or a
 such as `€`) is not sent, for any `HTTP/*` setting, and `PORTAL_HTTP_HEADER_INVALID` names the setting. An
 `HTTP/X-Frame-Options` value like that leaves the default header, `SAMEORIGIN`.
 
+## Headers that no site setting names
+
+A proxy, a gateway or a service that is switched on in the admin center can add response headers that the export does not
+show. State them for each kind of response in `observed.headers`: `page`, `webFile`, `webApi` or `webApiValue`.
+
+```yaml
+observed:
+  headers:
+    webFile:
+      access-control-allow-origin: https://app.powerbi.com
+```
+
+This header was seen on one site with Power BI integration. The integration is a switch in the admin center (**Power BI
+Visualization**), not a site setting, so Mirage cannot derive the header. No answer of six recorded template sites had an
+`Access-Control-Allow-Origin`; whether the integration was on there is not recorded.
+
+On the site that sent it (recorded 2026-12-31, signed out), every probed answer had the header with the same fixed value:
+a page, a page that answers JSON, a web file, and Web API answers with 403 and 404. It did not depend on the `Origin` of
+the request: the value was the same without an `Origin` header, with `Origin: https://app.powerbi.com` and with another
+origin, and no answer had `Vary: Origin`. Another environment of the same site sent the header on no answer, so this is a
+property of one environment and not of the platform. A successful Web API answer for a signed-in visitor was not recorded.
+
+To check your site, request a page, a web file and a Web API address without an `Origin` header, with
+`Origin: https://app.powerbi.com` and with another origin. State only the kinds that have the header without an `Origin`
+too: Mirage sends an observed header on every response of its kind. The header changes nothing for a page that you open in
+Mirage, because the local runtime refuses requests from another origin.
+
+On a page and a web file, a site setting or a default for the same header wins. `OBSERVED_VALUE_REDUNDANT` then names the
+entry that you can delete.
+
 ## Web file caching
 
 Mirage caches web files as a hosted site does: `Cache-Control: public, max-age=3600` with `Expires` and an ETag. An
 ordinary browser can therefore keep showing the old file for up to an hour after you edit it. `webFileCaching:
 revalidate` sends `no-cache` instead. The browser then asks on every reload and still gets 304 for an unchanged file.
 
-A `Range` header on a web file is ignored, as recorded for signed-in visitors: the answer is 200 with the whole file, and
+The ETag is the base64 SHA-256 of the file, sent without quotes. `Content-Disposition` is `inline` or `attachment` as the
+web file record says, with `filename*=UTF-8''<name>`. A stylesheet is `text/css; charset=utf-8`. The other files have the type
+of their attachment. With a declared Standard data model (`dataModel: standard`) every type has `; charset=utf-8`, images
+and binary files included: `observed.webFileMimeCharset` is `utf8` there and `source` everywhere else
+([evidence](../../docs/configuration.md#what-the-platform-facts-select)).
+`Vary: Accept-Encoding` is sent except for images and `application/octet-stream`. The headers, not the conditional request,
+were compared with 97 stylesheets, images and binary files of six hosted sites (Enhanced data model, Bootstrap 5).
+
+### Last-Modified and conditional requests
+
+Recorded sites differ here. The default of `observed.webFileLastModified` is `none`, and `content` for a portal whose
+Standard [data model](../../docs/configuration.md#which-data-model-does-your-site-use) is declared:
+
+| Request                                          | `content`, the default with a declared Standard data model | `none`, the default otherwise |
+| ------------------------------------------------ | ---------------------------------------------------------- | ----------------------------- |
+| Any answer with the file                         | `Last-Modified`                                            | No `Last-Modified`            |
+| `If-None-Match` with the ETag as sent, no quotes | 304                                                        | 304                           |
+| `If-None-Match` with quotes, `W/` or `*`         | No match                                                   | 304                           |
+| `If-Modified-Since` at or after `Last-Modified`  | 304, also beside an `If-None-Match` without match          | Ignored                       |
+| `If-Modified-Since` before it, or not a date     | Ignored                                                    | Ignored                       |
+| `If-None-Match` with the ETag of other content   | 200, whatever the date (local rule)                        | 200                           |
+
+- `content` follows a recording of 31 December 2026 on one organisation with the Standard data model. `Last-Modified` was the
+  `modifiedon` of the note that holds the content for 17 of 17 files on two websites, never a date of the web file row.
+  The conditional requests were recorded on one of the two; the other one is behind Azure Front Door, whose own
+  conditional and range answers Mirage does not model.
+- `none` follows 498 web file answers of six sites with the Enhanced data model. No conditional request was recorded there:
+  its 304 rules are a local model.
+- That the data model is the reason is inferred from these recordings, not proven. Compare one web file of your site.
+- An export names the note but not its dates, so Mirage sends the modification time of the exported file. A file that a
+  [profile](deployment-profiles.md) holds as text or base64 and a file from cloud storage have no `Last-Modified`.
+- The local rule in the last row, a request that no recording has, keeps an edited file from being answered 304: a local file can be saved twice in one second
+  or be replaced by an older copy, while the date of a note only grows. A client that sends only `If-Modified-Since`
+  can miss such an edit; browsers send both headers.
+
+PAC writes `adx_` keys for both data models, so an export with these keys does not select `content`. Set
+`dataModel: standard` for a site with the Standard data model.
+
+### Ranges and caching during development
+
+A `Range` header on a web file is ignored, as recorded for signed-in and signed-out visitors: the answer is 200 with the whole file, and
 no `Accept-Ranges` or `Content-Range`. The download of a file column through `/_api` does take a range.
 
 `webFileCaching` belongs to the `settings` section of the local state. It is not a `mirage` configuration key or a site

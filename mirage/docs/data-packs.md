@@ -120,17 +120,66 @@ Choose fixture versions well below `Number.MAX_SAFE_INTEGER` (9,007,199,254,740,
 must be able to advance past the highest imported version. If it runs out of exact integers, the next allocation
 fails with `NumericVersionOverflow` to prevent two writes from sharing an ETag.
 
-To check fixtures, use `schemaFieldIndex(schema, tableNames)` or `fieldIndexFromMappings(mappings)` from
-`paqvilo/mirage/fixtures`, then `schemaViolations(tables, index)`. Even a partial export can identify
-lookup targets (`logical_name`) and maximum text lengths. A complete schema also lets the checks reject unknown
-columns, choices and labels. A mapping index includes both Solution metadata and declared pack fields.
-A saved 1.0.0 index still checks columns and choices. Rebuild it to include targets and lengths.
-Use `findDanglingLookups` separately to check that the referenced rows exist.
-
 Write a choice as its option number, the form a write stores. A preset row may also hold the pair
 `{ value: 1, label: 'Male' }`: reads, filters, sorting and plug-ins use its `value`, and an update of another column,
 `UpdateMultiple` included, keeps the pair. Two limits apply. A `groupby` answers the pair as stored, and an SDK write
 accepts only the number.
+
+The `settings` of a preset or of an initial state are the runtime's own, such as `permissionMode` or `collation`. A key
+that nothing reads changes nothing: it is reported as `STATE_SETTING_UNKNOWN` with the nearest known key, or with the
+place where it belongs (the `simulator` section, `observed` of the site, or `simulator.portalOverrides.settings` for a
+site setting).
+
+### Check preset rows
+
+To check fixtures, use `schemaFieldIndex(schema, tableNames)` or `fieldIndexFromMappings(mappings)` from
+`paqvilo/mirage/fixtures`, then `schemaViolations(tables, index)`:
+
+```js
+import { importSolutionData } from 'paqvilo/mirage';
+import { formatViolations, schemaFieldIndex, schemaViolations } from 'paqvilo/mirage/fixtures';
+
+const { schema } = await importSolutionData(['./solution']);
+const index = schemaFieldIndex(schema, Object.keys(preset.tables));
+assert.deepEqual(formatViolations(schemaViolations(preset.tables, index)), []);
+```
+
+| Kind                                             | Reported                                                                                                                 | Needs                                        |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------- |
+| `unknown-column`, `option-value`, `option-label` | A column, choice or choice label the table does not have                                                                 | A complete table                             |
+| `max-length`                                     | Text longer than the column                                                                                              | The column's `MaxLength`                     |
+| `lookup-target`                                  | A reference to a table the lookup does not allow                                                                         | The lookup's relationships                   |
+| `lookup-shape`                                   | A lookup without a text `id`, such as a bare GUID, or with a table name that is not a text; write `{ id, logical_name }` | The column type                              |
+| `lookup-id`                                      | A reference whose ID has another form than the option `lookupId` asks for                                                | The column type and `lookupId`               |
+| `value-type`                                     | A value the column type cannot hold: text in a whole number, a number in a two-option column                             | The column type                              |
+| `value-precision`                                | More decimals than the column keeps (a write would round the value)                                                      | The column's precision                       |
+| `value-range`                                    | A number outside the column's minimum and maximum, or a date before 1753                                                 | The column type; its range when declared     |
+| `status-state`                                   | A `statuscode` of another `statecode`. An omitted `statecode` counts as active (0), as in a seeded row                   | The states of the status reasons             |
+| `platform-value`                                 | A value in an autonumber, calculated, rollup or formula column                                                           | The column's definition and `platformValues` |
+| `duplicate-key`                                  | Rows with different IDs and the same alternate key. Case, accents and trailing spaces do not make a difference           | The table's alternate keys                   |
+
+A partial export checks what it declares, so an undeclared column, key or choice is never reported. Null and empty
+values pass, and a key with an empty column is not compared. IDs may be readable text, unless you ask for a form of the
+lookup IDs: `schemaViolations(tables, index, { lookupId: 'guid' })` requires GUIDs, and a function
+`(id, { table, column, target }) => boolean` applies your own check. The option `platformValues: true` reports rows that
+fill a column whose value the platform gives; leave the column out, and a seeded row gets its autonumber. Money columns that take their
+decimals from the organization or the currency have no precision check. A mapping index includes both Solution metadata
+and declared pack fields. An index has a `version`: `schemaViolations` refuses one that another version of Mirage built,
+so build a saved index again after an upgrade. Check the tables of a preset or dataset, not the state of a running Mirage: some of its own system and
+portal configuration rows store bare IDs.
+
+To share a key value on purpose, filter the result:
+
+```js
+const shared = ({ kind, key, value }) => kind === 'duplicate-key' && key === 'x_locationkey' && value[0] === 'HQ';
+const violations = schemaViolations(tables, index).filter((violation) => !shared(violation));
+```
+
+A dataset is checked in the same way when it is applied, also by `mergeDataset()` and `data generate`, and is refused with
+`DATASET_SCHEMA_VIOLATION`, which names the rows. Two things differ: alternate keys are compared over all rows of the
+state, and a `statuscode` without a `statecode` counts for the state that the existing row has. The options `lookupId` and
+`platformValues` are only for your own tests. The rows of a preset are not checked when it is applied.
+Use `findDanglingLookups` separately to check that the referenced rows exist.
 
 ### Web-role assignments in a preset
 
@@ -207,7 +256,8 @@ profiles:
 ```
 
 `api` starts with every setting of `base`. Its own settings replace the inherited ones, lists included.
-`environmentVariables`, `operations`, `pluginRules`, `dataverse` and `providers` merge by name. A profile extends one
+`environmentVariables`, `operations`, `pluginRules`, `dataverse` and `providers` merge by name. The names of variables and
+operations are the same in any letter case, and IDs with or without braces. A profile extends one
 profile, which can extend another. The parent may stand in `defaults.mirage`, in the organization, in the site or in
 `paqvilo.config.local.yml`. An unknown ID or a cycle fails when the configuration is read. YAML merge keys (`<<: *base`) also work
 in catalogue and project files. They copy the anchor's settings and merge nothing by name.
@@ -253,6 +303,8 @@ Profiles and companion services can share operation modes and rule switches thro
   none of that [portal's batch](toolkit-integration.md#shared-organizations). An explicit
   `--preset-mode always` reapplies the base and can replace data, including earlier slices. For a pack that changed
   after a slice was applied, see [changed packs and kept state](#changed-packs-and-kept-state).
+- What a dataset brought stays in the state when a later start uses another profile. Mark it `temporary: true` to have
+  it [taken back](#temporary-datasets) then.
 - Applying a preset in the administration adds the profile's datasets again. A reset rebuilds the startup preset and then
   the datasets, as a new state gets them.
 - `dev` opens `startPath` unless `--path` overrides it. `defaultPersona` highlights a catalogue key in the picker.
@@ -266,6 +318,8 @@ Profiles and companion services can share operation modes and rule switches thro
   [start commands and limits](../../docs/configuration.md#start-commands-and-limits).
 - The selected deployment profile, environment values and [operation modes](operations.md) are launch defaults.
   Existing explicit administration overrides and pins still win. The launch defaults do not overwrite those settings.
+- `corrections: all`, `faithful` or `none` sets which of the site's [local corrections](corrections.md) apply when the
+  profile starts. `--corrections` and a choice saved in `/_sim/` win.
 
 For a profile with `datasets: [common]`, Mirage looks for a registered pack declaring `datasets.common` or
 a generator declaring `profiles.common`. If none declares the name, a single generator without a profile list
@@ -288,6 +342,7 @@ A startup profile inherits the site's list unless it declares its own list, dire
 Use `companionServices: []` in a profile to run without the site services.
 
 To run a .NET Azure Functions project as a companion, use the [local Functions host](azure-functions.md).
+A start can [build the .NET project](companion-builds.md) of a companion first.
 
 A companion runs **trusted local code with Mirage administration access**. Use an argument array and a working
 directory under the catalogue folder. Mirage chooses a free port for each service, as with `port: 0`, and asks
@@ -295,6 +350,18 @@ directory under the catalogue folder. Mirage chooses a free port for each servic
 program with a port of its own, state `readinessUrl` with that port, as above. Mirage reserves all ports before starting the first service. It starts services in order, waiting for a
 successful loopback GET without following redirects. A ready listener already on a fixed port is refused.
 The startup guard defaults to 120 seconds and accepts `timeoutMs` from 1,000 to 300,000.
+
+#### Your own listeners
+
+Node closes an idle connection after five seconds by default, and a pooled client (.NET `HttpClient`, Node `fetch`) that
+writes its next request at that moment gets a connection reset. Pass a server of your own to `keepIdleConnections`, the
+setting of Mirage's listeners: your client and your close (`server.closeAllConnections()`) then end the connections.
+
+```js
+import http from 'node:http';
+import { keepIdleConnections } from 'paqvilo/mirage';
+keepIdleConnections(http.createServer(handle)).listen(Number(process.env.PORT), '127.0.0.1');
+```
 
 This example assumes six imported text variable definitions, a pack rule named `simulate-replies` and an exported
 plug-in step. The worker uses a temporary secret for the synthetic local application declared alongside the profile.
@@ -347,6 +414,15 @@ profiles:
   loopback origin, preserving the remaining path and query. Use `pluginOutbound.rewrites` for a different base path.
 - `${dataverseOrigin}` names the origin of the running Dataverse API in the same settings, such as
   `env: { API_URL: '${dataverseOrigin}/api/data/v9.2/' }`. Startup fails and names the service when the API is disabled.
+- `${portalOrigin}` names the origin of the portal, or of a standalone runtime, in the same settings. It also has the
+  port that Mirage chose for the portal.
+- `${paqviloCli}` names the command-line script of the toolkit that runs Mirage, and `${paqviloNode}` its Node.js program.
+  Write `command: ['${paqviloNode}', '${paqviloCli}', mirage, functions-host, ...]` to start a toolkit command. A path such as
+  `node_modules/paqvilo/bin/paqvilo.mjs` still works, but only when the toolkit is installed in the `cwd` of the service, not with a
+  linked or global installation or one at the root of a monorepo. `node` alone is the first one on `PATH`, which can be
+  another version or missing.
+- `browserAccess: true` lets the pages of the portal call the service while
+  [`confinePortalPages`](content-security-policy.md#pages-that-call-a-companion-service) is on.
 - `cwd`, `logFile` and the prefixes in `rewriteFrom` and `pluginOutbound.rewrites[].from` are used as they are written.
   A placeholder there stops the start.
 - An unknown placeholder, such as `${dataverseorigin}` or `${relay.url}`, fails startup. The error names the service, the
@@ -364,10 +440,13 @@ profiles:
   environment. The process still runs as trusted local code.
 - A .NET build in a service starts no shared build server: Mirage sets `MSBUILDDISABLENODEREUSE=1`,
   `DOTNET_CLI_USE_MSBUILD_SERVER=0` and `UseSharedCompilation=false`. A value in `env` or `passEnv` takes precedence.
-- For a Windows service command starting with `dotnet` or `dotnet.exe`, Mirage checks the service's `DOTNET_ROOT`
+- For a service command starting with `dotnet` (on Windows also `dotnet.exe`), Mirage checks the service's `DOTNET_ROOT`
   for a .NET 10+ SDK, then keeps a command on `PATH` even if only the runtime is installed. Otherwise it looks for an SDK
-  in `%ProgramFiles%\dotnet`, `%USERPROFILE%\.dotnet` and `%LOCALAPPDATA%\Microsoft\dotnet`, in order.
-  An explicit executable path is used as written.
+  in the folders that it searches for [CLR plug-ins](dataverse-plugins.md): on Windows `%ProgramFiles%\dotnet`,
+  `%USERPROFILE%\.dotnet` and `%LOCALAPPDATA%\Microsoft\dotnet`, in order; on macOS and Linux `~/.dotnet` first, then the
+  folders of the installer, Homebrew and system packages. An explicit executable path is used as written.
+- On macOS and Linux a service without `DOTNET_ROOT` and without `dotnet` on `PATH` also gets the folder of that SDK as
+  `DOTNET_ROOT`, for a script or a built .NET program that looks for .NET itself.
 - On Windows the case of a name in `env`, `passEnv` and the `.env` file does not matter.
 - With [Azure SDK endpoints](azure-sdk-endpoints.md) on, the child also gets `MIRAGE_AZURE_STORAGE_CONNECTION_STRING` and
   `MIRAGE_SERVICEBUS_CONNECTION_STRING`. `${storageConnectionString}` and `${serviceBusConnectionString}` place them in
@@ -443,10 +522,15 @@ profiles:
   runtime. If the watchdog is killed too, the next `mirage start`, `mirage dev` or `mirage stop` in the same state folder
   ends the services. Paqvilo ends a process group only when its start time or its private marker matches the record.
   Otherwise it leaves the group running, and the next start or stop reports it.
+- `serviceClient: true` lets a .NET service connect to the local Dataverse API with an ordinary `ServiceClient` connection
+  string. See [ServiceClient with a connection string](dataverse-api.md#serviceclient-with-a-connection-string). Startup
+  fails without the local Dataverse API or a .NET SDK 10 or later.
 - `outbound: loopback-only` refuses calls of a service, and of the Node.js and .NET processes it starts, to other hosts.
   See [Outbound guard](#outbound-guard).
 - `stdin: pipe` tells a service at once that the runtime was killed, so that it can clean up first: its standard input
   stays open, without data, until the runtime has ended. The default is `stdin: ignore`.
+- A program can [change a service for one run](../../docs/public-api.md#change-a-companion-service-for-one-run) with
+  `companionOverrides`.
 - If your own code calls `createSimulator`, service processes are recorded, and `logFile` is written, in the folder of
   its state file. Pass `stateDir` to select another folder; without a state file or a configuration `logFile` needs it.
   `mirage serve`, `start` and `dev` use `.paqvilo`.
@@ -502,6 +586,7 @@ applies:
 | Key                                             | State it when                                                                                                         |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
 | `cwd`                                           | the program must run in another folder than that of the configuration file                                            |
+| `builds`                                        | the program is the output of a .NET project that a start must [build first](companion-builds.md)                      |
 | `readinessPath`                                 | the program does not answer `/`                                                                                       |
 | `readinessUrl`                                  | the program has a port of its own                                                                                     |
 | `timeoutMs`                                     | the program needs more than two minutes to become ready                                                               |
@@ -512,7 +597,9 @@ applies:
 | `stdin: pipe`                                   | the program must clean up when the runtime is killed. A program that reads its input to the end waits forever with it |
 | `outbound: loopback-only`                       | the service must not call other hosts. We advise it for each service that needs no real host                          |
 | `admin: false`                                  | the service does not call `/_sim/api`. We advise it for each such service, which then gets no administration token    |
+| `browserAccess: true`                           | pages of a portal with `confinePortalPages` call the service                                                          |
 | `managedIdentity`, `entraAuthority`, `clientId` | the service signs in                                                                                                  |
+| `serviceClient: true`                           | .NET code passes a connection string to `ServiceClient`                                                               |
 | `rewriteFrom`, `pluginOutbound`                 | plug-ins call the real address of the service                                                                         |
 
 Several services can share their lines with a YAML anchor:
@@ -556,8 +643,8 @@ profiles:
   `https://login.microsoftonline.com/` go to the local authority. The service gets the rewrites at its start. A later
   change through the administration API does not reach it.
 - The guard for .NET is a startup hook that Mirage compiles, so it needs a .NET SDK 10 or later. Without one, .NET
-  processes do not start. Commands such as `dotnet run` are guarded too and cannot restore packages. Build the service
-  first.
+  processes do not start. Commands such as `dotnet run` are guarded too: they can compile, but cannot download packages.
+  Run `dotnet restore` first.
 - The guard allows no proxy, not even on loopback, because a proxy forwards requests to other hosts. The service does not
   get `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` (upper or lower case) and `NODE_USE_ENV_PROXY`. The diagnostic
   `COMPANION_PROXY_IGNORED` names the ones it had. A Node.js child process that gets them again ignores them with a warning.
@@ -575,8 +662,10 @@ What happens to each kind of call:
 
 - A lookup of the name of the machine itself stays allowed. So does a Node.js `dns.lookup` of an IP address, which needs
   no name server.
-- A report is a line on the standard error of the process and the diagnostic `COMPANION_OUTBOUND_NOT_BLOCKED` with the name
-  of the service. It appears once per process or service. It names the code or program, not the address, which the guard
+- A report is the diagnostic `COMPANION_OUTBOUND_NOT_BLOCKED` with the name of the service, once per service and text.
+  `/_sim/api/diagnostics` lists it. A Node.js process also writes it to its standard error. A .NET process does not, because
+  MSBuild takes such a line of the compiler for a build error; a service that builds itself also reports what MSBuild and
+  the compiler could do. A report names the code or program, not the address, which the guard
   cannot see. .NET reports the start of any program once, also of one that is guarded.
 - .NET wraps the refusal of a socket or a lookup in an `EventSourceException`. The inner exception and the standard error
   name the host. An asynchronous connection that is refused by its IP address can end in a `SocketException` without a
@@ -610,6 +699,9 @@ const fragment = {
 };
 ```
 
+To add a fragment to a simulator that already runs, call
+[`simulator.applyDataset(fragment)`](../../docs/public-api.md#apply-a-dataset-while-the-simulator-runs).
+
 Select the merge behaviour in a startup profile or pass the same options to `mergeDataset` from
 `paqvilo/mirage/fixtures`. In a profile, use `id` and `pack` for `sliceId` and `packId` respectively.
 
@@ -622,8 +714,10 @@ const { state: next, report } = mergeDataset(state, fragment, {
 });
 ```
 
-- `patchRows` defaults to `false`. With `true`, existing rows receive only the fields supplied in the fragment.
+- `patchRows` defaults to `false`, and to `true` for [a dataset in a file](#datasets-in-a-file). With `true`, existing rows receive only the fields supplied in the fragment.
   The stored primary key stays intact, an explicit `null` clears a field and missing rows are inserted.
+  With `false`, an existing row stays as it is. Only a row that [a dataset file](#datasets-in-a-file) added takes the columns
+  that the file did not supply, from the next dataset of the startup profile that has the row.
   `report.generated[table].patched` counts patches. Base preset rows still use the additive default.
 - `groupMetadata` defaults to `existing`. Select `slice` to update matching group and subgroup labels and supplied
   hints in the [persona picker](persona-catalog.md). Existing ordering, persona identities, contexts and scenarios
@@ -634,11 +728,79 @@ const { state: next, report } = mergeDataset(state, fragment, {
   discards the rules installed by the removed slices. Local rules survive unless the preset replaces `plugins`.
 - `provenance.datasetSlices` records successful slice IDs in order. `provenance.datasetSliceDetails[sliceId]`
   stores `{ packId, provenance }`, any `pluginIds` contributed by the slice, its `version` and `options`, and in `added`
-  the IDs of what it brought. The first slice also fills
-  `provenance.dataPacks[packId]` if absent. Later slices
-  retain that entry. A repeated ID skips the merge, preserving later local edits. Without a slice ID,
-  `mergeDataset` updates the pack entry directly.
+  the IDs of what it brought, the columns that it supplies and its values for rows that other sources have too. A start,
+  `mergeDataset()` with a `sliceId` and `simulator.applyDataset()` with an `id` store the same rows and the same record, so a
+  refresh of an unchanged slice changes no data. A dataset that you hold yourself has the mark `given`: its `profile`,
+  `seed` and `counts` are not known, so a start does not compare them. What the option `basePreset` of `mergeDataset()`
+  brings is ordinary data, not part of the slice; a base preset that the fragment names in `base` is part of it. A
+  repeated ID skips the merge, preserving later local edits. Without a slice ID there is no such receipt: `mergeDataset`
+  and `data generate` then only store the `provenance` of the last merge in `provenance.dataPacks[packId]`.
 - To grant selected slice permissions alongside exported rules, see [dataset permissions](#dataset-permissions).
+
+### The primary key of a table
+
+`mappings.<table>` of a dataset, a file of captured rows or a preset states the `entitySet` and the `idColumn` of a table; so
+do the Solutions and the Dataverse table reference. When a page, form, list or permission names a table that none of them
+describes, Mirage guesses both from the name: the plural, and `<table>id`. Some tables have other names, such as the link
+tables of the platform, so state them with the rows.
+
+- A statement takes the place of a guess, whichever came first. A guess never changes a statement. This holds at a
+  start, for a refresh, and for `mergeDataset()` and `applyDataset()`. A name column works the same way.
+- Two sources that state different keys are refused with `DATASET_KEY_CONFLICT`, and two that state different entity sets
+  with `DATASET_ENTITY_SET_CONFLICT`. The message names both sources. Of the other parts of a mapping the first stays. A
+  mapping that you edited in `/_sim/` also stays and is not compared.
+- This also holds for a mapping that a preset or the project gave the kept state, when a Solution states another key or
+  entity set later: the start, or the reload, is refused. When the mapping in the state is the wrong one, correct where it
+  comes from and start with a new state.
+- A preset, from a pack or saved in the state, is compared with the Solutions when it is applied. A saved preset that
+  differs is kept as it is, so the site starts without it.
+- The `LogicalCollectionName` of a Solution table without an `EntitySetName` counts as a guess: some tables have another
+  entity set.
+- Rows that were stored by the guessed key, and do not have the stated one, are refused with the same code: nothing says
+  which ID they have in the other column. State the key where these rows come from too, then start with a new state or remove
+  the rows. A refresh of the dataset that the rows came from replaces them.
+- `data scaffold` follows the same rule, before the first start and after it: it writes no rows into a link table whose key is
+  only a guess, and refuses a state whose key for a table differs from the one of its rows ([offline data](#generate-data-offline)).
+
+### Temporary datasets
+
+Startup profiles that use the same state share its data: a start adds the datasets that its profile names and keeps those
+of other profiles. Launch settings such as `providers` and `companionServices` are not part of the state, so a rule or row
+that needs them stays after a change of profile without them. Give such a dataset `temporary: true`:
+
+```yaml
+profiles:
+  team: { preset: core, datasets: [common] }
+  calls:
+    preset: core
+    datasets: [common, { id: calls, pack: sample, temporary: true }]
+    providers: { azureEndpoints: true }
+```
+
+The next start on the same state that does not name the dataset, also one without a profile, takes back its rows,
+plug-in rules, table permissions, web roles, personas and table mappings. A table then has the mapping that the sources
+and the other datasets give it. Only when rows are still stored by the primary key of the dataset, and nobody else states that
+key, the key stays, because these rows have no other ID. The warning `DATASET_KEY_KEPT` names it. Until you delete these rows, a
+dataset with another key is refused with `DATASET_KEY_CONFLICT`. `startupPreset.takenBackDatasets` lists its ID, and the
+diagnostic `DATASET_TAKEN_BACK` counts the rows. A start that names the dataset again adds it again.
+
+- Your changes of other rows stay. A row or rule of the dataset that changed after it was added stays too, and so does a
+  row that other data refers to. It does not matter which columns the dataset gave the row, or whether another dataset wrote
+  over them. The start names them once, with the warning `DATASET_ROWS_KEPT`. From then on they are ordinary data of the
+  state.
+- Days that [`time.asOf`](time.md) adds to the dates of a row are not a change of it.
+- The definition of a table that nobody else describes stays as long as it has rows that stayed. Rows that were there before
+  any dataset described the table do not count, nor do those of a dataset that gives only rows: a new state has them without a
+  definition too.
+- A temporary dataset only adds data: `patchRows: true` and `groupMetadata: slice` are refused with it, because Mirage
+  could not restore what they replaced. For the same reason a temporary [dataset in a file](#datasets-in-a-file) does not
+  write into rows that the state already has: those keep their values, and only its other rows are added.
+- The option counts from the time the dataset is applied. For one that the state has already, the start reports
+  `DATASET_DRIFT`; `--refresh-dataset ID` applies it again as a temporary one.
+- In a shared organization a dataset stays while the profile of any of its sites names it.
+
+`startupPreset.otherDatasets` lists the datasets in the state that are not temporary and that the start does not name. To
+keep two profiles apart altogether, give each its own state file with `--state`.
 
 ### Changed packs and kept state
 
@@ -649,7 +811,7 @@ With `presetMode: bootstrap` the state outlives the pack version that seeded it.
   deleted stays deleted. A pack rule you edited keeps your edit; Mirage warns when the pack also changed that rule.
 - **Data and slice rules stay as they were applied.** Mirage compares each applied dataset with the loaded pack and the
   startup profile, and warns when the version or an option (`profile`, `seed`, `counts`, `patchRows`,
-  `groupMetadata`) differs. Without a version, only the options are compared.
+  `groupMetadata`, `temporary`) differs. Without a version, only the options are compared.
 - **Data of a preset stays as it was applied.** Mirage records the `version` of each applied preset under
   `provenance.presetVersions` in the state and warns when the loaded pack has another one. A preset without a version,
   or a state that recorded none, is not compared. On a site a preset replaces all data, so only the last one counts. A
@@ -662,11 +824,15 @@ the **Data packs** page of `/_sim/`. `startupPreset.drift` lists them in JSON ou
 | Code                          | Meaning                                                                          |
 | ----------------------------- | -------------------------------------------------------------------------------- |
 | `DATASET_DRIFT`               | The pack or the profile defines an applied dataset differently.                  |
+| `DATASET_KEY_KEPT`            | Rows are still stored by the primary key of a temporary dataset, so it stays.    |
+| `DATASET_ROWS_KEPT`           | Changed or needed rows or rules of a temporary dataset stayed in the state.      |
+| `DATASET_TAKEN_BACK`          | Information: this start took back a [temporary dataset](#temporary-datasets).    |
 | `DATASET_VERSION_UNAVAILABLE` | The current version could not be read, for example because a generator failed.   |
 | `PRESET_DRIFT`                | The pack has another version of a preset that seeded the state.                  |
 | `PRESET_VERSION_UNAVAILABLE`  | That preset is not registered any more, or its version could not be read.        |
-| `PACK_RULES_DRIFT`            | Local edits, or a state of an earlier toolkit, keep rules that the pack changed. |
+| `PACK_RULES_DRIFT`            | Local edits keep rules that the pack changed.                                    |
 | `PACK_RULES_FOLLOWED`         | Information: this start took over changed pack rules.                            |
+| `PACK_RULES_NOT_INSTALLED`    | No preset installed rules in the state, and the startup preset has some now.     |
 | `PACK_RULES_UNAVAILABLE`      | The preset that installed the rules is not registered, so they stay as they are. |
 
 Data is not replaced until you ask for it:
@@ -681,9 +847,32 @@ A preset is applied as a whole: your edits of its tables are lost. Applying it i
 does the same on a running site. Each of them records the version of the pack and ends the warning.
 
 A dataset refresh takes back the rows, rules, permissions, memberships and personas that the slice added, including your
-edits of them, and applies the slice again. Other data stays. A row that other data still refers to also stays, and
-the report names it under `keptRows`. A slice applied by an earlier toolkit has no list of its rows; its refresh
-replaces the rows that the new version names, and reports `incomplete: true`. A refresh that fails changes nothing.
+edits of them, and applies the slice again. Other data stays. A row that other data still refers to also stays, and the
+report names it under `keptRows`. A refresh that fails changes nothing.
+
+The refresh also works the table mappings out again, as a new state does with the same datasets in the same order. What the
+dataset no longer says about a table goes, and the definition of the other datasets and the sources is there instead. A new
+primary key is refused with `DATASET_KEY_CONFLICT` when another dataset states a different one, also when that one comes later,
+and a new entity set with `DATASET_ENTITY_SET_CONFLICT`.
+To change the key in several datasets, refresh them in one start: repeat `--refresh-dataset`. Rows of the other datasets must
+still have the key and match the columns. A row that you added keeps the former key, until you delete it. A row of a dataset
+file keeps the columns that only the project added, also with a new key, when the file still has a row with the same ID.
+
+**A kept state has the rows of a new one.** The state records what each dataset supplies, and the order of the datasets in the
+startup profile decides which one wins. So when you add, move, refresh or take back a dataset, every row that several datasets
+have is worked out again: it gets the values that a new state of the same profile has, except for what you changed in other
+columns. A row that you deleted stays deleted until you refresh a dataset that has it, and then it has the columns of all of
+them. Only a row that changed gets a new version. A dataset that the profile does not name keeps its place among the others.
+A preset that has no rows, only permissions or rules, leaves the datasets and their additive permissions.
+
+A row that another dataset hid can come to light in this way. Its values are then checked as in a new state: a lookup without
+a target, a repeated alternate key and a value that does not match the columns refuse the start or the refresh, with the
+[same codes](#dataset-errors), and the state stays as it was. A lookup to a row of a dataset that you deleted yourself is
+no reason to refuse.
+
+The same order decides when several datasets have a rule, a table permission, a persona or another catalogue entry with the same
+ID: what the state has without a dataset wins, then the first dataset of the profile. When that dataset drops the entry, the
+next one supplies it. Your changes of an entry stay until you refresh a dataset that has it, or another dataset supplies it.
 
 A start that is refused, for example because of an unknown operation in the startup profile, leaves the state file as it
 was: your edits of rules and datasets are still there. That includes pack DATA files (`simulation`) and the sites of a
@@ -712,18 +901,41 @@ dataset ([what preflight reads of a preset](capabilities-and-preflight.md)).
 
 Selecting or merging a dataset fails before any data changes. `error.code` identifies the cause:
 
-| Code                         | Meaning                                                                                                                                                                                                              |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `DATASET_PACK_UNKNOWN`       | The named pack is not registered. The message lists the registered packs.                                                                                                                                            |
-| `DATASET_SLICE_UNKNOWN`      | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.                                                                                                              |
-| `DATASET_PROFILE_UNKNOWN`    | The pack's `profiles` do not include the requested profile. The message lists them.                                                                                                                                  |
-| `DATASET_PACK_AMBIGUOUS`     | Several packs provide the slice. Name one in the startup profile.                                                                                                                                                    |
-| `DATASET_KEY_MISSING`        | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                                                                                                                       |
-| `DATASET_LOOKUP_UNRESOLVED`  | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.                                                                                                              |
-| `DATASET_SCHEMA_VIOLATION`   | A value does not match the imported columns or choices. The message gives the first row of each problem.                                                                                                             |
-| `DATASET_SLICE_CONFLICT`     | The slice ID was already used by another pack or website, or two of its permissions share an ID.                                                                                                                     |
-| `DATASET_MEMBERSHIP_INVALID` | `personaRoles` is malformed, or names a contact that is missing or inactive.                                                                                                                                         |
-| `DATASET_INVALID`            | Any other malformed fragment or `mergeDataset()` argument, such as an invalid rule, an unknown option or a function in a row (`error.details.path` names the value). Checks with a code of their own keep that code. |
+| Code                          | Meaning                                                                                                                                                                                                              |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `DATASET_PACK_UNKNOWN`        | The named pack is not registered. The message lists the registered packs.                                                                                                                                            |
+| `DATASET_SLICE_UNKNOWN`       | No pack, or not the named pack, provides the slice. The message lists the slices and profiles on offer.                                                                                                              |
+| `DATASET_PROFILE_UNKNOWN`     | The pack's `profiles` do not include the requested profile. The message lists them.                                                                                                                                  |
+| `DATASET_PACK_AMBIGUOUS`      | Several packs provide the slice. Name one in the startup profile.                                                                                                                                                    |
+| `DATASET_KEY_MISSING`         | A row has no primary key. The message gives its position in the supplied rows, counted from 0.                                                                                                                       |
+| `DATASET_KEY_CONFLICT`        | Two sources state different primary keys for a table, or stored or scaffolded rows lack the stated one. The message names both ([the primary key of a table](#the-primary-key-of-a-table)).                          |
+| `DATASET_ENTITY_SET_CONFLICT` | Two sources state different entity sets for a table. The message names both ([the primary key of a table](#the-primary-key-of-a-table)).                                                                             |
+| `DATASET_LOOKUP_UNRESOLVED`   | A lookup has no target row. The message prints `table(id).field -> target(value)` and the row position.                                                                                                              |
+| `DATASET_SCHEMA_VIOLATION`    | A value does not match the imported columns or choices. The message gives the first row of each problem.                                                                                                             |
+| `DATASET_SLICE_CONFLICT`      | The slice ID was already used by another pack or website, or two of its permissions share an ID.                                                                                                                     |
+| `DATASET_MEMBERSHIP_INVALID`  | `personaRoles` is malformed, or names a contact that is missing or inactive.                                                                                                                                         |
+| `DATASET_INVALID`             | Any other malformed fragment or `mergeDataset()` argument, such as an invalid rule, an unknown option or a function in a row (`error.details.path` names the value). Checks with a code of their own keep that code. |
+
+### Datasets in a file
+
+A dataset of a startup profile can name a JSON file instead of a pack: `{ id: regions, file: ./data/regions.json }`. The
+file holds one fragment with `mappings` and `tables`, and its version follows from its rows. The setting `hostedData` writes
+such files from a hosted site; see [rows from the hosted site](hosted-data.md).
+
+The rows of a file belong to it. Applying it writes its columns into rows that exist already, unless the item says
+`patchRows: false` or [`temporary: true`](#temporary-datasets). A refresh writes them again and keeps columns that only the project added. A column that the
+file no longer has returns to the value under it, such as that of a preset, or is removed, as a new version of the row; so
+do the columns of a preset's row that the file no longer names. `updated` in its report
+counts these rows by table.
+
+A later dataset of the profile fills a row that a file added: it writes the columns that the file does not have, also without
+`patchRows: true`. The columns of the file win, and a `null` of the file counts as a value. Every other row that exists is
+left as it is. The [table of who wins](hosted-data.md#rows-that-a-later-dataset-has-too) has each combination. Where
+`temporary: true`, or `patchRows: false` of the file, does not allow that, columns without a value are reported as
+`DATASET_COLUMNS_LOST`.
+
+A preset that supplies a column of such a row is reported as `DATASET_ROW_COLLISION`; see
+[where to add to a row](hosted-data.md#add-to-a-row-of-the-hosted-site).
 
 ## Dates that stay fresh
 
@@ -781,6 +993,9 @@ With `asOf` the dates of the pack's rows move by the days between that date and 
 
 - Each start works the dates out from the values that the pack wrote, so they never add up and never drift.
 - A row that somebody changed after it was stored keeps its dates from then on. Rows that you created do not move.
+- A date that [a dataset file](#datasets-in-a-file) or a later dataset wrote over stands still, and the other dates of the row
+  move on. When the file drops that date, the value of the pack returns as it was when the dataset was applied, and moves
+  again after you refresh the pack's dataset or apply its preset.
 - `{ $time: … }` values count from the day the row was stored and move on from there. So does the creation date of a row
   that the pack gives none.
 - Birth dates and similar (`birth`, `anniversary`, `deceased`, `dob` in the name), columns that the platform calculates,
@@ -815,7 +1030,9 @@ profiles:
 
 In this example, only the `reviewers` fragment's `permissions` join the exported rules. Configured rules from
 `core`, the fragment's base preset and `common` stay inactive. The normal permission mode, role and row scope
-checks apply. Each grant needs a unique local string `id` and an `entity`. Mirage rejects imported grants and
+checks apply. For each applied dataset whose own rules stay inactive this way, `/_sim/` → Diagnostics lists the finding
+`DATASET_PERMISSIONS_INACTIVE` (information) with the dataset and the number of its rules. It goes away when the grant
+source counts them. Rules of the startup preset are not reported. Each grant needs a unique local string `id` and an `entity`. Mirage rejects imported grants and
 conflicting IDs. Edit these grants in the pack.
 
 For a direct merge, use `mergeDataset(state, fragment, { sliceId: 'reviewers', portal, additivePermissions: true })`.
@@ -855,10 +1072,24 @@ export default {
 
 The fixed IDs make a repeated run find its own rows. Add `--count items=20` for more of them.
 
-`data scaffold` needs no pack: `smoke` (the default) creates minimal rows and `dev` fills writable columns from
-metadata, deterministically (IDs and links included); `--rows N` sets the rows per table. Review its `report`: rows per
-table, generated memberships and `unresolvedRequiredLookups` (required lookups it could not fill). Tables without
-Solution metadata are listed under `referencedWithoutMetadata` and get no rows. The portal and Solution roots resolve as for `mirage serve`: `--source`, a `--project` portal (its own roots),
+`data scaffold` needs no pack. `smoke` (the default) creates minimal rows and `dev` fills writable columns from
+metadata. `--rows N` sets the rows per table. The same seed, metadata, portal and datasets give the same IDs and links.
+
+When creating a state for a catalogue site, the scaffold first applies the local `hostedData` files that a start without
+a profile would use. It skips missing files and entries with `atStart: false`. On an existing state it uses the datasets
+already applied and leaves existing rows alone. Start Mirage to apply a new file to that state. Lookups on new rows
+cycle through active rows from permanent datasets in stored order, falling back to generated rows when no such target
+is available. A new seed generates another set of rows if you want to keep those made before the dataset was available.
+
+The scaffold's `report` lists rows per table, generated memberships and `unresolvedRequiredLookups` (required lookups
+it could not fill). Tables without Solution metadata are listed under `referencedWithoutMetadata` and get no rows.
+Link tables of a many-to-many relationship
+whose primary key no Solution states are listed under `linkTablesWithoutKey` and get no rows either, so a dataset can
+state [the key](#the-primary-key-of-a-table) before or after the scaffold. Another link table links the rows generated for the
+two tables of its relationship, and gets none when one of them has none. The rows of every other table are stored by the key of the
+Solution metadata or the table reference, else by `<table>id`. A state in which the table has another key is refused with
+`DATASET_KEY_CONFLICT`, and nothing is written. This check includes mappings that you edited in `/_sim/`.
+The portal and Solution roots resolve as for `mirage serve`: `--source`, a `--project` portal (its own roots),
 or the catalogue site (`--site`, else the catalogue's default site); roots come from `--solution-root`, else the site's
 `mirage.solutionRoots`, else unpacked Solutions discovered next to the portal.
 
@@ -882,7 +1113,7 @@ resolves as for `data scaffold`), or with
 result. Roles resolve exactly against active web roles of that export, and each contact must be supplied by the fragment
 (or its base preset) and be active in the merged data; otherwise nothing is written. Only the fragment's memberships are
 appended, deduplicated by contact and role (`addedMemberships` counts them; repeating adds zero). Base-preset
-descriptors are not materialized.
+descriptors are not materialized. A merge with a `sliceId` and a `portal` does this without the option, as a start does.
 
 Fragments and base presets are objects with object `mappings`, arrays of row objects per table and an optional array of
 permission objects; malformed shapes and extra positional arguments fail before state changes. Primary-key overlap and
@@ -898,6 +1129,11 @@ authorization. `expressionOperators` extend declarative backend rules. `shell` d
 packs that matched its portal (`discoverPacks` returns them as `packs.registries`; a host scopes lookups with
 `runWithPackRegistries(packs.registries, fn)` from `lib/extensions.mjs`). The same footer class, notification query or
 operator name from two matched packs is an error.
+
+Endpoint handlers and expression operators receive the same `storeScope` object for the lifetime of a store.
+Use it as a `WeakMap` key to share temporary data between calls. Portals sharing a store share the key. Independent
+stores and restarts get different keys, even when they load the same pack module. The key is an empty frozen object.
+The pack must still bound its data and check which visitor may use it.
 
 Direct imports of `registerExpressionOperators` and `registerShellConventions` from `paqvilo/mirage/lib/extensions.mjs`
 register process-wide for the life of the process and are visible in every runtime; a pack's own operator wins over such
@@ -936,7 +1172,7 @@ An endpoint gains write capabilities with a `writes` declaration and mutation me
   `id` for update and delete, optional `ifMatch` / `ifNoneMatch`, and `values` to preauthorize a scoped create. Every
   target is permission-checked first; undeclared targets are refused. Elastic and virtual tables are refused because
   their commits cannot join this transaction.
-- The handler receives `body`, `url`, `match`, `identity`, `read`, `error` and one `transaction(work)` call, and no raw
+- The handler receives `body`, `url`, `match`, `identity`, `storeScope`, `read`, `error` and one `transaction(work)` call, and no raw
   response writer. Inside `work`, `records.create(entity, values)`, `update(entity, id, values)`, `remove(entity, id)`
   and the permission-scoped `read(entity, id)` share one transaction that keeps authorization, field security, plug-ins,
   audit stamps, events and concurrency checks. Mutators return only the primary key (`{ x_itemid }`); use `read` for row
@@ -995,7 +1231,9 @@ httpFixtures: [
 ```
 
 A backend descriptor needs a GUID `userId`, non-empty `evidence` and explicit `grants` of
-`{ entity, operations, predicate? }`, with optional `bulkTables`. A `flowIdentities` entry can instead name a local user with
+`{ entity, operations, predicate? }`, with optional `bulkTables`. The operations are `read`, `create`, `update`, `delete`,
+`associate`, `disassociate`, `assign` and `share`; a message has `{ message, operations: ['execute'] }`. A lookup bind needs
+`read` on the table of the bound row, and the parties of an activity need no grant of their own. A `flowIdentities` entry can instead name a local user with
 `{ objectId }`; the flow then has [the roles of that user](operations.md#connections-and-connectors). A connector function receives
 `{ connectorId, operationId, parameters, nextLink? }` and a context with `caller`, `principal`, `correlationId`,
 `actionPath`, `settings`, `timeoutMs` and `outbox`. When the runtime has an outbox, `context.outbox.capture(entry)`
@@ -1033,15 +1271,27 @@ writes can meet it. See
 [plug-in contracts and rollback](dataverse-plugins.md#model-a-write).
 
 A declarative rule (`plugins` entry of a preset or state) that stands in for registered steps names them in
-`pluginSteps: ['<step-id>', ...]` (lowercase GUIDs without braces). On each evaluation the rule is skipped while every
+`pluginSteps: ['<step-id>', ...]` (lowercase GUIDs without braces, or [names](operations.md#name-a-plug-in-step) such as
+`Contoso.Orders.StampOrder/Create/x_order`). On each evaluation the rule is skipped while every
 listed step is enabled, supported and in a mode other than placeholder or disabled (pack handler, original CLR, mock or
-web hook), so the rule and the step it models never both run. It applies when any listed step is a placeholder,
+web hook), so the rule and the step it models never both run. A step whose mode
+[depends on the record](operations.md#choose-the-mode-of-a-step-by-record) answers for the record of the write. The rule applies when any listed step is a placeholder,
 disabled, unsupported or not registered, and without an organization. A `/_sim/` mode choice takes effect on the next
 write; reapplying the preset is not needed. The skipped evaluation's `rule` trace event and `plugin` log line carry
 `reason: 'pluginStepsExecuting'` and the step ids.
 
 A rule's `secondary` list writes other rows once the rule applied: `{ entity, operation, match, set }` with `create`,
-`update` or `delete`. Two operations write a file or image column of the rows `match` names:
+`update` or `delete`. A row that it creates or updates gets the system columns of a direct write by the same user:
+`createdon`, `modifiedon`, the state and its default status reason, and with a local organization also the creator, modifier,
+owner and row version. What `set` names wins: a `createdon` or `ownerid` there is kept. The link rows of a many-to-many
+relationship have no system columns.
+
+An owner that a rule names, in `set` or `defaults` for its own row or in `set` of a `secondary` entry, brings the owning
+user or team and the owning business unit with it, unless the rule writes those columns too. Name it as
+`{ id, logical_name }` with `systemuser` or `team`. An owner that the local organization does not know stays as written,
+and the row then keeps no owning user, team or business unit of another owner.
+
+Two operations write a file or image column of the rows `match` names:
 
 ```js
 secondary: [
@@ -1065,24 +1315,65 @@ applies, and it starts no plug-in step or flow. A rule has no download: only a
 
 Standard PCF controls come from Solution manifests, not packs; see [code components](code-components.md).
 
+#### Values of a rule
+
+`values` holds what a rule works out once and uses in several places. Do not add a helper column to the row for it: that
+column is stored, every reader sees it, and it is not in the schema.
+
+```js
+{
+  id: 'request-lines',
+  entity: 'contoso_request',
+  operations: ['create'],
+  values: {
+    products: { op: 'findMany', args: ['contoso_product'], match: { contoso_group: '$record.contoso_group' } },
+    count: { op: 'length', args: ['$values.products'] },
+  },
+  set: { contoso_linecount: '$values.count' },
+  secondary: [
+    {
+      foreach: '$values.products',
+      entity: 'contoso_line',
+      operation: 'create',
+      set: { contoso_name: { op: 'concat', args: ['$item.contoso_name', ' of ', '$values.count'] } },
+    },
+  ],
+}
+```
+
+- Each entry is a name (letters, digits and `_`) and an expression. `$values.<name>` reads it in `defaults`, `set` and
+  `secondary` (`foreach`, `match`, `set` and the file keys). An operator of a pack finds the values in `context.values`.
+- They are worked out in the order written, once per write that the rule applies to: after `when`, before `defaults` and
+  `set`. A later value can read an earlier one. A [delayed rule](#delayed-rules) works them out when its job runs.
+- They belong to that one evaluation. No other rule reads them, and they are in no table, state file or trace, so
+  `schemaViolations` never sees them. `when` and `validate` read the row only.
+
 #### Rule keys
 
 Mirage reads these keys of a rule:
 
-| Place                                            | Keys                                                                                                                                                           |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Rule                                             | `id`, `name`, `description`, `entity`, `enabled`, `operations`, `when`, `validate`, `defaults`, `set`, `secondary`, `pluginSteps`, `after`                     |
-| `after`                                          | `delayMs`                                                                                                                                                      |
-| Entry of `validate`                              | `field`, `required`, `pattern`, `min`, `max`, `oneOf`, `assert`, `unique`, `message`, `innerCode`                                                              |
-| Entry of `secondary`                             | `entity`, `operation`, `match`, `requireMatch`, `foreach`; for rows also `set`; for files also `column`, `fileName`, `contentType`, `content`, `contentBase64` |
-| Expression in `set`, `defaults`, `match`, `args` | `literal`, or `op` and `args`; `find` and `findMany` also `match`; the operator of a pack may read others                                                      |
+| Place                                                      | Keys                                                                                                                                                           |
+| ---------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Rule                                                       | `id`, `name`, `description`, `entity`, `enabled`, `operations`, `when`, `validate`, `values`, `defaults`, `set`, `secondary`, `pluginSteps`, `after`           |
+| `after`                                                    | `delayMs`                                                                                                                                                      |
+| Entry of `validate`                                        | `field`, `required`, `pattern`, `min`, `max`, `oneOf`, `assert`, `unique`, `message`, `innerCode`                                                              |
+| Entry of `secondary`                                       | `entity`, `operation`, `match`, `requireMatch`, `foreach`; for rows also `set`; for files also `column`, `fileName`, `contentType`, `content`, `contentBase64` |
+| Expression in `values`, `set`, `defaults`, `match`, `args` | `literal`, or `op` and `args`; `find` and `findMany` also `match`; the operator of a pack may read others                                                      |
 
 Any other key changes nothing, so a typing mistake such as `operation` for `operations` makes the rule run on more
 writes than intended. It is reported as the warning `RULE_KEY_UNKNOWN`, which names the pack, the rule, the place of the
 key and the nearest key. The warning is in `/_sim/api/diagnostics`, `paqvilo mirage preflight` and the pack's
-diagnostics on the **Data packs** page. It does not stop the start. Rules that a `load()`, `createOwned()` or dataset
+diagnostics on the **Data packs** page, and in `paqvilo mirage inspect` for the startup preset. It does not stop the start. Rules that a `load()`, `createOwned()` or dataset
 adds are known once a start has applied them; without a state file, preflight checks the rules that the preset declares.
 Column names in `set`, `defaults` and `match` are not checked.
+
+#### Rules that fill platform columns
+
+The warning `RULE_FILLS_PLATFORM_COLUMN` names a rule whose `defaults`, `set` or `secondary` fills a column that the
+Solution defines as an autonumber, calculated, rollup or formula column. The platform gives those values: a create has its
+number before the rules run, so `set` replaces it and `defaults` never applies. Leave the column out of the rule. The
+warning is reported where `RULE_KEY_UNKNOWN` is. A value of `null` is not reported. An export does not tell which columns a registered plug-in step writes, so
+nothing is reported about those.
 
 #### Delayed rules
 
@@ -1090,8 +1381,12 @@ A rule with `after: { delayMs }` (whole milliseconds, 0 to 600000; `id` required
 models an external service that writes a row's outcome later, such as a cloud flow whose HTTP call returns at once and
 whose function updates the row afterwards. It does not apply inside the write: once the write commits, each matching
 rule (`when` evaluated on the committed row) stages a durable job that the store's scheduler starts `delayMs` later
-(a manual scheduler's `advance()` in tests). The job applies `defaults` and `set` to the row as it stands then, as one
-Update through the record pipeline (rules, plug-in steps, flows), then `secondary`, in its own transaction. No native
+(a manual scheduler's `advance()` in tests). Whether the rule applies is decided with the write, as for an inline rule: a
+`pluginRules` switch, the rule's own flag and the steps in `pluginSteps` count as they are then. A change after that leaves
+a pending job as it is. Only a deleted rule or row skips it. The job applies `defaults` and `set` to the row as it stands then, as one
+Update through the record pipeline (rules, plug-in steps, flows), then `secondary`, in its own transaction. The update and
+the rows of `secondary` name the user of the triggering write as the modifier, also when somebody else changed the row in
+between. No native
 System Job corresponds, so the job row is removed when it ends; diagnostics `RULE_FOLLOW_UP_COMPLETED`, `_SKIPPED` and
 `_FAILED` report it. A failing job rolls back only its own writes, and a pending job survives a restart. It runs only
 on an organization backend (`mirage serve`/`dev`, `createSimulator`).
@@ -1130,8 +1425,8 @@ text, then each citation as `[[n]](page url)`), `SummaryTitle` "Summarized by AI
 unable to process your question. Can you rephrase or ask another question?" and the status message "No relevant
 chunks found in dataverse."; an empty summary gives "No relevant responses were found."; a request without a query
 answers 500 with the same keys. `summarystream` answers `text/event-stream`: `data: <answer>` events, each a
-"Partial Message" piece of the summary, the first with the titles. The hosted stream's closing events were not
-captured, so the local stream ends after the last piece. An anonymous visitor's JSON answers send
+"Partial Message" piece of the summary, the first with the titles, then the whole answer and `data: [DONE]`, as
+recorded 2027-01-01. In that last answer a standard site maps each citation to its page title. An anonymous visitor's JSON answers send
 `Cache-Control: private`; a signed-in visitor's send `no-cache, no-store, must-revalidate` with `Expires: -1`, as
 every 401 does; `summarystream` is `private` for both. The data summarization answers, its 400 and 404 refusals
 included, send the same caching headers.
@@ -1148,8 +1443,8 @@ successful writes, permissions, SDK or flow errors.
   `method` (`POST` or `PATCH` for payload readers, `GET` only for the `count-select` query error), a value-free
   `descriptor` (reader `kind`, relevant Edm types or JSON node kinds), an
   exact CRLF `suffix`, `suffixSha256`, `capturedSourceSha256` and `qualifiedVariationSha256`. It applies only with site
-  evidence, `observed.webApiErrorDetails: "odata-wrapper"`, `observed.webApiErrorStacks: "response-template"` and source
-  `Webapi/error/innererror` enabling the inner message.
+  evidence, `observed.webApiErrorStacks: "response-template"` and source `Webapi/error/innererror` enabling the inner
+  message.
 - `dataverseErrorTemplates` for `/api/data/v9.x/`, with `observed.dataverseErrorStacks: "response-template"`: the same
   fields, a `POST`, `PATCH` or `PUT` method and a descriptor with `target: "record" | "operation"`. With `version: 2` a
   descriptor is `{ position, reason }`: where in the body the reader stopped and why, in the payload reader's own words.

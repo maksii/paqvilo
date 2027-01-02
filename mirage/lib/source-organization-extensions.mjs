@@ -12,7 +12,7 @@ import { isManagedLayer } from './solution-managed-source.mjs';
 import { readSolutionWorkflows, workflowExtension } from './dataverse-workflows.mjs';
 import { solutionPluginExtension } from './dataverse-plugin-registration.mjs';
 import { addonHandlerExtension, withUnchangedMetadata } from './dataverse-addon-common.mjs';
-import { isDeepStrictEqual } from 'node:util';
+import { isSeededRow, withRowVersion } from './dataverse-changes.mjs';
 import { parseSolutionXml, descendants, child, childText } from './solution-xml.mjs';
 import { uuidV5 } from './uuid-v5.mjs';
 
@@ -59,11 +59,11 @@ function seedLogicalRows(store, seeded, logical, rows) {
   for (const row of rows) {
     const index = table().findIndex((item) => idKey(item[idColumn]) === idKey(row[idColumn]));
     if (index >= 0) {
-      if (isDeepStrictEqual(table()[index], row)) continue;
+      if (isSeededRow(table()[index], row)) continue;
       store.removeRow(logical, table(), index);
       counts.changed += 1;
     } else counts.added += 1;
-    store.insertRow(logical, table(), structuredClone(row));
+    store.insertRow(logical, table(), withRowVersion(store, structuredClone(row)));
   }
   seeded[logical] = [...next];
   return counts;

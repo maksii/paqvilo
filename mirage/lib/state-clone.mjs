@@ -59,9 +59,10 @@ const bulkMetadata = (value) => {
   return false;
 };
 
+const member = (object, key) =>
+  object && typeof object === 'object' && !types.isProxy(object) ? descriptorValue(object, key) : undefined;
+
 const bulkSourceComponents = (value) => {
-  const member = (object, key) =>
-    object && typeof object === 'object' && !types.isProxy(object) ? descriptorValue(object, key) : undefined;
   const dataverse = member(value, 'dataverse') ?? value;
   const components = member(dataverse, 'sourceSolutionComponents');
   const baseline = member(components, 'baseline');
@@ -193,6 +194,90 @@ export const copyStateGraph = (value) =>
   recordTablesCreated && (pagedRecordsOf(value) || stateTables(value))
     ? cloneRecordGraph(value, { forkTables: true })
     : copyPlainGraph(untracked(value));
+
+// Every object of state.dataverse.sourceSolutionComponents, which holds an entry for every form, view and other component of
+// the sources, that is frozen here with all it holds.
+const shared = new WeakSet();
+
+/** The values of a plain object or array, or null when it holds anything but plain data. */
+function plainValues(object) {
+  const prototype = types.isProxy(object) ? undefined : Object.getPrototypeOf(object);
+  if (!Array.isArray(object) && prototype !== Object.prototype && prototype !== null) return null;
+  const values = [];
+  for (const key of Reflect.ownKeys(object)) {
+    const descriptor = Object.getOwnPropertyDescriptor(object, key);
+    const plain = typeof key === 'string' && own(descriptor, 'value');
+    if (!plain || ['function', 'symbol'].includes(typeof descriptor.value)) return null;
+    values.push(descriptor.value);
+  }
+  return values;
+}
+
+/** Freezes a part that private copies of the state share, with everything in it. Only plain data can be shared. */
+function freezePart(part) {
+  if (shared.has(part)) return true;
+  const objects = new Set([part]);
+  for (const object of objects) {
+    const values = plainValues(object);
+    if (!values) return false;
+    for (const value of values)
+      if (value !== null && typeof value === 'object' && !shared.has(value)) objects.add(value);
+  }
+  for (const object of objects) shared.add(Object.freeze(object));
+  return true;
+}
+
+// An overlay entry without a change of its component: null for a deleted one.
+const isUnchanged = (entry) =>
+  entry === null || (Object.keys(entry.values ?? {}).length === 0 && !entry.unset?.length && !entry.from);
+
+/** The overlays for a private copy: shared while no entry records a change, else a copy with the changed entries copied. */
+function privateOverlays(overlays) {
+  if (shared.has(overlays)) return overlays;
+  const changed = Object.entries(overlays).filter(([, entry]) => !isUnchanged(entry));
+  if (!changed.length) return freezePart(overlays) ? overlays : undefined;
+  if (!Object.values(overlays).every((entry) => entry === null || !isUnchanged(entry) || freezePart(entry)))
+    return undefined;
+  return { ...overlays, ...cloneStateData(Object.fromEntries(changed)) };
+}
+
+/**
+ * cloneStateData for the rollback points and working copies of a store. The entries that record the components of the
+ * sources grow with every form and view of an organization and hardly ever change, so the copy shares them: they are
+ * frozen here, and a writer replaces them (writableOverlays). An entry that records a change is copied.
+ */
+export function clonePrivateState(source) {
+  const value = untracked(source),
+    whole = member(value, 'dataverse'),
+    dataverse = whole ?? value,
+    components = member(dataverse, 'sourceSolutionComponents');
+  if (!components) return copyComponents(value) ?? cloneStateData(value, PRIVATE);
+  const kept = copyComponents(components);
+  if (!kept) return cloneStateData(value, PRIVATE);
+  const without = { ...dataverse, sourceSolutionComponents: null };
+  const copy = cloneStateData(whole ? { ...value, dataverse: without } : without, PRIVATE);
+  (whole ? copy.dataverse : copy).sourceSolutionComponents = kept;
+  return copy;
+}
+const PRIVATE = { forkTables: true };
+
+// A private copy of state.dataverse.sourceSolutionComponents that shares its frozen entries; null when `components` is
+// not that, or cannot be shared.
+function copyComponents(components) {
+  const baseline = member(components, 'baseline'),
+    overlays = member(components, 'overlays');
+  if (!baseline || !overlays || !freezePart(baseline)) return null;
+  const kept = privateOverlays(overlays);
+  if (!kept) return null;
+  const copy = cloneStateData({ ...components, baseline: null, overlays: null }, PRIVATE);
+  return Object.assign(copy, { baseline, overlays: kept });
+}
+
+/** The overlays of state.dataverse.sourceSolutionComponents (`components`) to change: a copy of its own once they are shared. */
+export function writableOverlays(components) {
+  if (Object.isFrozen(components.overlays)) components.overlays = { ...components.overlays };
+  return components.overlays;
+}
 
 // Native cloning is fast for small values. Large JSON state/metadata needs no
 // duplicated scalar strings or deserialized wire buffer. Record proxies are not

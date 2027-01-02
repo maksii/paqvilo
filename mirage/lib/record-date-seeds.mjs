@@ -135,6 +135,17 @@ export function createSeedTime(context, now) {
     return declared?.apply === 'never' ? null : declared;
   };
   return {
+    /** A function of a row that answers the dates which `asOf` gave it, by column; null for a table without any. */
+    dated(state, table) {
+      const [first] = datesOf(state).moves;
+      const layers = layersOf(state, table, {
+        columns: dateColumns(context, table),
+        calendar,
+        below: first?.id ?? null,
+      });
+      const keyOf = rowKeyOf(state.mappings?.[table], table);
+      return layers && ((row) => layers.expected(keyOf(row)));
+    },
     /** The creation date of a row that has none: now, which `asOf` must not move as it moves the dates of the pack. */
     stampOf: (pack) =>
       datedBy(pack) ? { $time: 'now' } : new Date(wholeSecond(now)).toISOString().replace('.000Z', 'Z'),
@@ -209,7 +220,7 @@ export const stateSeedTime = (state, now) =>
   );
 
 /** The known rows of a table with the new ones of a seed record, and the lines of rows that were known already. */
-function joinedRecord(known, record, number, { keys, stays }) {
+function joinedRecord(known, record, number, { keys, written, patched, stays }) {
   const columns = [...(known?.columns ?? [])];
   const align = aligned(record, columns);
   const held = entriesOf(known);
@@ -217,9 +228,14 @@ function joinedRecord(known, record, number, { keys, stays }) {
   const patches = new Map();
   let rows = 0;
   for (const { key, cells } of entriesIn(record)) {
-    const line = align(cells.slice(1));
-    if (held.get(key)) patches.set(key, line);
-    else if (!keys || keys.has(key.split('\u0001')[0])) {
+    const id = key.split('\u0001')[0];
+    const mine = written?.get(id);
+    const line = align(
+      cells.slice(1).map((cell, index) => (!mine || mine.has(record.columns[index]) ? cell : undefined)),
+    );
+    if (held.has(key)) {
+      if (mine) patches.set(key, line);
+    } else if (!keys || keys.has(id) || (mine && !patched)) {
       rows++;
       writer.add(key, [number, ...line]);
     }
@@ -243,17 +259,23 @@ function joinedRecord(known, record, number, { keys, stays }) {
 
 /**
  * Registers the rows that the state took from a prepared body (takeSeeds), so that later starts move them. `added(table)`
- * answers the keys of the rows that were new (null: all of them). `patched` says that the body changed other rows too.
+ * answers the keys of the rows that were new (null: all of them), and `written(table)` the columns that went into other rows,
+ * as `Map(key -> Set)`. `patched` says that the body changed other rows too.
  */
-function registerRows(state, seeds, { added = () => null, patched = false } = {}) {
+function registerRows(state, seeds, { added = () => null, written, patched = false } = {}) {
   const section = datesOf(state);
   const sources = [...(section.asOf?.sources ?? [])];
   const tables = { ...section.asOf?.tables };
   const number = String(sourceNumber(sources, seeds.source));
   for (const [table, record] of Object.entries(seeds.records)) {
     const stays = (source, name) => !seeds.context.columnsFor(sources[source].pack, table).byDefault(name);
-    const { next, patches } = joinedRecord(tables[table], record, number, { keys: added(table), stays });
-    const left = patched && patches.size ? patchedRecord(state, table, next, patches, { ...seeds, sources }) : next;
+    const { next, patches } = joinedRecord(tables[table], record, number, {
+      keys: added(table),
+      written: written?.(table),
+      patched,
+      stays,
+    });
+    const left = patches.size ? patchedRecord(state, table, next, patches, { ...seeds, sources }) : next;
     if (left.rows) tables[table] = left;
   }
   keepDates(state, { ...section, asOf: { sources, tables } });

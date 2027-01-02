@@ -217,8 +217,6 @@ async function companyRead(store, params, { fields = 'companyid', resource = 'co
     identity,
     portal: {
       settings: { 'Webapi/company/enabled': 'true', 'Webapi/company/fields': fields },
-      // The site reads If-None-Match.
-      observed: { webApiWriteHeaders: 'local' },
     },
     origin: url.origin,
     origins: [url.origin],
@@ -305,7 +303,7 @@ test('native-classic GUID-keyed scalar GET returns the authorized entity, projec
     ['retrieve', 40],
   ]);
   const cached = await read(id(10), { $select: 'name' }, { 'if-none-match': entity.body['@odata.etag'] });
-  assert.deepEqual([cached.status, cached.body, cached.headers.ETag], [304, undefined, entity.body['@odata.etag']]);
+  assert.deepEqual([cached.status, cached.body], [200, entity.body], 'the portal ignores If-None-Match');
   assert.equal((await read(id(10), { $select: 'notes' })).status, 403);
   assert.equal((await read(id(11))).status, 403);
   assert.equal((await read(id(99))).status, 404);

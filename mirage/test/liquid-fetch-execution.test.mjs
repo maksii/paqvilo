@@ -15,8 +15,6 @@ const portal = {
   advancedForms: [],
 };
 const observation = observedConfig({
-  liquidFetchExecution: 'lazy-query-drop',
-  liquidFetchErrorMessage: 'target-invocation',
   tablePermissionQueryPipeline: 'native-classic',
   evidence: 'Invented deferred query-drop contracts; native timing requires separate qualification',
 });
@@ -138,8 +136,7 @@ test('deferred XML uses the same scoped DISTINCT, authored link conversion and a
   assert.match(output, /<size>1<\/size>/);
 });
 
-test('deferred query execution preserves infrastructure errors and requires a known mode', async () => {
-  assert.doesNotThrow(() => observedConfig({ liquidFetchExecution: 'lazy-query-drop' }));
+test('deferred query execution preserves infrastructure errors', async () => {
   const failure = new Error('Owned SDK host unavailable');
   failure.infrastructure = true;
   const renderer = createPortalRenderer(portal, {

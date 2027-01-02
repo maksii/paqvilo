@@ -358,3 +358,38 @@ test('invalid saved links require an explicit data-only correction before an eve
     presetMode: 'always',
   });
 });
+
+test('clearing sample data modules in an extending project keeps the catalogue module off after reload', async (t) => {
+  const directory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'paqvilo-setup-module-'));
+  const owner = ownedFixture(t);
+  owner.remove(() => fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const project = path.join(directory, 'mirage.project.yml');
+  const catalogue = path.join(directory, 'paqvilo.config.yml');
+  const shared = YAML.stringify({
+    sites: { demo: { mirage: { runtime: { kind: 'dataverse-api' }, dataPacks: ['./pack.mjs'] } } },
+  });
+  await fs.writeFile(catalogue, shared);
+  await fs.writeFile(project, 'version: 2\nextends: ./paqvilo.config.yml\nsite: demo\n');
+  await fs.writeFile(path.join(directory, 'pack.mjs'), '// invented\n');
+  const server = await startSetupServer({ directory, project, processEnv: {} });
+  owner.add(server.close);
+  const page = await pageFor(t, server.url);
+  await page.goto(server.url + '#advanced');
+  const form = page.locator('form[data-form=data]');
+  const open = async () => {
+    await page
+      .getByRole('navigation', { name: 'Setup stages' })
+      .getByRole('link', { name: /Sample data/ })
+      .click();
+    return form.locator('[name=packs]');
+  };
+  const packs = await open();
+  assert.match(await packs.inputValue(), /pack\.mjs/);
+  await packs.fill('');
+  await form.getByRole('button', { name: 'Save', exact: true }).click();
+  await setupNotice(page, /^Saved\./);
+  assert.deepEqual((await loadProjectConfig(project)).dataPacks, []);
+  assert.equal(await fs.readFile(catalogue, 'utf8'), shared);
+  await page.reload();
+  assert.equal(await (await open()).inputValue(), '');
+});

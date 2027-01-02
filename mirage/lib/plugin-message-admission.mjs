@@ -3,6 +3,7 @@ import { isElastic } from './dataverse-elastic.mjs';
 import { canonicalPluginKey as canonical } from './solution-plugin-document.mjs';
 import { DataError } from './data-error.mjs';
 import { pluginStepBypassed } from './plugin-bypass.mjs';
+import { possibleModes } from './operation-keys.mjs';
 
 const messages = new Set([
   'create',
@@ -166,7 +167,7 @@ export function pluginPhaseMatches(items, context) {
 /** Handlers and CLR can make arbitrary backend writes. Mocks only change the tracked target or response. */
 export function pluginPhaseRequiresCheckpoint(items, context) {
   return matchingPluginSteps(items, context).some(
-    (item) => ['handler', 'clr'].includes(item.mode) && !item.unsupported,
+    (item) => possibleModes(item).some((mode) => ['handler', 'clr'].includes(mode)) && !item.unsupported,
   );
 }
 

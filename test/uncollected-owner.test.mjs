@@ -20,6 +20,7 @@ import { releaseWriterLock, takeWriterLock } from '../mirage/lib/transactional-f
 import { ownedFixture } from '../mirage/testing/owned-fixture.mjs';
 import { leaseMemberAlive } from '../scripts/ci-workspace-lease.mjs';
 import { tempDir } from './fixture.mjs';
+import { recordedSettings } from './helpers/recorded-settings.mjs';
 import {
   answersSignals,
   judgeAsOnLinux,
@@ -43,6 +44,8 @@ test(
   'a start takes the state file of a killed runtime that nobody has collected',
   { skip: SKIP_UNCOLLECTED },
   async (t) => {
+    // What a start of this site records as its settings: a record without them matches no start.
+    const recorded = await recordedSettings(t, { runtime: { kind: 'model-driven' }, siteName: 'invented' });
     const { root, owner, paths, discovery } = await fixture(t);
     const stateFile = path.join(root, 'state.json');
     const settings = {
@@ -51,6 +54,7 @@ test(
       solutionOrder: 'derived',
       solutionRoots: [],
       requestedPort: '0',
+      settings: recorded,
       presetMode: 'always',
     };
     await updateOwnedSessions(paths, () => [

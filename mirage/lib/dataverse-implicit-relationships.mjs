@@ -68,7 +68,9 @@ function ordinaryCustom(source) {
 // IsDuplicateDetectionEnabled) has no duplicate-record relationships; unknown support keeps them.
 function duplicateCheckOff(source) {
   const flag = source.m?.dataverseMetadata?.IsDuplicateDetectionEnabled;
-  return (flag !== null && typeof flag === 'object' ? flag.Value : flag) === false;
+  const enabled = flag !== null && typeof flag === 'object' ? flag.Value : flag;
+  // A table created without naming it has it off: its rows link no duplicate records (recorded 2027-01-01, two runs).
+  return enabled === false || (enabled == null && createdThroughWebApi(source));
 }
 
 /** Missing records in the normalized metadata relationship format. Source SchemaNames remain authoritative. */

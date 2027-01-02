@@ -10,10 +10,13 @@ export async function performanceFixture({
   columns = 24,
   records = 1000,
   formsPerTable = 1,
+  viewsPerTable = 0,
   temporaryRoot = os.tmpdir(),
 } = {}) {
   for (const [name, value] of Object.entries({ tables, columns, formsPerTable }))
     if (!Number.isSafeInteger(value) || value < 1) throw new TypeError(`${name} must be a positive safe integer`);
+  if (!Number.isSafeInteger(viewsPerTable) || viewsPerTable < 0)
+    throw new TypeError('viewsPerTable must be a nonnegative safe integer');
   if (!Number.isSafeInteger(records) || records < tables)
     throw new TypeError('records must be a safe integer with at least one record per table');
   const countFor = (i) => Math.floor(records / tables) + (i < records % tables ? 1 : 0);
@@ -65,6 +68,13 @@ export async function performanceFixture({
       await write(
         path.join(solutionRoots[0], `Entities/${entity}/FormXml/main/${filename}`),
         `<systemform><formid>{${performanceId(1000000 + i * formsPerTable + form)}}</formid><type>2</type><LocalizedNames><LocalizedName description="Invented form ${i}/${form}" languagecode="1033"/></LocalizedNames><form><tabs><tab name="general"><columns><column><sections><section><rows>${fields.map((name) => `<row><cell><control datafieldname="${name}"/></cell></row>`).join('')}</rows></section></sections></column></columns></tab></tabs></form></systemform>`,
+      );
+    }
+    for (let view = 0; view < viewsPerTable; view++) {
+      const field = fields[view % fields.length];
+      await write(
+        path.join(solutionRoots[0], `Entities/${entity}/SavedQueries/view-${view}.xml`),
+        `<savedquery><savedqueryid>{${performanceId(2000000 + i * viewsPerTable + view)}}</savedqueryid><querytype>0</querytype><LocalizedNames><LocalizedName description="Invented view ${i}/${view}" languagecode="1033"/></LocalizedNames><fetchxml><fetch><entity name="${entity}"><attribute name="${field}"/></entity></fetch></fetchxml><layoutxml><grid><row><cell name="${field}" width="120"/></row></grid></layoutxml></savedquery>`,
       );
     }
     component.push(`<AppModuleComponent type="1" schemaName="${entity}"/>`);

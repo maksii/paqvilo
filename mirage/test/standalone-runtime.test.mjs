@@ -217,6 +217,27 @@ test(
   },
 );
 
+// @test-kind contract: runtime.defaultApp takes the unique name of an application whose export omits appmoduleid
+test(
+  'a default application named by unique name opens where the export has no application id',
+  { timeout: SCENARIO_HANG_GUARD_MS },
+  async (t) => {
+    const app = (name) => `<AppModule><UniqueName>${name}</UniqueName></AppModule>`;
+    const sources = {
+      'AppModules/x_workspace/AppModule.xml': app('x_workspace'),
+      'AppModules/x_second/AppModule.xml': app('x_second'),
+    };
+    const { sim } = await fixture(t, { runtime: { kind: 'model-driven', defaultApp: 'X_Second' } }, sources);
+    assert.equal((await fetch(sim.url + '/main.aspx')).status, 200);
+    const catalogue = await body(await ui(sim, 'GET'));
+    assert.equal(catalogue.apps.find((item) => item.id === catalogue.defaultApp).uniqueName, 'x_second');
+    await assert.rejects(
+      fixture(t, { runtime: { kind: 'model-driven', defaultApp: 'x_missing' } }, sources),
+      /Default application 'x_missing' is not imported\./,
+    );
+  },
+);
+
 // Hang guard only: it drives a runtime, the CLI or child processes through this file's fixtures; on a loaded slow host that is slow, not hung.
 test(
   'solution-only model-driven runtime uses its organization core with HTTP API disabled and no portal source',

@@ -10,10 +10,13 @@ import {
   clrHostCommand,
   clrHostEnvironment,
   clrToolchain,
+  clrHostFileName,
+  clrRuntime,
   DOTNET_MIN_MAJOR,
   dotnetToolchain,
   removeClrHostLeftovers,
 } from '../lib/clr-toolchain.mjs';
+import { findDotnetSdk } from '../lib/dotnet-build-api.mjs';
 
 test('an ended .NET host loses exactly its own debugger pipes and diagnostics socket', (t) => {
   const folder = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paq-clr-leftovers-')));
@@ -182,6 +185,39 @@ test(
   },
 );
 
+test(
+  'findDotnetSdk answers with the SDK that the builds use, or with what to do without one',
+  { skip: process.platform === 'win32' && 'POSIX executable modes' },
+  async (t) => {
+    const version = `${DOTNET_MIN_MAJOR}.0.100`;
+    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paq-clr-toolchain-home-')));
+    t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+    fs.renameSync(dotnetRoot(t, [version]), path.join(home, '.dotnet'));
+    // A start from an editor or a service has a short PATH; the SDK is in a standard folder.
+    const env = { HOME: home, PATH: '/usr/bin:/bin' };
+    const found = await findDotnetSdk({ env });
+    const used = dotnetToolchain({ env });
+    assert.deepEqual(found, {
+      ok: true,
+      minimumMajor: DOTNET_MIN_MAJOR,
+      version: used.sdkVersion,
+      command: used.dotnet,
+      root: used.root,
+    });
+    if (!fs.existsSync('/usr/bin/dotnet')) assert.equal(found.command, path.join(home, '.dotnet', 'dotnet'));
+    // No installed SDK of this computer counts here.
+    t.mock.method(fs, 'readdirSync', () => []);
+    syncBuiltinESMExports();
+    const { reason, ...missing } = await findDotnetSdk({ env });
+    t.mock.restoreAll();
+    syncBuiltinESMExports();
+    assert.deepEqual(missing, { ok: false, minimumMajor: DOTNET_MIN_MAJOR, version: null, command: null, root: null });
+    assert.match(reason, /No \.NET SDK 10 or later was found\. Install one, or set DOTNET_ROOT/);
+    await assert.rejects(findDotnetSdk({ path: '/usr/bin' }), /path/);
+    await assert.rejects(findDotnetSdk({ env: null }), /env must be an object/);
+  },
+);
+
 test('a .NET SDK is also found on Windows, beside the .NET Framework host toolchain', (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'paq-clr-toolchain-win-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
@@ -213,6 +249,15 @@ test('a .NET SDK is also found on Windows, beside the .NET Framework host toolch
     'netfx',
     'the Windows plug-in host keeps the .NET Framework',
   );
+});
+
+// @test-kind contract: with dotnet selected on Windows the host is a .dll that dotnet.exe loads, not a program of its own.
+test('the Windows dotnet host is a .dll and the .NET Framework host an .exe', () => {
+  const kindOf = (env) => clrRuntime({ platform: 'win32', env });
+  const host = clrHostFileName(kindOf({ PAQVILO_CLR_RUNTIME: 'dotnet' }));
+  assert.equal(host, 'paqvilo-plugin-host.dll');
+  assert.deepEqual(clrHostCommand('dotnet.exe', host, ['--parent', '7']), ['dotnet.exe', [host, '--parent', '7']]);
+  assert.equal(clrHostFileName(kindOf({})), 'paqvilo-plugin-host.exe');
 });
 
 // @test-kind contract: Windows companion services find user installations after DOTNET_ROOT, PATH and Program Files.

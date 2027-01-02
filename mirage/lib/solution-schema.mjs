@@ -54,6 +54,9 @@ import {
   securityDefinitions,
 } from './solution-inventory.mjs';
 import {
+  connectionCascade,
+  connectionReference,
+  connectionRelationshipName,
   standardTable,
   standardRelationships,
   customIntersectSetName,
@@ -64,7 +67,7 @@ import { norm, compact } from './solution-fields.mjs';
 export { tableFields, tableColumnDefaults } from './solution-fields.mjs';
 
 /** Bump when parsed facts change shape so cached results are never reused. */
-export const SCHEMA_PARSER_ID = 'schema@37';
+export const SCHEMA_PARSER_ID = 'schema@38';
 
 // The same file can be selected under different roots. Only share facts when
 // the path relative to each root supplied the same context to the parser.
@@ -652,6 +655,8 @@ function entityFacts(node, info) {
     isActivity: bit(h('IsActivity')),
     // Document management (SharePoint document locations) enabled for the table.
     documentManagement: bit(h('IsDocumentManagementEnabled')),
+    // Connections (rows of the connection table) enabled for the table.
+    connections: bit(h('IsConnectionsEnabled')),
     // Notes (annotations) enabled for the table.
     relatedNotes: flag(h('HasRelatedNotes')),
     isIntersect: bit(h('IsIntersect')),
@@ -1955,6 +1960,7 @@ function compileSolutionSchema(scan, { lcid }) {
     relationships,
     documentRelationship('_SharePointDocuments', 'sharepointdocument'),
   );
+  addConnectionRelationships(tables, relationships);
   registerRelationshipTables(relationships, ensureTable);
   resolveTableIdentities(tables);
   resolveRelationshipDefaults(relationships, tables, diagnostics);
@@ -1983,6 +1989,7 @@ function compileSolutionSchema(scan, { lcid }) {
         publisherOptionValuePrefix: layer.solution?.publisherOptionValuePrefix,
         rootComponents: layer.solution?.rootComponents,
         processes: processesOf(layer),
+        correctedFlows: layer.correctedFlows,
         files: layer.files.length,
         documents: layer.documents.length,
       }),
@@ -2047,6 +2054,37 @@ function addStandardRelationships(scan, tables, relationships) {
       }
     }
   return count;
+}
+
+/**
+ * Connections: a table with IsConnectionsEnabled has the system relationships <table>_connections1 and
+ * <table>_connections2 to connection.record1id and connection.record2id, navigating as record1id_<table> and
+ * record2id_<table> (Learn, connection table reference); exports mostly omit them. They are added where the sources hold
+ * the connection table, for a standard table also when its sources do not say whether connections are enabled.
+ */
+function addConnectionRelationships(tables, relationships) {
+  if (!tables.connection) return;
+  for (const { logicalName, connections, connectionsFile } of Object.values(tables)) {
+    const source = connections === undefined ? connectionReference(logicalName) : connectionsFile;
+    if (!source || connections === false) continue;
+    for (const side of [1, 2]) {
+      const schemaName = `${connectionRelationshipName(logicalName)}${side}`;
+      relationships[schemaName.toLowerCase()] ??= {
+        schemaName,
+        type: 'one-to-many',
+        referencingEntity: 'connection',
+        referencedEntity: logicalName,
+        referencingAttribute: `record${side}id`,
+        referencingNavigation: `record${side}id_${logicalName}`,
+        referencedNavigation: schemaName,
+        source,
+        sources: [source],
+        cascade: connectionCascade(logicalName),
+        // A multi-table lookup: a value names its table, and a bare id names no record of this one.
+        polymorphic: true,
+      };
+    }
+  }
 }
 
 function addInferredTableRelationships(tables, relationships, config) {
@@ -2368,6 +2406,10 @@ function mergeEntityProperties(table, entity, file) {
   if (entity.documentManagement !== undefined) {
     table.documentManagement = entity.documentManagement;
     table.documentManagementFile = file;
+  }
+  if (entity.connections !== undefined) {
+    table.connections = entity.connections;
+    table.connectionsFile = file;
   }
   if (entity.relatedNotes !== undefined) {
     table.relatedNotes = entity.relatedNotes;

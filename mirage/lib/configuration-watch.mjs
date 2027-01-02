@@ -1,14 +1,24 @@
 // Whether the configuration files still say what a runtime was started with, so that status can ask for a restart. The
 // options of the command line stay as they were; the catalogue and the project file, each with its personal file,
-// are read again. Settings are compared, never reported: only the names of the changed ones leave this module.
-import { loadCatalogue, resolveMirageConfig } from '../../lense/config.mjs';
+// are read again. The settings as they act decide (started-configuration.mjs), as for a start and for Setup. Of the settings
+// as the files state them, only the names of the changed ones leave this module.
+import { loadCatalogue } from '../../lense/config.mjs';
 import { runtimeSources } from '../../lense/setup/source-profiles.mjs';
+import { extendedProfiles } from './deployment-profiles.mjs';
 import { loadProjectConfig } from './project-settings.mjs';
+import { startedDigest, startedProject, startedSite } from './started-configuration.mjs';
 
-// Settings of the launcher alone: a running runtime does not depend on them.
-const LAUNCH_ONLY = new Set(['preStart', 'startupTimeout', 'profiles', 'browser']);
+// Settings of the launcher alone: a running runtime does not depend on them. A service holds the builds it names.
+const LAUNCH_ONLY = new Set(['dotnetBuilds', 'preStart', 'startupTimeout', 'profiles', 'browser']);
 
-const comparable = (_key, value) => {
+/** A changed parent is named as well: resolved profiles keep the ones they extend where JSON does not see it. */
+const withParents = (config) => ({
+  ...config,
+  extends: Object.keys(config.profiles).map((id) => [id, extendedProfiles(config, id)]),
+});
+
+const comparable = (key, given) => {
+  const value = key === 'deploymentProfiles' && given?.profiles ? withParents(given) : given;
   if (value instanceof RegExp) return String(value);
   if (value instanceof Set) return [...value];
   if (value instanceof Map) return [...value.entries()];
@@ -21,11 +31,37 @@ function settingsOf(values) {
   return Object.fromEntries(
     Object.entries(values)
       .filter(([key, value]) => !LAUNCH_ONLY.has(key) && value !== undefined)
-      .map(([key, value]) => [key, JSON.stringify(value, comparable)]),
+      .map(([key, value]) => [key, JSON.stringify({ [key]: value }, comparable)]),
   );
 }
 
-function catalogueSettings({ args, cwd, site, selection }) {
+/** The settings of the site as its catalogue states them, by name. */
+function statedSite(catalogue, site, selection, { environment, origin, members }) {
+  const { site: entry, mirage, sourceSelection } = runtimeSources(catalogue, site, selection);
+  const profile = mirage.profiles?.[selection.startupProfileName];
+  const { preStart, startupTimeout, ...startupProfile } = profile ?? {}; // NOSONAR: launcher settings are left out
+  return settingsOf({
+    ...mirage,
+    // The resolved profile already carries the services it inherits or replaces.
+    companionServices: profile ? undefined : mirage.companionServices,
+    source: entry.sourceDir,
+    sourceProfile: sourceSelection?.name,
+    startupProfile: profile ? startupProfile : undefined,
+    environments: { environment, origin },
+    organization: members?.length ? members : undefined,
+  });
+}
+
+function statedProject(project) {
+  const { diagnostics, configFile, localFile, ...settings } = project; // NOSONAR: findings and file names are no setting
+  return settingsOf(settings);
+}
+
+// checkSources: false reads no source folder: only the configuration is compared.
+const readProject = ({ args }) => (args.project ? loadProjectConfig(args.project, { checkSources: false }) : null);
+
+function readCatalogue({ args, cwd, site }) {
+  if (!site) return null;
   const catalogue = loadCatalogue({
     config: args.config,
     repo: args.repo,
@@ -37,76 +73,46 @@ function catalogueSettings({ args, cwd, site, selection }) {
   if (!entry) throw new Error('The started site is no longer configured.');
   if (args.profile && !Object.hasOwn(entry.mirage?.profiles ?? {}, args.profile))
     throw new Error('The started profile is no longer configured.');
+  return catalogue;
+}
+
+/** `{ digest, stated }` of the files: what decides, and the settings by name in each of them. */
+function startedWith({ catalogue, project }, { site, selection }) {
+  const form = catalogue ? startedSite(catalogue, site, { project, selection }) : startedProject(project);
   return {
-    ...siteSettings(catalogue, site, args.profile, selection),
-    ...organizationSettings(catalogue, site, args.profile),
+    digest: startedDigest(form),
+    stated: [
+      ...(catalogue ? [statedSite(catalogue, site, selection, form)] : []),
+      ...(project ? [statedProject(project)] : []),
+      // The files can stay as they are while a program that the runtime holds was built again.
+      { dotnetBuilds: JSON.stringify(form.identity.companionBuilds) },
+    ],
   };
-}
-
-// A single runtime owns every portal of its shared organization. Setup and status must compare the same siblings.
-export function organizationSettings(catalogue, site, profileName) {
-  const organization = catalogue.sites[site].organization;
-  if (!organization) return {};
-  const siblings = organization.portals
-    .filter((name) => name !== site)
-    .map((name) => siteSettings(catalogue, name, profileName));
-  return settingsOf({ organization: { ...organization, siblings } });
-}
-
-function siteSettings(catalogue, name, profileName, selection) {
-  const entry = catalogue.sites[name];
-  const resolved = entry.sourceProfiles ? runtimeSources(catalogue, name, selection) : null;
-  const mirage =
-    resolved?.mirage ??
-    resolveMirageConfig(entry.mirage, {
-      analysis: entry.analysis,
-      configDir: catalogue.configDir,
-      sourceRoot: catalogue.sourceRoot,
-      ...(entry.sourceDir ? { sourceDir: entry.sourceDir } : {}),
-    });
-  const profile = profileName ? mirage.profiles?.[profileName] : undefined;
-  const { preStart, startupTimeout, ...startupProfile } = profile ?? {}; // NOSONAR: launcher settings are left out
-  return settingsOf({
-    ...mirage,
-    // The resolved profile already carries the services it inherits or replaces.
-    companionServices: profile ? undefined : mirage.companionServices,
-    source: resolved?.site.sourceDir ?? entry.sourceDir,
-    sourceProfile: resolved?.sourceSelection?.name,
-    startupProfile: profile ? startupProfile : undefined,
-  });
-}
-
-async function projectSettingsOf(args) {
-  // checkSources: false reads no source folder: only the configuration is compared.
-  const project = await loadProjectConfig(args.project, { checkSources: false });
-  const { diagnostics, configFile, localFile, ...settings } = project; // NOSONAR: findings and file names are no setting
-  return settingsOf(settings);
-}
-
-// The files a start reads, each read on its own.
-function configurationReaders({ args, cwd, site, selection }) {
-  return [
-    ...(site ? [() => catalogueSettings({ args, cwd, site, selection })] : []),
-    ...(args.project ? [() => projectSettingsOf(args)] : []),
-  ];
 }
 
 const changedNames = (before, after) =>
   [...new Set([...Object.keys(before), ...Object.keys(after)])].filter((name) => before[name] !== after[name]);
 
-async function changesSince(started) {
-  const names = new Set();
-  for (const { read, settings } of started) {
-    let now;
-    try {
-      now = await read();
-    } catch {
-      return { changed: true, loadable: false, settings: [] };
-    }
-    for (const name of changedNames(settings, now)) names.add(name);
+async function changesSince(read, started) {
+  let now;
+  try {
+    now = await read();
+  } catch {
+    return { changed: true, loadable: false, settings: [] };
   }
-  return { changed: names.size > 0, settings: [...names].sort((a, b) => a.localeCompare(b)) };
+  if (now.digest === started.digest) return { changed: false, settings: [] };
+  const names = new Set(started.stated.flatMap((settings, index) => changedNames(settings, now.stated[index])));
+  return { changed: true, settings: [...names].sort((a, b) => a.localeCompare(b)) };
 }
+
+/** A file that the start did not read, such as the catalogue of a site name without one, is null. */
+const ifReadable = async (read) => {
+  try {
+    return await read();
+  } catch {
+    return null;
+  }
+};
 
 /**
  * The check of one start: resolves to `{ changed, settings }`, and to `loadable: false` when the files can no longer be
@@ -114,23 +120,24 @@ async function changesSince(started) {
  * @param {{ args: Record<string, any>, cwd: string, site?: string|null, selection?: Record<string, any> }} options
  */
 export async function watchConfiguration({ args, cwd, site = null, selection }) {
-  const started = [];
+  // The arguments as typed at start: the command changes them later.
+  const given = { args: { ...args }, cwd, site };
   const sources = selection ?? {
-    env: args.env,
     explicitSourceProfile: args['source-profile'],
     explicitSource: args.source,
     customOrigin: Boolean(args.origin),
   };
-  // The arguments as typed at start: the command changes them later.
-  for (const read of configurationReaders({ args: { ...args }, cwd, site, selection: sources })) {
-    try {
-      started.push({ read, settings: await read() });
-    } catch {
-      /* a file this start did not read, such as a site name without a catalogue */
-    }
-  }
-  if (!started.length) return null;
+  given.selection = { ...sources, env: sources.env ?? args.env, startupProfileName: args.profile };
+  const readers = { catalogue: readCatalogue, project: readProject };
+  for (const [name, read] of Object.entries(readers)) if (!(await ifReadable(() => read(given)))) delete readers[name];
+  const read = async () =>
+    startedWith(
+      { catalogue: await readers.catalogue?.(given), project: (await readers.project?.(given)) ?? null },
+      given,
+    );
+  const started = Object.keys(readers).length ? await ifReadable(read) : null;
+  if (!started) return null;
   let pending = null;
   // Requests that arrive together share one reading of the files.
-  return () => (pending ??= changesSince(started).finally(() => (pending = null)));
+  return () => (pending ??= changesSince(read, started).finally(() => (pending = null)));
 }

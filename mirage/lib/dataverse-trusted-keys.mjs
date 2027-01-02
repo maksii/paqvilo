@@ -27,7 +27,7 @@ export function readBearer(header) {
 }
 
 /** kid -> KeyObject of a JWKS document. A document with a private key or without a usable key is refused. */
-function publicKeys(document) {
+export function publicKeys(document) {
   const keys = Array.isArray(document?.keys) ? document.keys : [];
   if (keys.some((key) => key && typeof key === 'object' && 'd' in key)) throw new Error('it holds a private key');
   const found = new Map();
@@ -40,7 +40,7 @@ function publicKeys(document) {
 }
 
 /** `{ document, time }`: the keys, and the time in the authority's tokens (null: the time of the computer). */
-async function readKeys({ keysUrl, keysFile }) {
+export async function readKeys({ keysUrl, keysFile }) {
   if (keysFile) return { document: JSON.parse(await readFile(keysFile, 'utf8')) };
   // A connection of its own: one kept from before a restart of the authority would fail. A redirect is not followed.
   const response = await new Promise((resolve, reject) => {

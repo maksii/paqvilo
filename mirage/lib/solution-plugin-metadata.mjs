@@ -87,6 +87,52 @@ function messageEvidence(step, sourceMessage, observedMessage, sdkMessages) {
   return sdkMessages[step.messageId] ? 'project-observation' : 'platform-sdk-message';
 }
 
+// `Contoso.Plugins.OrderCreate, Contoso.Plugins, Version=1.0.0.0, …`: an export writes the assembly-qualified name in a step
+// and the name alone in the plug-in type.
+function typeIdentity(typeName) {
+  const [name, assembly, ...rest] = String(typeName ?? '')
+    .split(',')
+    .map((part) => part.trim());
+  return {
+    name,
+    assembly: assembly?.toLowerCase() || null,
+    version: /Version=([^,]+)/i.exec(rest.join())?.[1] ?? null,
+  };
+}
+
+/**
+ * The registered types that the name in a step can mean. The assembly in the name counts, and its version only between
+ * assemblies of one name: an update of an assembly keeps the version of the first registration in its steps.
+ */
+function typesNamed(typeName, { types, assemblies }) {
+  const wanted = typeIdentity(typeName);
+  if (!wanted.name) return [];
+  const found = [...types.values()]
+    .filter((type) => type.name === wanted.name)
+    .filter(({ assemblyId }) => {
+      const name = assemblies.get(assemblyId)?.name.trim().toLowerCase();
+      return !wanted.assembly || !name || name === wanted.assembly;
+    });
+  const sameVersion = found.filter(
+    ({ assemblyId }) => wanted.version && assemblies.get(assemblyId)?.version === wanted.version,
+  );
+  return sameVersion.length === 1 ? sameVersion : found;
+}
+
+function ambiguousType(step, types, assemblies) {
+  const candidates = types.map((type) => {
+    const { name, version } = assemblies.get(type.assemblyId) ?? {};
+    return `${type.id} (${name ?? 'unknown assembly'}${version ? ' ' + version : ''})`;
+  });
+  return {
+    code: 'PLUGIN_STEP_TYPE_AMBIGUOUS',
+    severity: 'warning',
+    stepId: step.id,
+    sourceFile: step.sourceFile,
+    message: `The step names the plug-in type ${step.typeName}, and several registered types can be meant: ${candidates.join(', ')}. Mirage selects none of them. Export the step again with a plug-in type id that the Solution has.`,
+  };
+}
+
 /** Selected solution layer order wins, with explicit provenance and no inferred deployed state. */
 export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessLogicOwnership = {}, ...unknown } = {}) {
   assertKnownOptions('importSolutionPlugins(layers, options)', unknown, ['sdkMessages', 'businessLogicOwnership']);
@@ -102,8 +148,10 @@ export function importSolutionPlugins(layers = [], { sdkMessages = {}, businessL
   for (const layer of layers) importPluginLayer(layer, maps, diagnostics, fingerprint);
   const managed = managedRegistrations(layers);
   const steps = [...maps.steps.values()].map((exported) => {
-    const namedTypes = [...maps.types.values()].filter((item) => exported.typeName && item.name === exported.typeName);
-    const type = maps.types.get(exported.typeId) ?? (namedTypes.length === 1 ? namedTypes[0] : null);
+    const registered = maps.types.get(exported.typeId);
+    const namedTypes = registered ? [] : typesNamed(exported.typeName, maps);
+    const type = registered ?? (namedTypes.length === 1 ? namedTypes[0] : null);
+    if (namedTypes.length > 1) diagnostics.push(ambiguousType(exported, namedTypes, maps.assemblies));
     // A bare EventHandler that names no exported plug-in type of the selected layers is resolved against the organization's
     // rows (overlayRegisteredSteps: a serviceendpoint row makes it a service endpoint step, a plugintype row a plug-in step).
     // Until then it is unsupported "handler unresolved", so a missing dependency never runs as a silent pass.

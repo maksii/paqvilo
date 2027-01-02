@@ -4,8 +4,6 @@ import { assertSignal, throwIfAborted } from './start-signal.mjs';
 import {
   apiRelationships,
   applyCustomColumns,
-  keepColumnFacts,
-  keepDeactivatedKeys,
   numberAddedColumns,
   restoreApiRelationships,
 } from './dataverse-custom-columns.mjs';
@@ -25,6 +23,18 @@ import { withKeptChanges } from './kept-source-columns.mjs';
 import { sourceRecordId } from './source-record-id.mjs';
 import { hasInvalidSecretValue } from './secret-reference.mjs';
 import { untrackedEntries } from './state-tracking.mjs';
+import {
+  assertRowsHaveKey,
+  assertSameIdentity,
+  conflictsOf,
+  isNamedOnly,
+  keySource,
+  packStatements,
+  presetStatements,
+  takeStatements,
+  withNamedRelationships,
+  withStoredKey,
+} from './mapping-statements.mjs';
 import { cloneStateData, copyPlainGraph } from './state-clone.mjs';
 export { sourceRecordId };
 
@@ -292,7 +302,7 @@ export async function importSolutionData(
 export const environmentVariableLayers = ({ local, startupProfile, configured, deployments = [] }) => [
   { where: 'a local override of this state (/_sim/)', values: local },
   { where: `startup profile '${startupProfile?.name}'`, values: startupProfile?.environmentVariables },
-  { where: 'environmentVariables of the project file', values: configured },
+  { where: 'the setting environmentVariables', values: configured },
   ...deployments.map((active) => ({
     where: `deployment profile '${active?.profile}'`,
     values: active?.environmentVariables,
@@ -494,11 +504,11 @@ function applyImportedMappings({
   imported,
   dataverseSeeded,
 }) {
-  // What the metadata API wrote on the mappings replaced here. A state of an earlier version has its stamps only there.
+  // What the metadata API wrote on the mappings replaced here.
   const created = apiRelationships(result.mappings);
-  for (const logical of Object.keys(result.dataverse?.customColumns ?? {})) keepColumnFacts(result, logical);
-  keepDeactivatedKeys(result);
   for (const [name, mapping] of Object.entries(metadata.mappings)) {
+    const before = result.mappings[name] && { ...result.mappings[name] };
+    assertStateIdentity(result, name, mapping, dataverseSeeded);
     applyCurrentMapping(name, mapping, {
       resultMappings: result.mappings,
       solutionRelationships,
@@ -507,6 +517,7 @@ function applyImportedMappings({
       dataverseSeeded,
       schema: metadata.schema,
     });
+    assertRowsHaveKey(result, name, before, result.mappings[name], () => SOLUTIONS);
     // Asking for the key hands no table out (state-tracking.mjs): a start copies only the tables it changes. The web role
     // memberships are derived until one changes: an empty table would hide them (site-tables.mjs contactRoleAssignments).
     if (!Object.hasOwn(result.tables, name) && !SITE_MEMBERSHIPS.includes(name)) result.tables[name] = [];
@@ -514,24 +525,6 @@ function applyImportedMappings({
   resetRemovedMappings(result.mappings, metadata.mappings, diagnostics);
   restoreApiRelationships(result.mappings, created);
   applyWebApiFieldMetadata(result.mappings, metadata.schema, webApiTables, imported);
-}
-
-// A table that only relationships name has an empty list of sources: its entity set and key are guesses.
-const isNamedOnly = (mapping) => mapping?.metadataSources?.length === 0;
-
-/**
- * Gives a mapping that a preset declares the relationships of a table the Solutions only name, in place of the ones an
- * earlier import gave it (`solutionRelationships`). Without `named` they go. Everything else stays as declared.
- */
-function withNamedRelationships({ solutionRelationships = [], ...mapping }, named) {
-  const relationships = { ...mapping.relationships };
-  for (const navigation of solutionRelationships) delete relationships[navigation];
-  const added = copyPlainGraph(named?.relationships ?? {});
-  return {
-    ...mapping,
-    relationships: { ...relationships, ...added },
-    ...(named ? { solutionRelationships: Object.keys(added) } : {}),
-  };
 }
 
 // The mapping the Solutions give a table, with what a data pack added to the imported one before it (`existing`).
@@ -546,9 +539,45 @@ function importedMapping(existing, mapping, { seeded, schema, name }) {
   // Solution itself declares keeps the Solution's definition. A Dataverse-seeded stand-in's own fields are replaced.
   const packFields = seeded ? null : packDeclaredFields(existing.fields, schema, name);
   if (packFields) next.fields = packFields;
+  // So does the name column that a data pack declared and the Solution leaves open.
   const wasNamedOnly = isNamedOnly(existing) || isRemovedMapping(existing);
-  if (wasNamedOnly && isNamedOnly(mapping) && existing.nameColumn !== undefined) next.nameColumn = existing.nameColumn;
-  return next;
+  const isDeclaredName = !seeded && existing.nameColumnSource === undefined && mapping.nameColumn === undefined;
+  if (existing.nameColumn !== undefined && (isDeclaredName || (wasNamedOnly && isNamedOnly(mapping))))
+    next.nameColumn = existing.nameColumn;
+  const taken = takeStatements(next, packStatements(existing));
+  return taken.length && isNamedOnly(mapping) ? withNamedRelationships(next, mapping) : withStoredKey(next, existing);
+}
+
+const SOLUTIONS = 'the Solution metadata';
+// What a dataset, a preset or the project states in a mapping of the state. What an earlier import, the platform or the
+// runtime put there has another source or mark, and is none of their statements.
+function stateStatements(mapping, isStandIn) {
+  if (!mapping || mapping.userConfigured === true) return {};
+  const { solutionRelationships: _r, ...own } = mapping; // NOSONAR: the omitted member
+  const placed = packStatements(own);
+  if (
+    mapping.inferred === true ||
+    mapping.metadataSources?.length ||
+    mapping.modelDrivenSource === true ||
+    isStandIn(mapping)
+  )
+    return placed;
+  return {
+    ...placed,
+    ...(mapping.entitySetSource === undefined && { entitySet: mapping.entitySet }),
+    ...(mapping.idColumnSource === undefined && { idColumn: mapping.idColumn }),
+  };
+}
+
+// A Solution that comes after them is refused for another key or entity set, as they are in a new state, where they come
+// second.
+function assertStateIdentity(state, table, mapping, isStandIn) {
+  const stated = stateStatements(state.mappings[table], isStandIn);
+  assertSameIdentity(
+    table,
+    { mapping: stated, source: (property) => keySource(state, table, property) },
+    { mapping, source: () => SOLUTIONS },
+  );
 }
 
 function applyCurrentMapping(
@@ -569,6 +598,7 @@ function applyCurrentMapping(
   // intersect messages and metadata follow the declaration, not the order the mappings arrived in.
   for (const key of ['nameColumn', 'alternateKeys', 'recordDefaults', 'stateStatusDefaults', 'labels', 'intersect'])
     if (existing[key] === undefined && mapping[key] !== undefined) existing[key] = copyPlainGraph(mapping[key]);
+  if (existing.userConfigured !== true) takeStatements(existing, mapping);
   if (
     mapping.relationships !== undefined &&
     (existing.relationships === undefined || solutionRelationships.has(name))
@@ -613,6 +643,8 @@ function resetRemovedMappings(resultMappings, importedMappings, diagnostics) {
         idColumnInferred: !standardTable(name),
         ...(isNamedOnly(mapping) ? declaredFacts(mapping) : {}),
       };
+      takeStatements(resultMappings[name], packStatements(mapping));
+      resultMappings[name] = withStoredKey(resultMappings[name], mapping);
       diagnostics.push({
         code: 'SOLUTION_MAPPING_REMOVED',
         entity: name,
@@ -788,12 +820,18 @@ function resolveScopedPermission(permission, byId, metadata, result, resolved) {
   if (isSwitchedOff(permission)) return false;
   const rel = scopeRelationship(metadata.relationships, permission.relationshipName);
   if (!rel) return false;
-  const parent = permission.scope === 'parent' ? byId.get(id(permission.parentPermissionId)) : null;
+  const above = byId.get(id(permission.parentPermissionId));
+  const parent = permission.scope === 'parent' ? above : null;
   if (permission.scope === 'parent' && (!parent || parent.enabled === false)) return false;
   const target = parent?.entity ?? (permission.scope === 'account' ? 'account' : 'contact');
   const resolution = resolveScopedRelationship(rel, permission, target, result.mappings);
   if (!resolution) return false;
   applyPermissionResolution(permission, resolution, parent);
+  // Every scope takes the web roles of the parent permission when it has none of its own.
+  if (!permission.roles?.length && above?.enabled !== false && above?.roles?.length) {
+    permission.roles = copyPlainGraph(above.roles);
+    permission.inheritedRoles = true;
+  }
   if (!permission.roles?.length) return false;
   if (permission.enabled !== false) {
     permission.metadataSource = rel.source;
@@ -807,13 +845,8 @@ function resolveScopedPermission(permission, byId, metadata, result, resolved) {
 }
 
 function applyPermissionResolution(permission, resolution, parent) {
-  if (permission.scope === 'parent') {
-    permission.relationship = resolution.descriptor;
-    if (!permission.roles?.length) {
-      permission.roles = copyPlainGraph(parent.roles ?? []);
-      permission.inheritedRoles = true;
-    }
-  } else if (resolution.field) permission.field = resolution.field;
+  if (parent) permission.relationship = resolution.descriptor;
+  else if (resolution.field) permission.field = resolution.field;
   else permission.identityRelationship = resolution.descriptor;
 }
 
@@ -843,12 +876,15 @@ function setUnresolvedPermissionReason(permission, byId, metadata) {
     permission.disabledReason = 'The referenced parent permission is disabled or unresolved.';
   else if (!permission.roles?.length)
     permission.disabledReason =
-      'No web roles are associated with this root permission; Power Pages requires at least one web role for a table permission to take effect.';
+      (parent
+        ? `No web role is associated with this permission, nor is one available from its parent permission '${parent.name ?? parent.id}'; Power`
+        : 'No web roles are associated with this root permission; Power') +
+      ' Pages requires at least one web role for a table permission to take effect.';
   else
     permission.disabledReason = `Relationship '${rel.schemaName}' does not connect '${permission.entity}' to the required ${permission.scope === 'parent' ? 'parent permission table' : permission.scope} table.`;
 }
 
-// An earlier version wrote the guesses for a table that the Solutions only name over what the preset declares.
+// A preset saved from a state has the guesses for a table that the Solutions only name together with what a pack declared.
 const isDeclared = (mapping) =>
   Boolean(mapping) &&
   (isNamedOnly(mapping)
@@ -864,12 +900,18 @@ function withoutGuesses(mapping) {
 function presetMapping(declared, mapping) {
   if (isNamedOnly(mapping) && isDeclared(declared)) return withNamedRelationships(withoutGuesses(declared), mapping);
   const { fieldMetadata: _f, schemaComplete: _c, ...rest } = mapping; // NOSONAR: binding is excluded from the rest object or is a placeholder
-  return {
+  const result = {
     ...declared,
     ...copyPlainGraph(rest),
     relationships: { ...declared?.relationships, ...copyPlainGraph(rest.relationships) },
   };
+  takeStatements(result, declared);
+  return result;
 }
+
+// A saved preset that states another key or entity set stays as it is: it is refused when it is applied (presets.mjs).
+const takesSolution = (declared, mapping) =>
+  declared?.userConfigured !== true && !conflictsOf(presetStatements(declared), mapping).length;
 
 function applyPresetMappings(presets, mappings) {
   for (const { mappings: declared } of Object.values(presets ?? {})) {
@@ -878,6 +920,6 @@ function applyPresetMappings(presets, mappings) {
       if (mapping?.solutionRelationships && !isNamedOnly(mappings[name]))
         declared[name] = withNamedRelationships(mapping);
     for (const [name, mapping] of Object.entries(mappings))
-      if (declared[name]?.userConfigured !== true) declared[name] = presetMapping(declared[name], mapping);
+      if (takesSolution(declared[name], mapping)) declared[name] = presetMapping(declared[name], mapping);
   }
 }

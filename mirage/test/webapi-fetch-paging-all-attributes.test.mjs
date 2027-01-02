@@ -1,4 +1,4 @@
-// @test-kind observation: dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 (paqvilo-developer webapi-contract-parity): FetchXML top="abc" and top="5001", and count="1" with $count=true, answered 500 9004010A "An unexpected error occurred while processing the request"; <all-attributes/> on a table with a column list answered 403 90040101 "Attribute All Columns in table pqpcf_item is not enabled for Web Api." (observed webApiFetchAllAttributes refused); invented schema and data, not a replay case
+// @test-kind observation: dec17-portal spare-more2-a-1797640261018 and spare-more2-b-1797640448536 (paqvilo-developer webapi-contract-parity): FetchXML top="abc" and top="5001", and count="1" with $count=true, answered 500 9004010A "An unexpected error occurred while processing the request"; <all-attributes/> on a table with a column list answered 403 90040101 "Attribute All Columns in table pqpcf_item is not enabled for Web Api."; invented schema and data, not a replay case
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { startPortalSite } from './portal-webapi-site-fixture.mjs';
@@ -73,22 +73,19 @@ test('a preferred FetchXML page size preserves authored paging, totals and malfo
   assert.deepEqual(code(await read(fetch('', '<attribute>'))), [500, '9004010A']);
 });
 
-test('all-attributes reads a table with a column list as All Columns, with and without the former setting', async (t) => {
+test('all-attributes reads a table with a column list as All Columns', async (t) => {
   const allAttributes = fetch('', '<all-attributes/>');
-  for (const observed of [undefined, { webApiFetchAllAttributes: 'refused', evidence: 'invented site' }]) {
-    const read = await startPortalSite(t, {
-      settings: SETTINGS,
-      initial: state(),
-      ...(observed ? { observed } : {}),
-      name: `fetch-all-${observed ? 'attributes' : 'default'}`,
-    });
-    const refused = await read(allAttributes);
-    assert.deepEqual(code(refused), [403, '90040101']);
-    assert.equal(refused.json.error.message, 'Attribute All Columns in table x_part is not enabled for Web Api.');
-    // A query without any attribute reads All Columns as well (recorded live 2026-12-23, two runs).
-    const unnamed = await read(fetch('', ''));
-    assert.deepEqual([unnamed.status, unnamed.json.error.message], [403, refused.json.error.message]);
-    // The unlisted column is in neither answer.
-    assert.doesNotMatch(JSON.stringify([refused.json, unnamed.json]), /x_code/);
-  }
+  const read = await startPortalSite(t, {
+    settings: SETTINGS,
+    initial: state(),
+    name: 'fetch-all-default',
+  });
+  const refused = await read(allAttributes);
+  assert.deepEqual(code(refused), [403, '90040101']);
+  assert.equal(refused.json.error.message, 'Attribute All Columns in table x_part is not enabled for Web Api.');
+  // A query without any attribute reads All Columns as well (recorded live 2026-12-23, two runs).
+  const unnamed = await read(fetch('', ''));
+  assert.deepEqual([unnamed.status, unnamed.json.error.message], [403, refused.json.error.message]);
+  // The unlisted column is in neither answer.
+  assert.doesNotMatch(JSON.stringify([refused.json, unnamed.json]), /x_code/);
 });

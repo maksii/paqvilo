@@ -104,6 +104,9 @@ unrelated JSON siblings (whitespace may be reformatted). Pack DATA is authoritat
 checkpoint was removed: a startup preset (either preset mode) keeps the file's rows for every table a DATA file owns.
 Applying a preset through `/_sim/` writes the preset's rows to the file.
 
+An [isolated persona copy](persona-catalog.md#isolated-contexts-and-scenarios) follows the same rules but has no DATA
+files: what you change in it is never written to the pack.
+
 ## Private runtime and identity state
 
 `simulation` and `deep` require a private `stateFile` for transaction recovery; CLI and project startup place it under

@@ -419,8 +419,26 @@ test('flow run details show the stored error code and message of a failed run, a
   assert.match(html, /<dt>Error code<\/dt><dd><code>LocalFlowFailed<\/code><\/dd>/);
   assert.match(html, /<dt>Error message<\/dt><dd>Invented &lt;b&gt;failure&lt;\/b&gt; &amp; text\.<\/dd>/);
   assert.doesNotMatch(html, /<b>failure<\/b>/);
+  assert.doesNotMatch(html, /Failed action/);
   const succeeded = await detail(runs[1]);
   assert.doesNotMatch(succeeded, /Error code|Error message/);
+  failed.failedAction = {
+    action: 'Each/Call',
+    iteration: 'Each/Call#2',
+    type: 'Http',
+    status: 'Failed',
+    code: 'ActionFailed',
+    statusCode: 409,
+    message: 'Invented <i>refusal</i>.',
+  };
+  const named = await detail(failed);
+  safeMarkup(named);
+  assert.match(named, /<div class="ui-help">at <code>Each\/Call#2<\/code><\/div>/);
+  assert.match(named, /<dt>Failed action<\/dt><dd><code>Each\/Call#2<\/code>/);
+  assert.match(
+    named,
+    /<dt>Action error<\/dt><dd><code>ActionFailed · 409<\/code> Invented &lt;i&gt;refusal&lt;\/i&gt;\.<\/dd>/,
+  );
 });
 
 test('flows view says when the host has no flow run store', async () => {

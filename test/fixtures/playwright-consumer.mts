@@ -26,6 +26,14 @@ const acceptance = { localUrl: origin, outputDir: './evidence', flows: [] };
 
 export async function pages(context: BrowserContext, page: Page, frame: Frame) {
   await observeContext(context, { origin });
+  const sourceGuard = { file: 'web-files/widget.js', contains: /footer/ };
+  const expectedConsole = [{ message: 'Sample', evidence: 'invented', sourceGuard }];
+  await observeContext(context, { origin, expectedConsole, sourceRoots: ['portal'], strict: true });
+  await observeContext(context, {
+    origin,
+    // @ts-expect-error a guard looks for something
+    expectedConsole: [{ message: 'Sample', evidence: 'invented', sourceGuard: { file: 'web-files/widget.js' } }],
+  });
   await observeContextLifecycle(context, { origin });
   await observePageLifecycle(page, { origin });
   await observeBrowserPolicyDiagnostics(page, { origin });

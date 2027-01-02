@@ -130,6 +130,7 @@ function createWriteUnit({ store, context, targets, assertLocal }) {
 async function runHandler(endpoint, context, body, unit) {
   try {
     return await endpoint.handle({
+      storeScope: context.storeScope,
       url: context.url,
       match: context.match,
       mode: 'local',

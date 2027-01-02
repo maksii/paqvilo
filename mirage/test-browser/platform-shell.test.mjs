@@ -362,6 +362,43 @@ test('platform chrome, lazy anti-forgery token, app-bundle accessibility and Dat
   assert.deepEqual(errors, []);
 });
 
+// @test-kind observation: one recorded preform and postpreform bundle per site (standard Bootstrap 3 and enhanced Bootstrap 5, 2027-01-01 and 02) supplies Underscore 1.13.8 before content and jQuery Form's chainable enable after the footer
+for (const version of [3, 5]) {
+  const settings = [['Site/BootstrapV5Enabled', String(version === 5)]];
+  test(`content scripts can render Underscore templates during parsing (Bootstrap ${version})`, async (t) => {
+    const { app, page, errors } = await portalFixture(t, {
+      settings,
+      home: `<ul id="labels"></ul><script>
+        const render = _.template('<% _.forEach(labels, function(label) { %><li><%- label %></li><% }); %>');
+        document.getElementById('labels').innerHTML = render({ labels: ['R&D', '<Blue>'] });
+      </script>`,
+    });
+    await page.goto(app.url);
+    assert.deepEqual(errors, []);
+    assert.equal(await page.evaluate(() => window._.VERSION), '1.13.8');
+    assert.deepEqual(await page.locator('#labels li').allTextContents(), ['R&D', '<Blue>']);
+  });
+
+  test(`jQuery Form enables and disables every selected field after the footer (Bootstrap ${version})`, async (t) => {
+    const { app, page, errors } = await portalFixture(t, {
+      settings,
+      home: `<input id="label"><button id="save">Save</button><script>
+        document.addEventListener('DOMContentLoaded', () => {
+          const fields = $('#label, #save');
+          window.chained = fields.enable(false) === fields;
+        });
+      </script>`,
+    });
+    await page.goto(app.url);
+    assert.deepEqual(errors, []);
+    assert.equal(await page.evaluate(() => window.chained), true);
+    const disabled = page.locator('#label:disabled, #save:disabled');
+    assert.equal(await disabled.count(), 2);
+    await page.evaluate(() => window.jQuery('#label, #save').enable());
+    assert.equal(await disabled.count(), 0);
+  });
+}
+
 test('basic form pages run inside the WebForms form with the platform form scripts', async (t) => {
   const { app, page, errors, requests } = await portalFixture(t);
   await page.goto(`${app.url}/form/?ref=1`);

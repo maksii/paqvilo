@@ -26,7 +26,13 @@ test('preflight derives concurrent variable reads from parsed expressions rather
     assert.equal(conflict(flow(expression)), true, expression);
   assert.equal(conflict(flow("@variables('o''clock')", "o'clock")), true);
   assert.equal(conflict(flow({ nested: ["@VARIABLES( 'sum' )"] })), true);
-  assert.equal(conflict(flow("@variables('Sum')")), false, 'variable names retain case-sensitive identity');
+  assert.equal(conflict(flow("@variables('other')")), false);
+});
+
+// @test-kind observation: recorded 2026-12-31 on hosted flows, two runs (mirage/test/parity/cases/flow-definition/name-letter-case.json): variables() reads its variable in any letter case, so it conflicts with a writer of it
+test('a concurrent read of a variable in another letter case conflicts with its writer', () => {
+  assert.equal(conflict(flow("@variables('Sum')")), true);
+  assert.equal(conflict(flow("value: @{variables('SUM')}")), true);
 });
 
 test('quoted and escaped expression-looking literals do not create a variable read', () => {

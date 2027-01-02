@@ -18,6 +18,9 @@ paqvilo mirage render-sweep --site <site> --published-only --cases cases.yml --e
 paqvilo mirage inspect --source <export> --json
 ```
 
+- `liquid-inventory`, `webapi-inventory` and `query-inventory` read a `--site` with its default deployment profile and its
+  [corrections](corrections.md#see-what-applied), as a start does, and a `--portal` folder as it is. Each report says which state it
+  read. `--deployment-profile <name>` reads another profile, and `--bare` the export alone.
 - `liquid-inventory` lists Liquid constructs and diagnostics in the export (static coverage). `--include-inactive`
   also scans inactive records; `--sources` adds a per-source list (`sourceList`) with each source's tag and output
   counts. The text lists syntax errors, unknown tags and unsupported constructs first; `--summary` prints only the counts
@@ -41,7 +44,7 @@ narrow and extend that:
   unpublished website language, the rule the runtime applies. The Access Denied and Page Not Found pages stay. The
   report lists the skipped pages (`skippedUnpublished`).
 - `--cases FILE` adds declared requests, in a run of their own (`persona: cases`) on its own copy of the state.
-- `--expectations FILE` is a baseline of known failures.
+- `--expectations FILE` is a baseline of known failures and of what each page answers.
 
 Both files hold a JSON or YAML list.
 
@@ -55,9 +58,9 @@ Both files hold a JSON or YAML list.
 
 `role` takes a persona (`anonymous`, `authenticated`, `all-roles`, `configured`) or exported web role names, which a
 synthetic contact holds together with the Authenticated Users role; an unknown name stops the sweep. `expect` takes
-`status`, `contains` and `notContains` (text or a list). A case fails like a swept page does (Liquid error, 5xx,
+`status`, `contains` and `notContains` (text or a list) and `class`, one [answer class](#answer-classes) or a list. A case fails like a swept page does (Liquid error, 5xx,
 request error, local injection, JSON that does not parse) and when `expect` is not met; a 5xx status that the case
-expects is not a failure. An unmet expectation exits 1, also without `--strict`. The list of cases must not be empty.
+expects is not a failure, and neither are the failures that belong to a class it expects. An unmet expectation exits 1, also without `--strict`. The list of cases must not be empty.
 
 A response sent with a JSON type (`application/json`, `text/json` or a `+json` type) and a 2xx status must parse as
 JSON; otherwise it is an `invalid-json` failure, which `--strict` and a baseline fail on. The report names the pages
@@ -78,6 +81,12 @@ with the parser's message (`invalidJsonResponses`).
 - message: 'Value cannot be null. Parameter name: key' # no route: this Liquid error on any page
   outcome: liquid-error
 - unsupported: sitemap # an entry of the report's Liquid inventory `unsupported`
+- route: /* # every other page shows a document
+  class: document
+- route: /orders/detail/
+  persona: authenticated
+  class: needs-input # or a list
+  reason: opened from the order list with ?orderid=
 ```
 
 One entry can cover a failure that many pages share, such as an error of a header template: give a `route` with `*`,
@@ -94,7 +103,55 @@ no entry lists, and for a stale entry, one whose page no longer fails that way o
 the run's `--path`, `--limit`, `--published-only` or `--persona` selection cannot request is listed as not checked.
 A shared entry is stale when no page it names fails that way; it is not checked in a run that leaves such a page out.
 The report holds `baseline.file`, `known`, `unexpected`, `stale` and `notChecked`; `--ci` adds one line for them.
+When an entry has a `class`, the report also holds `baseline.changed`.
 A program runs the same sweep with [`renderSweep`](../../docs/public-api.md#sweeping-every-page-from-a-program).
+
+### Answer classes
+
+Each result of the sweep has one `class`, and each run counts them (`byClass`; `classes` in the summary and with `--ci`).
+The text report lists the pages that need input, with the parameters, and the pages without content. A class follows
+from facts of the answer, never from the words on a page. The first rule that fits decides:
+
+| Class            | Rule                                                                                                            |
+| ---------------- | --------------------------------------------------------------------------------------------------------------- |
+| `request-failed` | The request got no answer                                                                                       |
+| `server-error`   | Status 5xx                                                                                                      |
+| `access-denied`  | Status 401 or 403                                                                                               |
+| `not-found`      | Status 404 or 410                                                                                               |
+| `http-error`     | Another 4xx status                                                                                              |
+| `sign-in`        | A redirect that the runtime marks as its sign-in (`x-sim-route: sign-in`)                                       |
+| `redirect`       | Another redirect                                                                                                |
+| `needs-input`    | The request leaves out a parameter that the page reads, and the page then fails only for that, or shows nothing |
+| `liquid-error`   | A Liquid error, as diagnostic or in the text                                                                    |
+| `invalid-json`   | A JSON content type, and a body that does not parse                                                             |
+| `empty`          | No body, or the page's own content has only containers without text                                             |
+| `json`           | A body that is JSON: by its content type, or an HTML content type and a body that parses as an object or a list |
+| `document`       | A whole HTML document                                                                                           |
+| `fragment`       | Anything else, such as the part of a page that a script requests                                                |
+
+- The parameters of `needs-input` are those that the page's own Liquid reads by a fixed name (`request.params.orderid`,
+  `request.params['orderid']`), in its template, its copy and the templates they include, but not in the website header
+  and footer. "Fails only for that" means: every Liquid error is `Value cannot be null. Parameter name: key`, the body is
+  JSON that does not parse, or there is no content. `missingParameters` names every parameter that the page reads and the
+  request leaves out; the page may need only some of them. Declare a [case](#render-sweep-cases-and-baseline) with
+  the parameters to see the page itself.
+- The page's own content is what its template and copy render, without the website header and footer. Text, images,
+  controls, scripts and custom elements count as content. Mirage marks a page without any with the local response header
+  `x-sim-content: empty`.
+- The class adds a name. What counts as a failure, and so what `--strict` fails on, does not depend on it.
+
+An `--expectations` entry with `class` pins what a page answers. It needs a `route` (`*` allowed) and takes `query`,
+`persona` and `reason`, but no `outcome` or `message`. When several entries fit a request, the most specific decides:
+one without `*` before one with `*`, then one with `query`, then one with `persona`, then the first in the file. The
+failures that belong to the pinned class are known (Liquid errors for `liquid-error`, also for `needs-input`, and so on).
+An answer of another class exits 1 and is listed with both classes:
+
+```text
+Changed answers: 1
+  /orders/detail/ (anonymous): was needs-input, now liquid-error
+```
+
+An entry with `class` is stale when no request fits it any more.
 
 ## Filters and HTML
 
@@ -141,6 +198,11 @@ separator: in de-DE `1234.5` gives `1.234,5`, and `1.5` keeps `1,50`.
 - `base_currency` prints the symbol and the decimals of the organization's base currency in the English format,
   `€1,234.50` or `(€1,234.50)`. It ignores its argument.
 - There is no `percent` filter: the number stays as it is. Write `{{ 0.5 | format: 'P0' }}`.
+
+`url_escape` writes a space as `+` and the other special characters as `%XX`. A text that already looks exactly like its own
+output stays as it is: `%22`, `a%2Bb` and `a+b` do not change, but `%20` becomes `%2520`, because the filter writes a space
+as `+` (recorded 2026-12-31 and 2027-01-01). Not recorded: a text with an encoded and an unencoded part, and `%c3` in lower
+case; Mirage encodes both as a whole. `url_encode` was not recorded with such texts and always encodes.
 
 `group_by` and `uniq` compare as .NET `object.Equals` does: `5` and `5.0` are different values, `5.0` and `5.00` are not.
 
@@ -289,6 +351,35 @@ Inside `fetchxml` the same forms put raw text into the query. `a&b` or a quote t
 error. **A visitor can also change the query.** Add `escape` there too, or write `{{ params.q }}` directly into the
 condition.
 
+A page that sends the text percent-encoded twice and reads it with `url_decode` needs `escape` in the condition:
+`{% assign a = params.q | url_decode %}`, then `value="%{{ a | escape }}%"`. Quotes, `&`, `<`, `>`, `+` and `#` then find the
+stored text, `%` and `_` are wildcards, and an apostrophe finds nothing: `encodeURIComponent` leaves it alone, so it is
+encoded twice. Send it as `%2527` (one hosted site, 2026-12-31).
+
+**A request value in a FetchXML condition.** `value="%{{ request.params.q }}%"` is right as it stands. The site writes the value
+HTML-encoded, and the query reads it back as the typed character, in an attribute with double or single quotation marks. This
+was recorded on 2026-12-31 and 2027-01-01 in two runs, signed in and signed out, with 56 query values:
+
+| In the condition                                                                      | `?q=%22`, the text `"`, searches for                                                            |
+| ------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `{{ request.params.q }}`, also with `replace`                                         | `"`                                                                                             |
+| `{{ request.params.q \| escape }}`                                                    | `"`                                                                                             |
+| `{{ v }}` after `{% assign v = request.params.q %}`                                   | `"`                                                                                             |
+| `{{ v \| escape }}`, `{{ request.params.q \| escape \| escape }}`, or `\| xml_escape` | the text `&quot;`                                                                               |
+| `{{ request.params.q \| url_escape }}`                                                | the text `%26quot%3B`                                                                           |
+| `{{ request.params.q \| escape_once }}`                                               | nothing: the raw `"` breaks the query (in Mirage with `observed.liquidEscapeOnce: passthrough`) |
+
+- **A direct `escape` changes nothing.** The site leaves out its own encoding where a tag uses `escape`. On an assigned copy
+  `escape` encodes a second time, and the query finds only rows that hold the text `&quot;`. So write `escape` directly behind
+  the request value or not at all.
+- **Filters see the encoded text.** `{{ request.params.q | size }}` prints 6 for `"`, and 6 for `é`, which is `&#233;`.
+- **Wildcards in a visitor's value stay wildcards.** In a `like` condition `%` and `_` match other text, and `[` starts a set:
+  `brack[et` is not found with `like`, but with `eq`. `escape` does not change that. Use `eq` for an exact text.
+- **The comparison ignores accents.** `é` finds `e` too.
+- **The address is decoded once,** and `+` in it is a space. `%2522` stays the text `%22`; send a plus sign as `%2B`.
+- **A query that fails leaves its variable as it was.** The page prints the XML error, and `q.results` still holds the rows of
+  an earlier `{% fetchxml q %}`.
+
 A condition on a direct path reads the text as sent: `{% if params.q == 'a&b' %}` is true. After the `assign`, only
 `a == 'a&amp;b'` is true.
 
@@ -324,8 +415,7 @@ collection on a page.
 > **Warning.** Never pass a visitor's text to `include`, or to `format` as the culture. Never run it with `liquid`. Compare it with the names you allow, and
 > write the template name or the culture yourself.
 
-The other recorded errors do not quote the value: `Parameter count mismatch.` for `5 | minus` with a text (with
-[`liquidFilterErrors: observed`](#site-observations)), `Input string was not in a correct format.` for `5 | take` with a text.
+The other recorded errors do not quote the value: `Parameter count mismatch.` for `5 | minus` with a text, `Input string was not in a correct format.` for `5 | take` with a text.
 A date filter names a wrong date before a wrong number, `has_role` on anything but the user is an error, and
 `base64_decode` hands on a text that is no base64.
 
@@ -381,8 +471,7 @@ bytes) and sends nothing.
 `Cache-Control: no-cache, no-store, must-revalidate` (recorded, two runs). It is the same for a set, a row and a selected
 column, for a signed-in and an anonymous visitor, for a table that is enabled or not, and for a name that is no table.
 A [server logic](operations.md#calls-that-a-hosted-site-refuses) address answers them the same way (recorded, two runs).
-`$metadata`, `EntityDefinitions`, cloud flow, file and AI addresses under `/_api` were not recorded: they answer 406 unless
-[`observed.webApiReadResponse`](../../docs/configuration.md) is `local`.
+`$metadata`, `EntityDefinitions`, cloud flow, file and AI addresses under `/_api` were not recorded: they answer 406 too.
 
 A `GET` that is refused answers JSON, whatever its `Accept` header (recorded, two runs):
 
@@ -402,29 +491,34 @@ The diagnostics list shows `PAGE_QUERY_REQUEST_VALIDATION` or `PAGE_PATH_REQUEST
 Set these in the site's [`observed`](../../docs/configuration.md#observed-platform-behaviour) block. Omitting a setting keeps the
 default.
 
-| Setting                         | Default          | Values and behaviour                                                                                                                                                                                                                                                                           |
-| ------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `liquidEscapeOnce`              | `dotliquid`      | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                                       |
-| `liquidStripHtmlScriptText`     | `remove`         | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                                             |
-| `liquidDecimalStringMultiply`   | `convert`        | String inputs, including string site settings, are converted before multiplying by a decimal; `dotliquid` keeps the public reference                                                                                                                                                           |
-| `liquidTimesDispatch`           | `observed`       | Captured `times` errors for an integer input with a string operand and for string-array inputs; a decimal input converts a numeric string operand; `dotliquid` keeps the public reference                                                                                                      |
-| `liquidFilterErrors`            | `observed`       | Captured overload, array batch/order and arithmetic error messages; floating-point division by zero keeps its numeric type. The page prints the short text of the site, and the finding names the filter and the reason                                                                        |
-| `liquidFilterRegistration`      | `observed`       | Captured filter registration: no `sort_natural`, and `slice` names its missing parameter; unknown filters still pass through                                                                                                                                                                   |
-| `liquidHtmlVoidSerialization`   | `html`           | Parser-based void-element serialization for sanitized HTML and generated line breaks                                                                                                                                                                                                           |
-| `liquidHtmlSafeInput`           | `excluded`       | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                                             |
-| `liquidPathAndQueryFragment`    | `query`          | Captured fragment handling by `path_and_query`; `uri` keeps the fragment as the public reference does                                                                                                                                                                                          |
-| `liquidRelativeQueryResolution` | `root`           | Relative `add_query`/`remove_query` paths resolve from the site root and drop their fragment; `preserve` keeps the path text and the fragment                                                                                                                                                  |
-| `liquidRuntimeCompatibility`    | `dotliquid`      | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions                                                            |
-| `liquidObjectCompatibility`     | `dotliquid`      | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                                            |
-| `liquidServiceTags`             | `observed`       | Captured errors or empty output for absent form, list, view and server-logic records and unavailable search, and the chart tag's markup (its data service: [charts](#charts)); no successful service execution. `COMPONENT_NOT_EXPORTED` names the list, view or advanced form that is missing |
-| `liquidMissingData`             | `diagnostic`     | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                                |
-| `liquidEditableMetadata`        | `minimal`        | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`)                 |
-| `redirect301`                   | `temporary`      | Redirect records configured as 301 answer 302; canonical slash redirects and other codes are unchanged. `configured` answers the configured code                                                                                                                                               |
-| `webTemplateResponseNewline`    | `crlf`           | No-header web template responses (including text and JSON) end with an appended CRLF; `none` leaves it out                                                                                                                                                                                     |
-| `webFileMimeCharset`            | `source`         | Web files keep the attachment MIME type without an added UTF-8 charset; `utf8` adds it                                                                                                                                                                                                         |
-| `siteMarkerRedirect`            | `null-reference` | Redirect records that name only a site marker answer 500 (a URL or page target still wins). The finding `REDIRECT_SITE_MARKER_NULL_REFERENCE` names the redirect and the page of the marker: give the record that page or a URL. `resolve` follows the marker                                  |
-| `pageErrorPresentation`         | `generic-error`  | The error page of the site, see [error pages](#error-pages); `diagnostic` prints the reason on the page                                                                                                                                                                                        |
-| `customErrors`                  | `enabled`        | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                                           |
+| Setting                      | Default      | Values and behaviour                                                                                                                                                                                                                                                           |
+| ---------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `liquidEscapeOnce`           | `dotliquid`  | `passthrough`: `escape_once` returns its input unchanged                                                                                                                                                                                                                       |
+| `liquidStripHtmlScriptText`  | `remove`     | `preserve`: `strip_html` keeps script element text                                                                                                                                                                                                                             |
+| `liquidHtmlSafeInput`        | `excluded`   | `observed`: sanitized `input` elements keep `type`, `value` and `disabled`; executable attributes and unsafe schemes stay excluded                                                                                                                                             |
+| `liquidRuntimeCompatibility` | `dotliquid`  | `observed`: string-array bounds errors, blank comparison and assignment, nil string-filter input, unsupported increment/decrement and for/else, parenthesized conditions, multiline parse errors, request-entry lookup restrictions                                            |
+| `liquidObjectCompatibility`  | `dotliquid`  | `observed`: captured object member visibility and drop types; identity data and dynamic backend metadata errors are not synthesized                                                                                                                                            |
+| `liquidMissingData`          | `diagnostic` | `empty`: captured empty FetchXML and nil entity for an unmapped root table; known-table query, permission, linked-table and infrastructure failures stay intact                                                                                                                |
+| `liquidEditableMetadata`     | `minimal`    | `observed`: source-derived CMS metadata URLs for the current page with the captured working flag; no authoring endpoints. Without the setting the metadata still renders for a signed-in user whose web role is on an exported website access permission (`adx_websiteaccess`) |
+| `webFileMimeCharset`         | `source`     | `utf8` (default with a declared Standard data model): every type gets a UTF-8 charset. `source`: web files keep the attachment MIME type; only a stylesheet gets the charset                                                                                                   |
+| `webFileLastModified`        | `none`       | `content` (default with a declared Standard data model): web files have a `Last-Modified`, and `If-Modified-Since` can answer 304. `none`: neither. See [conditional requests](http-headers.md#last-modified-and-conditional-requests)                                         |
+| `customErrors`               | `enabled`    | `disabled`: the error page's `RTGE01` server log entry names the exception (admin center **Disable custom errors**); see [error pages](#error-pages)                                                                                                                           |
+
+Mirage answers as the recorded sites do in these cases, without a setting:
+
+- **Numbers.** `times` converts a text, also a site setting, that it multiplies by a decimal, and a text that multiplies a
+  decimal. A filter with a wrong number, text or list prints the short text of the site; the finding names the filter and
+  the reason. A decimal divided by zero stays a number.
+- **Filters.** There is no `sort_natural`: as with any unknown filter, its input comes back unchanged. Use `sort`.
+- **HTML.** `html_safe_escape`, `newline_to_br` and `text_to_html` write `<br>` and `<img …>` without a slash.
+- **Addresses.** `add_query` and `remove_query` resolve a relative path from the site root and drop its fragment.
+  `path_and_query` adds the fragment to a query that is present.
+- **Missing records.** A list or an advanced form that the export does not have prints a Liquid error, a view and a basic
+  form print nothing, and server logic has the status 404. `COMPONENT_NOT_EXPORTED` names the missing component.
+- **Redirect records.** A record of 301 answers 302; other codes and the redirect to the trailing slash stay. A record
+  that names only a site marker answers 500. The finding `REDIRECT_SITE_MARKER_NULL_REFERENCE` names the redirect and the
+  page of the marker: give the record that page or a URL.
+- **Line end.** A page from a web template without the header and footer of the site ends with a CRLF, also text and JSON.
 
 ## Configuration records
 
@@ -442,7 +536,8 @@ default.
   root, a script hiding `body > section.page_section` (it gets the page nonce like other platform scripts), the
   `pages-native-container` with `pages-search-summary` and its two raw attributes (`show-search-suggestions` false,
   `enable-streaming` true), and an empty `#searchErrorMessage`; there is no page heading, page copy or server form.
-  No local script defines `pages-search-summary`, so the summary control stays empty locally.
+  No local script defines `pages-search-summary`, so the summary control stays empty locally. On the standard data model
+  `Search.aspx` is [the keyword search page](#the-search-page).
   On the standard data model an unimplemented `.aspx` layout produces `REWRITE_LAYOUT_UNSUPPORTED` and falls back to
   page copy, and `Page.aspx` and `Listing.aspx` render their layouts; only the enhanced model was captured.
   The breadcrumb above a rewrite layout's title is the portal's own control, not the site's Breadcrumbs web template:
@@ -642,7 +737,8 @@ access permissions](https://learn.microsoft.com/en-us/power-pages/security/websi
   published and not internal (both added to the view's FetchXML); a missing `isinternal` counts as not internal.
 - Web pages are not filtered by table permissions: a page result needs the visitor to pass the page's web page access
   control rules and its ancestors', as a request for the page does, so a Restrict Read page is found only by its
-  roles. A hosted site found web pages for anonymous visitors without an `adx_webpage` table permission.
+  roles. A hosted site found web pages for anonymous visitors without an `adx_webpage` table permission. A site with the
+  enhanced data model needs no view for them: its pages are searched by title and page copy.
 - A web page in a non-visible publishing state is left out for a visitor who cannot preview unpublished content (its
   default-language content page's state decides, as page access reads it), and Dataverse search reports
   `PORTAL_SEARCH_UNPUBLISHED_PAGES_EXCLUDED`. A hosted site with Dataverse search lists such pages, with their title
@@ -747,20 +843,76 @@ access permissions](https://learn.microsoft.com/en-us/power-pages/security/websi
   [Search within knowledge article attachment content](https://learn.microsoft.com/en-us/power-pages/configure/search/file-attachment)
   says they are not searchable, although the overview says otherwise.
 - The default local page supports readable record-type counts and filters with `Search/FacetedView` and
-  `Search/RecordTypeFacetsEntities`. Modified date, product and rating facets remain unsupported. The Liquid
+  `Search/RecordTypeFacetsEntities`. It has no modified date, product and rating facets. The Liquid
   `searchindex` results contain no facets.
 - With no indexed table, or Dataverse search off for the organization (`isexternalsearchindexenabled` or the platform setting
   `IsExternalSearchIndexEnabled` false), search
-  returns no results and `PORTAL_SEARCH_UNAVAILABLE`; by default it renders the observed Liquid error
-  (`liquidServiceTags: observed`). An export that selects legacy search (`Search/EnableDataverseSearch` false) still searches local data when
+  prints the Liquid error of the recorded site, with the finding `PORTAL_SEARCH_UNAVAILABLE`. An export that selects legacy search (`Search/EnableDataverseSearch` false) still searches local data when
   the organization's index is off, because the local scan needs no index; with live data or live pages it does not.
   When the export has no `/search/` page, the default local page keeps the selected language, query and record type
   while paging. See [local portal routes](operations.md#local-portal-routes).
 
+### The search page
+
+A page whose page template rewrites to `~/Pages/Search.aspx` has one of two contents. The site setting
+`Search/EnableGenerativeAI` with the value `false` gives `keyword`. Else `observed.searchPage` names the content; without
+it, a site with the standard data model has `keyword` and a site with the enhanced data model has `summary`.
+
+What follows was recorded on 2027-01-01 and 02, in two runs, on a hosted standard Bootstrap 3 site and on an enhanced
+Bootstrap 5 site, unless it says otherwise.
+
+- **`keyword`.** The breadcrumb, the page title and an empty `#searchErrorMessage`, inside the server form and without the
+  page copy. The site's own web template `Faceted Search - Main Template` comes before `<!DOCTYPE html>`. The page script
+  moves it behind the error message, posts the query to `/_services/search/<website id>` and fills the site's Handlebars
+  templates with the answer. With `Search/FacetedView` false, or without that web template, the server draws the result
+  list in the page and no search request is sent. Found results in that list were recorded on the enhanced site, page 1
+  only.
+- **`summary`.** The control of search with generative AI. It stays empty locally.
+
+Both sites answer these requests to the search service alike:
+
+| Request                                      | Answer                                                                                |
+| -------------------------------------------- | ------------------------------------------------------------------------------------- |
+| without the page token                       | 500, the platform's error page                                                        |
+| with `Search/Enabled` false                  | 400, `Keyword search is disabled on site.`                                            |
+| without a query                              | 200, no results and the number 0 as `itemCount`                                       |
+| Dataverse search is off for the organization | 200, `There were no exact matches. Make sure search is enabled for this environment.` |
+
+The suggestion service of both sites, a POST to `/_services/search/suggestion/<id>` with the page token, answers 200 with
+no suggestions and the text `Auto suggest is disabled on site.`, and so does Mirage. No site with suggestions switched on
+was recorded.
+
+[Progressive search counts](https://learn.microsoft.com/power-pages/configure/search/progressive)
+(`Search/EnableProgressiveSearchCounts`) are not simulated: the documentation describes the page, not the service's answer.
+
+A query on an **enhanced** site:
+
+- The search finds the web pages of the site by title and page copy, although the data model has no `adx_webpage` table to
+  have a `Portal Search` view. The access rules of each page and its publishing state decide as described above. Pages that
+  the visitor may not find count nowhere.
+- A page is indexed twice, as the root page and as its content page. The service reads results until it has one more than
+  the page of results ends with. Until they run out, `itemCount` is the count of the index, then the count of the results
+  read: for 13 pages it is `"26"` in 3 pages on page 1, and `"13"` in 2 pages from page 2.
+- There are two facets, the record type (`Site Components` for web pages) and the modified date. Their counts are those of
+  the index, on every page. A selected record type or rating does not narrow web pages, and a sort option has no effect. A
+  selected period narrows the results by the modified date, as
+  [Faceted search](https://learn.microsoft.com/en-us/power-pages/configure/search/faceted) describes; this was not recorded.
+  An export rarely holds the modified date of a page. Such a page counts under "All" only.
+
+A query on a **standard** site failed on the recorded site, so its answer stays local: the keys are those that the
+platform's page script reads, `itemCount` is the number of results, and the record type is the only facet. Another facet
+answers 501 `PORTAL_SEARCH_FACET_UNSUPPORTED`. Without a `Search/Query` setting the standard main template sends `@(Query)`,
+which has no place for the visitor's words. The enhanced site finds the same results with it. On a standard site Mirage also
+searches the words, and reports `PORTAL_SEARCH_QUERY_SETTING_MISSING`.
+
+The order of the results is local on both. The page script reads the part of Handlebars that the standard templates use
+(values, `if`, `unless`, `each`, `with`, `else`, `../`, `ifvalue` and `stringFormat`); another helper is an error in the
+browser console.
+
 ## Charts
 
 `{% chart id: '<chart id>' viewid: '<view id>' %}` writes the platform's chart
-markup (unless `liquidServiceTags` is `dotliquid`), a `div.crm-chart` naming the chart, the view, the language and the chart service. The platform chart script
+markup, a `div.crm-chart` naming the chart, the view, the language and the chart service. The platform chart script
 (on a page whose captured platform shell loads it) draws it from
 `GET /_services/visualizations/get-chart-builder?chartId=&viewId=`, which Mirage answers from the exported system
 chart (`Entities/<table>/Visualizations/`) and view (`mirage/lib/portal-chart-builder.mjs`), with the keys of the hosted
@@ -787,8 +939,7 @@ answer:
 
 ## Error pages
 
-Every HTTP 500 server exception of a GET page request answers the page that the recorded sites returned for each one
-(`pageErrorPresentation: generic-error`, the default). The page names no reason. Read it in the findings (`/_sim/`); the
+Every HTTP 500 server exception of a GET page request answers the page that the recorded sites returned for each one. The page names no reason. Read it in the findings (`/_sim/`); the
 response header `x-sim-error-code` has the code of the finding. These exceptions are: a rewrite layout or route handler
 failure, a refused page address, a site-marker redirect's null
 reference, the legacy CMS file browser and a failed page render. The page has the generic title and a dialog with the
@@ -801,9 +952,8 @@ telemetry scripts and stylesheet are not produced. An exported `Portal Generic E
 the same dialog, after the same server log: Mirage chooses the localized snippet, honors its Text or HTML type and skips
 Liquid. The hosted site observed had no such snippet, so its place in the dialog is inferred; another hosted site showed
 the snippet with `Error ID: [<id>]`, date and portal ID lines, which the newer dialog replaces. Other methods, statuses
-and API responses retain their normal response; with `pageErrorPresentation: diagnostic` the page of
-the simulator names the exception. One page has the error page of the site also then: a page whose form reads a table over
-[the limit of joins](dataverse-parity.md#joins-that-permissions-add). [Power
+and API responses retain their normal response. One page has the error page of the site for every method: a page whose form
+reads a table over [the limit of joins](dataverse-parity.md#joins-that-permissions-add). [Power
 Pages error log](https://learn.microsoft.com/en-us/power-pages/admin/view-portal-error-log).
 
 ## Golden-liquid conformance

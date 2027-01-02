@@ -196,6 +196,18 @@ test('an empty linked project file says what it lacks', async (t) => {
   assert.match(findings.find((item) => item.code === 'project-invalid').message, /version/);
 });
 
+test('a linked project file with the removed catalogue key says which key to use', async (t) => {
+  const { directory } = await workspace(t, {
+    'paqvilo.config.yml': CATALOGUE,
+    'api.yml': `${API}catalogue: ./paqvilo.config.yml\n`,
+  });
+  const { findings } = await new SetupStore({ directory, processEnv: {} }).snapshot();
+  assert.equal(
+    findings.find((item) => item.code === 'project-invalid').message,
+    "The project key 'catalogue' in api.yml was removed: rename it to 'extends' and keep its value. Setup neither shows nor edits the file until then.",
+  );
+});
+
 async function linkedEnv(t, target) {
   const work = await workspace(t, {
     'shared.env': 'PAQVILO_SITE=api\n',

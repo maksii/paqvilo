@@ -1,3 +1,15 @@
+/** Names that are no settings any more: Mirage always answers as the recorded sites do. Stating one is an error. */
+export const REMOVED_SETTINGS = new Set(
+  `azureFileResponse dataverseExpandLimit fetchAllWithoutFilter liquidDecimalStringMultiply liquidFetchErrorMessage
+  liquidFetchExecution liquidFetchTop liquidFilterErrors liquidFilterRegistration liquidHtmlVoidSerialization
+  liquidPathAndQueryFragment liquidRelativeQueryResolution liquidServiceTags liquidTimesDispatch modalFormShell
+  modalFormWebsite pageErrorPresentation portalFetchTextInequality portalFetchXmlAuthoring powerPagesFlowTriggerSchema
+  redirect301 serverLogicResponse siteMarkerRedirect webApiApply webApiCountSegment webApiDateParsing
+  webApiErrorDetails webApiFetchAllAttributes webApiFetchNameAttributes webApiFieldListCase webApiFileDownload
+  webApiInvalidDate webApiMutationPermissionText webApiNavigationListing webApiReadResponse webApiReferenceErrors
+  webApiWriteHeaders webTemplateResponseNewline`.split(/\s+/),
+);
+
 /** Observed values that are a choice between documented behaviours. */
 export const OBSERVED_CHOICES = {
   formSubmissionErrorMarkup: ['inline', 'paragraph'],
@@ -5,36 +17,18 @@ export const OBSERVED_CHOICES = {
   // failures of Dataverse only.
   webApiInnerError: ['all-errors', 'dataverse-errors'],
   webApiUpdatePermissionQuery: ['native-classic'],
-  // Accepted without effect (lib/observed-settings.mjs WITHOUT_EFFECT), as each choice below that says so.
-  webApiMutationPermissionText: ['table'],
   // Defaults first: the text of every hosted capture (the demo site, hosted session F1) and the cdscode F1 sent.
   webApiCdsErrorMessage: ['Common Data Service error occurred.', 'CDS error occurred.'],
   webApiCdsErrorCode: ['cdscode', 'innererror'],
   webApiAntiForgery: ['cookie-mismatch-403', 'decryption-401'],
-  webApiReferenceErrors: ['dataverse', 'unexpected'],
-  webApiInvalidDate: ['invalid-format', 'crm-minimum'],
-  // Accepted without effect.
-  webApiDateParsing: ['iso', 'month-first'],
-  // Stable reader exception/message wrappers differ by site; generated CLR stacks are not reproduced.
-  webApiErrorDetails: ['diagnostic', 'odata-wrapper'],
   webApiCollectionUnlink: ['navigation', 'lookup'],
   // The code component host's EntityDefinitions read: refused (every recording since 2026-12-17) or answered (2026-11-26).
   webApiEntityDefinitions: ['refused', 'answered'],
-  // The portal's gateway: by default as three recorded sites answer ("ignored", "portal-empty-204", "jsonnet-indented");
-  // "local" is the answer of a Dataverse Web API without that gateway.
-  webApiWriteHeaders: ['local', 'ignored'],
-  webApiWriteResponse: ['local', 'portal-classic', 'portal-empty-204'],
-  webApiReadResponse: ['local', 'jsonnet-indented'],
-  // The server logic response envelope: Mirage's documented one, or the hosted site's (server.mjs hostedServerLogicCall).
-  serverLogicResponse: ['local', 'hosted'],
-  azureFileResponse: ['local', 'hosted'],
-  webApiFileDownload: ['local', 'portal-range'],
+  webApiWriteResponse: ['portal-classic', 'portal-empty-204'],
   // GET routes below an entity: "refused" (hosted session F1: /<column> and navigations to another table answer 403 All
   // Columns, a collection navigation to the same table names itself; lib/webapi-handler.mjs assertMemberRead) or
   // "served" (the former local model).
   webApiMemberReads: ['refused', 'served'],
-  // Accepted without effect.
-  webApiCountSegment: ['count', 'select-error'],
   webApiRequestBody: ['strict', 'portal-classic'],
   anonymousDataAccess: ['allowed', 'blocked'],
   // A permission below an inactive parent permission: by default its rights reach only what was recorded. "closed" keeps
@@ -43,34 +37,26 @@ export const OBSERVED_CHOICES = {
   tablePermissionParentWithoutRelationship: ['unfiltered-collections'],
   tablePermissionQueryPipeline: ['row-filtered', 'native-classic'],
   portalFetchLookupDisplayProjection: ['omit-scalars'],
-  portalFetchTextInequality: ['include-explicit-null'],
   webApiFetchXmlLinkTypes: ['dataverse', 'portal-classic'],
   liquidFetchXmlLinkTypes: ['dataverse', 'portal-classic'],
-  fetchAllWithoutFilter: ['modeled', 'sql-error'],
   fetchLinkBudgetError: ['documented', 'reported-counts'],
   odataPermissionQueryPipeline: ['modeled', 'native-classic'],
   odataSameTableParentAnchor: ['shared-root'],
-  // A native-classic scalar OData read under a Global grant: "unbound" (default: the read is unfiltered and the user's
-  // other grants are not bound) or "nested-lookup-error" (the user's Parent paths of the table are still bound, so one
-  // of more than two scalar lookups answers 501 0x8006088a; lib/odata-permission-query.mjs).
+  // A portal Web API list under a Global Read grant: "unbound" (default: the read is unfiltered and the length of the
+  // user's Parent paths does not matter) or "nested-lookup-error" (such a path of four or more lookups, the contact lookup
+  // of a Contact permission included, still answers 501 0x8006088a; lib/odata-permission-query.mjs). Without a Global grant
+  // the length of the path decides, and the setting has no effect.
   odataGlobalGrantParentPaths: ['unbound', 'nested-lookup-error'],
-  liquidFetchExecution: ['eager', 'lazy-query-drop'],
-  liquidFetchTop: ['drop-valid'],
-  // The portal object model's authoring conversion of Liquid and Web API FetchXML (lib/portal-fetchxml.mjs).
-  portalFetchXmlAuthoring: ['local', 'portal-classic'],
   // eq-userid, ne-userid, eq-businessid and ne-businessid of portal FetchXML evaluate against the site's application user.
   portalFetchIdentityOperators: ['application-user'],
   liquidFetchRights: ['read-only', 'native-classic'],
-  liquidFetchErrorMessage: ['diagnostic', 'target-invocation'],
   // The environment's SharePoint integration: on with the sharepointDocuments storage route, or "off" as hosted session F7
   // recorded it (lib/sharepoint-document-table.mjs).
   sharePointIntegration: ['storage', 'off'],
-  // Some deployments return 302 for an explicitly configured 301 redirect record.
-  // Other status values are outside this observation and keep their source behavior.
-  redirect301: ['configured', 'temporary'],
-  webTemplateResponseNewline: ['none', 'crlf'],
+  // The default of these two follows the data model of the portal (lib/platform-facts.mjs).
   webFileMimeCharset: ['utf8', 'source'],
-  siteMarkerRedirect: ['resolve', 'null-reference'],
+  // Last-Modified of a web file and what answers 304 with it.
+  webFileLastModified: ['none', 'content'],
   nativeFormTransport: ['json', 'postback'],
   // Native number boxes of a page culture other than the captured en-US and de-DE: "captured" (default: invariant
   // numbers, FORM_NUMBER_CULTURE_UNCAPTURED) or "locale-data" (the culture's marks from the locale data, uncaptured).
@@ -88,45 +74,28 @@ export const OBSERVED_CHOICES = {
   // it) or "fixed-day" (24 hours whatever the cookie lifetime; hosted session F4 AUTH-06h held an admission at least
   // 59 minutes with a 6-minute cookie; lib/external-login.mjs admissionSessionLifetime).
   privateSiteAdmissionLifetime: ['application-cookie', 'fixed-day'],
-  // A Power Pages cloud flow trigger's declared schema: "enforced" (Mirage's default: input the schema refuses fails the run
-  // with InvalidRequest and reports FLOW_TRIGGER_SCHEMA_ENFORCED) or "not-enforced" (hosted session F8: the flow runs with
-  // what was sent; lib/flow-runtime.mjs validateTriggerInput).
-  powerPagesFlowTriggerSchema: ['enforced', 'not-enforced'],
   // List OData feeds: "removed" (the platform default since June 2026, LIST_ODATA_FEED_REMOVED:
   // /_odata/<feed> answers the Page Not Found page) or "served" (a site observed still serving them).
   listODataFeeds: ['removed', 'served'],
   modalLoadOrdering: ['ready', 'immediate'],
-  // Accepted without effect.
-  modalFormShell: ['signed-in-zero-website', 'signed-in-exported-or-zero-website'],
-  // Accepted without effect.
-  modalFormWebsite: ['exported-or-zero', 'any-segment'],
   // Web API FetchXML join keys (link-entity from/to): "structural" (default: they need no Webapi/<table>/fields listing,
   // as on the native-classic lane; lib/webapi-policy.mjs webApiFetchPolicy) or "listed" (they are checked as columns).
   webApiFetchJoinFields: ['listed', 'structural'],
-  // Accepted without effect.
-  webApiFetchNameAttributes: ['checked', 'ignored'],
   // A portal Create (Web API or form) whose row leaves a Parent-scope grant's lookup empty: by default the grant admits it
   // in the recorded cases (lib/data.mjs unboundParentCreate), "global-chain" at any level below a Global root but under no
   // other active root, and "parent-required" never.
   parentScopeUnboundCreate: ['parent-required', 'global-chain'],
   // A portal Create whose row leaves a Contact-scope grant's contact lookup empty: by default the grant admits the recorded
-  // cases only (RECORDED_UNBOUND_CREATES in lib/data.mjs), "admit" each portal create of a signed-in visitor and
-  // "contact-required" none.
-  contactScopeUnboundCreate: ['contact-required', 'admit'],
+  // cases only (RECORDED_UNBOUND_CREATES in lib/data.mjs), "admit" each portal create of a signed-in visitor.
+  contactScopeUnboundCreate: ['admit'],
   // A portal Web API OData collection read of a table with a read grant whose Parent-scope chain passes a many-to-many
   // relationship: "unexpected-error" answers 400 0x80040216 (lib/webapi-handler.mjs assertChainQueryable); by default
   // the chain is evaluated.
   webApiManyToManyParentChain: ['unexpected-error'],
-  webApiNavigationListing: ['local', 'by-name'],
   webApiPagingCursor: ['keyset'],
   // A Global read without $top or $filter paged by Prefer odata.maxpagesize (dec17-portal spare runs); by default the
   // preference is ignored there, as the code component host's Global read of pcf-parity summary-F answered every row.
   webApiGlobalPaging: ['maxpagesize'],
-  webApiApply: ['local', 'rows-only'],
-  // The Web API field listing matches the navigation of a $ref exactly too; a body property always (dataverse-parity.md).
-  webApiFieldListCase: ['local', 'exact'],
-  // Accepted without effect.
-  webApiFetchAllAttributes: ['refused'],
   // An empty rich text column's hidden value input: "absent" (default: no value attribute, kept empty after load, as
   // hosted RichTextEditorControls rendered it; lib/platform.mjs richTextHiddenValue, lib/richtext-client.mjs) or
   // "json-string" (value="&quot;&quot;", the editor's HTML as a JSON string).
@@ -138,6 +107,9 @@ export const OBSERVED_CHOICES = {
   // the order, as a live Contact form ActionCards subgrid showed) or "ignored" (the headers sort server-side like any
   // other column, as two hosted basic-form subgrids carrying the flag did; lib/native-services.mjs buildLayout).
   gridDisableSorting: ['honoured', 'ignored'],
+  // Bootstrap 3 page control lists without Grid/MobileView/EnableHorizontalScroll. The same list can have a different
+  // data-mobile-view-enabled flag in two environments (recorded 2027-01-02).
+  pageControlListMobileView: ['scroll', 'fold'],
   // Hosting-platform folders (/scripts, /css, /content, /xrm-adx, /js, /areas, /bin) of a request path: "host-answers"
   // (default: the host's 301/403/404 answers before any portal page, as hosted sites answered them;
   // lib/host-directories.mjs) or "portal" (the site answers them as any path).
@@ -154,7 +126,6 @@ export const OBSERVED_CHOICES = {
   dataverseErrorStacks: ['diagnostic', 'response-template'],
   dataverseBulkTargetType: ['inferred', 'required'],
   dataverseChoiceCursor: ['value', 'label'],
-  dataverseExpandLimit: ['root', 'joined'],
   // Which Bootstrap stylesheet the layout links: the platform's own (platformBootstrapPath) or the
   // site's bootstrap.min.css web file (read by lib/liquid.mjs; default from the export).
   bootstrapStylesheet: ['platform', 'web-file'],
@@ -173,12 +144,6 @@ export const OBSERVED_CHOICES = {
   // or "exempt" (the site was observed exposing every column for such a table).
   webApiWildcard: ['enforced', 'exempt'],
   webApiLookupFields: ['explicit-wire', 'logical-aliases'],
-  // A site's Liquid math adapter may convert string inputs before decimal multiplication.
-  // The pinned DotLiquid contract remains the default.
-  liquidDecimalStringMultiply: ['dotliquid', 'convert'],
-  liquidTimesDispatch: ['dotliquid', 'observed'],
-  liquidFilterErrors: ['dotliquid', 'observed'],
-  liquidServiceTags: ['dotliquid', 'observed'],
   // Records output only; an empty response does not establish the native integration's admin state.
   powerBiOutput: ['empty', 'placeholder'],
   // Generative AI for site users (Copilot hub governance at tenant, environment or site level; Power Platform admin,
@@ -188,6 +153,10 @@ export const OBSERVED_CHOICES = {
   // who cannot preview unpublished content) or "listed" (hosted session F3 PAGE-04f: a hosted site with Dataverse search
   // lists them to every visitor; lib/portal-search.mjs).
   searchUnpublishedPages: ['excluded', 'listed'],
+  // The content of ~/Pages/Search.aspx: "keyword" (the site's Faceted Search templates) or "summary" (the control of
+  // search with generative AI). Two hosted sites with the standard data model differ and the switch is not in an export;
+  // unset, the data model decides (lib/platform-manifest.mjs searchPageContent).
+  searchPage: ['keyword', 'summary'],
   // entities.knowledgearticle with KnowledgeManagement/ContentAccessLevel/Enabled: "filtered" (Mirage's default: only an
   // article that shares a content access level with the visitor) or "unfiltered" (hosted session F3 AUTH-07c: an enhanced
   // site returns every article through entities; lib/liquid.mjs).
@@ -197,18 +166,13 @@ export const OBSERVED_CHOICES = {
   // a column saved by the classic rollup designer: state 0, 0 or null, _date its last mass calculation or null).
   rollupCreateState: ['calculated', 'not-calculated'],
   liquidObjectCompatibility: ['dotliquid', 'observed'],
-  liquidHtmlVoidSerialization: ['dotliquid', 'html'],
   liquidHtmlSafeInput: ['excluded', 'observed'],
-  liquidPathAndQueryFragment: ['uri', 'query'],
-  liquidRelativeQueryResolution: ['preserve', 'root'],
   liquidRuntimeCompatibility: ['dotliquid', 'observed'],
-  liquidFilterRegistration: ['dotliquid', 'observed'],
   liquidEscapeOnce: ['dotliquid', 'passthrough'],
   liquidStripHtmlScriptText: ['remove', 'preserve'],
   liquidEditableMetadata: ['minimal', 'observed'],
   liquidMissingData: ['diagnostic', 'empty'],
   requestValidation: ['diagnostic', 'aspnet-query'],
-  pageErrorPresentation: ['diagnostic', 'generic-error'],
   // The admin center's "Disable custom errors" site action (not exported): the error page's RTGE01 server log entry
   // gains the exception message (hosted session F3).
   customErrors: ['enabled', 'disabled'],

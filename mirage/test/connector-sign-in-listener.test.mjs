@@ -3,13 +3,17 @@
 // endpoint. An unhandled rejection, which would end a runtime, fails these tests.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
 import http from 'node:http';
 import net from 'node:net';
-import { ownedFixture } from '../testing/owned-fixture.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import { makeTemporaryDirectory, ownedFixture } from '../testing/owned-fixture.mjs';
 import { DataStore, emptyState } from '../lib/data.mjs';
 import { inventoryEntry, mergeInventory } from '../lib/solution-inventory.mjs';
 import { customConnectorsOf } from '../lib/custom-connector.mjs';
 import { createConnectorRuntime, connectionSettings } from '../lib/connector-runtime.mjs';
+import { flowVault } from '../lib/flow-vault.mjs';
 
 const NAME = 'x_5fsigninapi';
 const CONNECTION = 'conn-sign-in';
@@ -32,7 +36,7 @@ const DEFINITION = {
 };
 
 // A connection whose token endpoint and service answer locally: `expiresIn` is what each token answer says next.
-async function signInRuntime(t) {
+async function signInRuntime(t, { stateDirectory = null } = {}) {
   const owner = ownedFixture(t);
   const answers = { expiresIn: 3600, tokens: 0, authorizations: [] };
   const server = http.createServer((req, res) => {
@@ -68,8 +72,10 @@ async function signInRuntime(t) {
   process.env.X_SIGN_IN_CLIENT = 'invented-client';
   owner.add(() => delete process.env.X_SIGN_IN_CLIENT);
   const clock = { time: Date.parse('2026-01-01T00:00:00Z') };
+  const store = await new DataStore({ state: emptyState() }).init();
   const connectors = createConnectorRuntime({
-    store: await new DataStore({ state: emptyState() }).init(),
+    store,
+    stateDirectory,
     customConnectors: () => list,
     clock: { now: () => clock.time },
     connections: connectionSettings({
@@ -91,7 +97,7 @@ async function signInRuntime(t) {
       connection: connectors.resolve({ connectorId: NAME, connectionId: CONNECTION }),
       parameters: {},
     });
-  return { connectors, answers, clock, invoke };
+  return { connectors, answers, clock, invoke, store };
 }
 
 // The status line of a request with exactly this target; fetch would rewrite it.
@@ -154,4 +160,19 @@ test('an expires_in that is no time leaves the token without a known expiry, at 
   clock.time += 86_400_000;
   await invoke();
   assert.deepEqual(answers.authorizations, ['Bearer invented-access-4', 'Bearer invented-access-4']);
+});
+
+// @test-kind contract: what a call does with a stored token whose expiry is no date
+test('a stored token whose expiry is no date has expired, so the next call fetches another', async (t) => {
+  const stateDirectory = await makeTemporaryDirectory(path.join(os.tmpdir(), 'connector-sign-in-'));
+  ownedFixture(t).remove(() => fs.rm(stateDirectory, { recursive: true, force: true }));
+  for (const expiresAt of [1e300, 'soon']) {
+    const { connectors, answers, invoke, store } = await signInRuntime(t, { stateDirectory });
+    const token = { access_token: 'invented-old', refresh_token: 'invented-refresh', expiresAt };
+    store.state.simulator = { connectionTokens: { [CONNECTION]: flowVault(stateDirectory).seal(token) } };
+    assert.equal(connectors.oauth.status(CONNECTION).expiresAt, '1970-01-01T00:00:00.000Z');
+    await invoke();
+    assert.deepEqual(answers.authorizations, ['Bearer invented-access-1']);
+    assert.equal(connectors.oauth.status(CONNECTION).expiresAt, '2026-01-01T01:00:00.000Z');
+  }
 });

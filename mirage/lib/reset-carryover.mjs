@@ -17,8 +17,18 @@ const SOLUTION_ROW_NOTES = new Set([
   'holdingSolutions',
 ]);
 // Application users are created by the administration API and the Organization Web API, not by the settings.
-const USER_TABLES = ['systemuser', 'systemuserroles'];
-// Parts of `dataverse` that describe ordinary rows, which a reset replaces. A write of such a row changes them.
+const USER_TABLES = new Set(['systemuser', 'systemuserroles']);
+// The rows that enhanced authorization derived (keepDerivedAuthorization).
+const DERIVED_TABLES = ['role', 'roleprivileges', 'recordfilter', 'powerpagesusermapping'];
+// A reset numbers the versions from the start, as a new start does: a row that stays takes one of them, or the new rows would
+// count on from its version.
+const unversioned = (tables, names) =>
+  Object.fromEntries(
+    [...names]
+      .filter((name) => tables?.[name])
+      .map((name) => [name, tables[name].map(({ versionnumber: _version, ...row }) => row)]),
+  );
+// Parts of `dataverse` that describe ordinary rows, which a reset replaces. They go with the rows.
 const ROW_DETAILS = new Set(['files', 'auditDetails', 'exportJobs', 'sharedLinks']);
 
 // The derived security roles stay with the users that hold them (keepDerivedAuthorization). A mark without a signature makes
@@ -41,30 +51,37 @@ function carriedSections(state) {
   if (Array.isArray(scenarios)) sections.simulator = { scenarios };
   if (!state.dataverse) return sections;
   sections.dataverse = Object.fromEntries(
-    Object.entries(state.dataverse).filter(([name]) => !SOLUTION_ROW_NOTES.has(name)),
+    Object.entries(state.dataverse).filter(([name]) => !SOLUTION_ROW_NOTES.has(name) && !ROW_DETAILS.has(name)),
   );
+  // The pictures of the users stay with the users.
+  const files = Object.entries(state.dataverse.files ?? {}).filter(([, file]) => USER_TABLES.has(file?.entity));
+  if (files.length) sections.dataverse.files = Object.fromEntries(files);
   if (sections.dataverse.portalAuthorization)
     sections.dataverse.portalAuthorization = unsignedRoles(sections.dataverse.portalAuthorization);
   // Without its mapping a preset does not know the table as the organization's, and drops the rows.
-  for (const section of ['mappings', 'tables']) {
-    sections[section] = {};
-    for (const table of USER_TABLES) if (state[section]?.[table]) sections[section][table] = state[section][table];
-  }
+  sections.mappings = {};
+  for (const table of USER_TABLES) if (state.mappings?.[table]) sections.mappings[table] = state.mappings[table];
+  sections.tables = unversioned(state.tables, USER_TABLES);
   return sections;
+}
+
+// The registrations replace those of the new state, which keeps the details of its own rows.
+function withRegistrations(own, carried) {
+  const details = Object.fromEntries(Object.entries(own ?? {}).filter(([name]) => ROW_DETAILS.has(name)));
+  return { ...details, ...carried, ...(carried.files && { files: { ...details.files, ...carried.files } }) };
 }
 
 /** Adds a copy of what a reset carries over from `state` to `next`. */
 export function carryOver(state, next) {
   for (const [section, value] of Object.entries(copyStateGraph(carriedSections(state))))
-    next[section] = section === 'dataverse' ? value : { ...next[section], ...value };
-  if (next.tables) keepDerivedAuthorization(state, next);
+    next[section] = section === 'dataverse' ? withRegistrations(next.dataverse, value) : { ...next[section], ...value };
+  if (next.tables && state.dataverse?.portalAuthorization)
+    keepDerivedAuthorization({ ...state, tables: unversioned(state.tables, DERIVED_TABLES) }, next);
 }
 
-/** A digest of what a reset carries over, without the details of ordinary rows. */
+/** A digest of what a reset carries over. */
 export function carryOverDigest(state) {
-  const { dataverse, ...sections } = carriedSections(state);
-  const registrations = Object.entries(dataverse ?? {}).filter(([name]) => !ROW_DETAILS.has(name));
   const hash = createHash('sha256');
-  for (const chunk of jsonChunks({ ...sections, dataverse: Object.fromEntries(registrations) })) hash.update(chunk);
+  for (const chunk of jsonChunks(carriedSections(state))) hash.update(chunk);
   return hash.digest('hex');
 }

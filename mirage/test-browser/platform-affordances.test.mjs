@@ -211,14 +211,14 @@ for (const width of [1200, 390]) {
     );
     const readOnly = await page.locator('#jobtitle').evaluate((input) => ({
       readOnly: input.readOnly,
-      border: getComputedStyle(input).borderColor,
+      border: getComputedStyle(input).borderStyle,
       background: getComputedStyle(input).backgroundColor,
     }));
     assert.equal(readOnly.readOnly, true);
-    assert.equal(readOnly.border, 'rgba(0, 0, 0, 0)');
+    assert.equal(readOnly.border, 'none');
     assert.notEqual(
-      await page.locator('#parentcustomerid_name').evaluate((input) => getComputedStyle(input).borderColor),
-      'rgba(0, 0, 0, 0)',
+      await page.locator('#parentcustomerid_name').evaluate((input) => getComputedStyle(input).borderStyle),
+      'none',
       'editable lookup name must retain its input affordance',
     );
     const trigger = page.locator('button.launchentitylookup[aria-label*="Company"]');

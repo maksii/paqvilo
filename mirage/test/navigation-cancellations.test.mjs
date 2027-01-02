@@ -1,8 +1,51 @@
 // @test-kind contract: Paqvilo's acceptance runner rules for requests a document replacement ends, on invented records
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cancelNavigationRequests } from '../lib/navigation-cancellations.mjs';
+import {
+  availableDocumentTicks,
+  cancelNavigationRequests,
+  endedByNavigation,
+  recordDocumentResponse,
+} from '../lib/navigation-cancellations.mjs';
 import { simulatorBackgroundRequest } from '../acceptance-api.mjs';
+
+test('only an existing script read can be explained by the start of navigation', () => {
+  const script = { method: 'GET', type: 'script', startedTicks: 10, endedTicks: 30 };
+  assert.equal(endedByNavigation(script, 20), true);
+  assert.equal(endedByNavigation(script, 5), false);
+  assert.equal(endedByNavigation(script, 35), false);
+  assert.equal(endedByNavigation({ ...script, type: 'fetch' }, 20), false);
+  assert.equal(endedByNavigation({ ...script, method: 'POST' }, 20), false);
+});
+
+test('a commit only explains failures after the replacement document answered in that frame', () => {
+  const read = { method: 'GET', type: 'fetch', startedTicks: 10, endedTicks: 30 };
+  assert.equal(endedByNavigation(read, 20, 29, 32), true);
+  assert.equal(endedByNavigation(read, 20, 31, 32), false);
+  assert.equal(endedByNavigation(read, 20, 19, 32), false);
+  assert.equal(endedByNavigation(read, 20, undefined, 32), false);
+  assert.equal(endedByNavigation(read, 20, 29, 500), false);
+  const responses = new WeakMap(),
+    frame = {};
+  recordDocumentResponse(responses, {}, { type: 'document', status: 200 });
+  recordDocumentResponse(responses, frame, { type: 'fetch', status: 200 });
+  assert.equal(responses.has(frame), false);
+  for (const status of [204, 205, 301, 302, 303, 307, 308]) {
+    recordDocumentResponse(responses, frame, { type: 'document', status: 200 });
+    assert.ok(Number.isFinite(responses.get(frame)));
+    recordDocumentResponse(responses, frame, { type: 'document', status });
+    assert.equal(responses.has(frame), false);
+  }
+});
+
+test('only an inline replacement needs no response, regardless of the previous Playwright address', () => {
+  const frame = { url: () => 'about:blank' },
+    responses = new WeakMap([[frame, 37]]);
+  for (const protocol of ['http:', 'https:', undefined])
+    assert.equal(availableDocumentTicks(responses, frame, 20, protocol), 37);
+  for (const protocol of ['about:', 'data:', 'blob:'])
+    assert.equal(availableDocumentTicks(responses, frame, 20, protocol), 20);
+});
 
 test('detached document requests without terminal events leave pending and retain cancellation evidence', () => {
   const requests = Array.from({ length: 2 }, () => ({ failure: () => null }));

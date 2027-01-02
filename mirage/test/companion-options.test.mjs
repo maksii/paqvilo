@@ -141,6 +141,83 @@ test('${dataverseOrigin} gives a service the address of the Dataverse API, in ev
   }
 });
 
+const connectSources = async (url) =>
+  /connect-src ([^;]*)/
+    .exec((await fetch(url)).headers.get('content-security-policy'))[1]
+    .split(' ')
+    .slice(1);
+
+// @test-kind security: pages may call only the services of their own portal that ask for it, while those run.
+test('browserAccess opens the confined pages of its own portal to the address of the service', async (t) => {
+  const root = await workspace(t);
+  await fs.mkdir(path.join(root, 'second', 'web-pages', 'home'), { recursive: true });
+  for (const file of ['website.yml', 'web-pages/home/Home.webpage.yml']) {
+    const text = FILES['portal/' + file].replace(/(\w)\1{7}-/, '33333333-');
+    await fs.writeFile(path.join(root, 'second', file), text.replace('Home', 'Second'));
+  }
+  const open = { ...worker, browserAccess: true };
+  const portal = (sourceDir, companionServices) => ({
+    sourceDir: path.join(root, sourceDir),
+    port: 0,
+    contentPolicyDefaults: { confinePortalPages: true },
+    startupProfile: { companionServices },
+  });
+  const sim = await createSimulator({
+    ...portal('portal', [open, { ...worker, name: 'private', env: { API_URL: '${worker.origin}' } }]),
+    watch: false,
+    projectRoot: root,
+    additionalPortals: [portal('second', [])],
+  });
+  ownedFixture(t).add(() => sim.close());
+  const service = await fs.readFile(path.join(root, 'api.txt'), 'utf8');
+  assert.deepEqual(await connectSources(sim.url), [service]);
+  assert.deepEqual(await connectSources(sim.additionalPortals[0].url), []);
+});
+
+test('a service with browserAccess that ends takes its address out of the policy', async (t) => {
+  const root = await workspace(t);
+  const ending = `import http from 'node:http';
+    http.createServer((request, response) => {
+      response.end('ok');
+      if (request.url === '/end') response.once('finish', () => process.exit(3));
+    }).listen(Number(process.env.PORT), '127.0.0.1');`;
+  await fs.writeFile(path.join(root, 'worker.mjs'), ending);
+  const sim = await createSimulator({
+    sourceDir: path.join(root, 'portal'),
+    watch: false,
+    projectRoot: root,
+    contentPolicyDefaults: { confinePortalPages: true },
+    startupProfile: { companionServices: [{ ...worker, browserAccess: true }] },
+  });
+  ownedFixture(t).add(() => sim.close());
+  const [origin] = await connectSources(sim.url);
+  await fetch(origin + '/end').then((response) => response.text());
+  while (sim.state().status.startupPreset.companionServices !== 'stopped')
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(await connectSources(sim.url), []);
+});
+
+test('${portalOrigin} gives a service the address of the portal, and browserAccess is a checked switch', async (t) => {
+  const root = await workspace(t);
+  const sim = await createSimulator({
+    sourceDir: path.join(root, 'portal'),
+    watch: false,
+    projectRoot: root,
+    startupProfile: { companionServices: [{ ...worker, env: { API_URL: '${portalOrigin}' } }] },
+  });
+  ownedFixture(t).add(() => sim.close());
+  assert.equal(await fs.readFile(path.join(root, 'api.txt'), 'utf8'), new URL(sim.url).origin);
+  const read = (service) => parseSetting('companionServices', [{ ...worker, ...service }])[0].browserAccess;
+  assert.deepEqual(
+    [read({}), read({ browserAccess: false }), read({ browserAccess: true })],
+    [undefined, undefined, true],
+  );
+  assert.throws(() => read({ browserAccess: 'true' }), /companionServices\[0\]\.browserAccess must be boolean/);
+  const fixed = { port: undefined, readinessPath: undefined, readinessUrl: 'http://[::1]:8795/' };
+  assert.equal(read(fixed), undefined);
+  assert.throws(() => read({ ...fixed, browserAccess: true }), /readinessUrl must use localhost instead of \[::1\]/);
+});
+
 test('${dataverseOrigin} is accepted where a service sets variables, rewrites and operations, and refused by name without the API', async (t) => {
   const root = await workspace(t);
   const [service] = parseSetting(
@@ -372,6 +449,45 @@ test(
       await run(name, { Path: root, PathExt: '.CMD;.EXE' }, path.dirname(process.execPath));
     }
     await run('dotnet', { Path: '.', PathExt: '.CMD;.EXE' }, path.dirname(process.execPath));
+  },
+);
+
+// The standard folders of macOS and Linux begin with ~/.dotnet, so an installation on this machine is never reached.
+test(
+  'a companion finds .NET in the home folder without PATH and DOTNET_ROOT, and keeps an explicit one',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    const root = await workspace(t);
+    const install = async (name, sdk = true) => {
+      const directory = path.join(root, name);
+      const compiler = path.join(directory, 'sdk', '10.0.100', 'Roslyn', 'bincore');
+      await fs.mkdir(sdk ? compiler : directory, { recursive: true });
+      if (sdk) await fs.writeFile(path.join(compiler, 'csc.dll'), '');
+      // Stands in for the SDK command: it says which one ran and starts the Node worker that its argument names.
+      const script = `#!/bin/sh\nprintf '%s|%s' "$0" "$DOTNET_ROOT" > ran.txt\nexec '${process.execPath}' "$@"\n`;
+      await fs.writeFile(path.join(directory, 'dotnet'), script, { mode: 0o755 });
+      return directory;
+    };
+    const home = await fs.realpath(await install('.dotnet'));
+    const explicit = await fs.realpath(await install('explicit'));
+    const runtime = await install('runtime', false);
+    const bare = path.join(root, 'empty');
+    await fs.mkdir(bare);
+    const run = async (command, env) => {
+      await fs.rm(path.join(root, 'ran.txt'), { force: true });
+      const own = { HOME: root, PATH: bare, DOTNET_ROOT: '', ...env };
+      const service = readers.companionServices({ ...worker, command, env: own }, root);
+      const group = await startCompanions([service], attaching([]));
+      await group.close();
+      return (await fs.readFile(path.join(root, 'ran.txt'), 'utf8')).split('|');
+    };
+    const bareCommand = ['dotnet', './worker.mjs'];
+    assert.deepEqual(await run(bareCommand, {}), [path.join(home, 'dotnet'), home]);
+    assert.deepEqual(await run(bareCommand, { DOTNET_ROOT: explicit }), [path.join(explicit, 'dotnet'), explicit]);
+    assert.deepEqual(await run(bareCommand, { PATH: runtime }), [path.join(runtime, 'dotnet'), '']);
+    // A script that starts .NET itself finds the folder in DOTNET_ROOT.
+    const script = 'exec "$DOTNET_ROOT/dotnet" ./worker.mjs';
+    assert.deepEqual(await run(['/bin/sh', '-c', script], {}), [path.join(home, 'dotnet'), home]);
   },
 );
 

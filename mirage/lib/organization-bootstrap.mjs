@@ -7,6 +7,7 @@ export function initialOrganizationState({
   packs = [],
   environmentVariables,
   variableLayers,
+  connectionReferences,
   platform: _platform,
 } = {}) {
   const state = emptyState();
@@ -15,6 +16,7 @@ export function initialOrganizationState({
     webApiTables: Object.keys(solutionData.mappings),
     environmentVariables,
     variableLayers,
+    connectionReferences,
   });
   const library = bootstrapPresetLibrary({
     metadata: solutionData,

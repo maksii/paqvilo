@@ -43,9 +43,12 @@
  *   removed by June 2026". Each page or template is listed once. The local runtime renders these as before (the editable
  *   wrappers and the authorized editor's branches); what the hosted runtime emits for them after the removal is not
  *   captured, so the rendered output is unchanged. Built-in templates (page_copy, snippet, ...) are not counted.
+ * - PERMISSION_ROLES_FROM_PARENT_LINK (info): table permissions of the standard data model with another scope than Parent
+ *   and no web role of their own, whose access rests on the link to their parent permission. Saving the scope of such a
+ *   permission empties that link (recorded 2027-01-01 for the Global scope). The enhanced data model keeps it.
  */
 import { gridItemActions } from './grid-item-actions.mjs';
-import { formMetadataApplies } from './portal-field.mjs';
+import { activePermissions, formMetadataApplies, portalRecordName, webRoleParent } from './portal-field.mjs';
 import { TIMELINE_METADATA_TYPE, timelineKeysWithoutEffect } from './timeline-files.mjs';
 
 const field = (record, name, fallback = null) =>
@@ -281,6 +284,25 @@ function forEachModernInclude({ lists = [], pages = [], templates = {} }, visit)
     if (template && typeof template === 'object') scan(`web template ${template.name}`, template.source);
 }
 
+const PARENT_SCOPE = 756150003;
+function parentLinkDiagnostic(records) {
+  const active = activePermissions({ records });
+  const found = active.flatMap((record) => {
+    if (Number(field(record, 'scope')) === PARENT_SCOPE) return [];
+    const parent = webRoleParent(record, active);
+    const name = (permission) => portalRecordName(permission) ?? permission.id;
+    return parent ? [`${name(record)} (web roles of ${name(parent)})`] : [];
+  });
+  if (!found.length) return null;
+  return {
+    code: 'PERMISSION_ROLES_FROM_PARENT_LINK',
+    severity: 'info',
+    count: found.length,
+    items: listed(found),
+    message: `${found.length} table permission(s) have no web role of their own and another scope than Parent: ${listed(found).join(', ')}. They take the web roles of their parent permission, so their access rests on that link. On a site with the standard data model, saving the scope of such a permission again empties the link without a warning, and the permission then gives nothing (recorded for the Global scope). Add the web roles to the permission itself to keep its access.`,
+  };
+}
+
 export function platformChangeDiagnostics({
   website = {},
   lists = [],
@@ -289,6 +311,7 @@ export function platformChangeDiagnostics({
   pages = [],
   templates = {},
   settings = {},
+  dataModel = '',
 } = {}) {
   const diagnostics = [];
   const authorization = authorizationDiagnostic(website);
@@ -349,6 +372,8 @@ export function platformChangeDiagnostics({
       items: modernListUnservedActions(list),
       message: `Modern list '${name}' (${owner}) configures action(s) the local modern list does not serve: ${modernListUnservedActions(list).join(', ')}. They are absent from the local list.`,
     });
+  const links = dataModel === 'standard' ? parentLinkDiagnostic(records) : null;
+  if (links) diagnostics.push(links);
   const editor = contentEditorDiagnostic(pages, templates);
   if (editor) diagnostics.push(editor);
   return diagnostics;

@@ -1,3 +1,4 @@
+import { auditQuery } from './audit-log.mjs';
 import { assertKnownOptions } from './known-options.mjs';
 import { requiredArgument } from './required-argument.mjs';
 import { sameSendReceipt } from './intentional-abort.mjs';
@@ -287,8 +288,9 @@ export function reconcileSupersededRead(
     return null;
   }
   if (parsed.origin !== new URL(origin).origin) return null;
-  const pairs = [...parsed.searchParams];
-  if (new Set(pairs.map(([name]) => name)).size !== pairs.length) return null;
+  // As the audit keeps them: without the values of credentials.
+  const pairs = Object.entries(auditQuery(parsed.searchParams));
+  if (pairs.length !== parsed.searchParams.size) return null;
   const start = Date.parse(request.startedAt);
   if (!Number.isFinite(start)) return null;
   const raw = matchingPendingReads(cdpRecords, request);

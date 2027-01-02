@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createSimulator } from '../../server.mjs';
+import { nextRowVersion } from '../../lib/dataverse-changes.mjs';
 import { withTestSigningKey } from './simulator-signing-key.mjs';
 import { makeTemporaryDirectory, assertTemporaryDirectory, ownedFixture } from '../../testing/owned-fixture.mjs';
 import { passFileTimes } from './file-times.mjs';
@@ -92,7 +93,8 @@ export async function writeSite(t, extra = {}) {
     owner.add(() => app.close());
     if (tasks.length)
       await app.store.transact(() => {
-        (app.store.state.tables.x_task ??= []).push(...tasks);
+        const rows = tasks.map((row) => ({ ...row, versionnumber: nextRowVersion(app.store) }));
+        (app.store.state.tables.x_task ??= []).push(...rows);
       });
     return app;
   };

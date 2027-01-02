@@ -313,34 +313,6 @@ test('a job whose waiting time is changed runs at that time and waits again for 
   assert.deepEqual([states(jobs(1)), notes()], [[[3, 30]], ['late']]);
 });
 
-// @test-kind compatibility: state files of earlier versions: their waiting jobs name no steps
-test('a job saved without its steps continues in the current definition, and is canceled once that is deleted', async (t) => {
-  const { store, create, send, settle, notes, jobs } = await workflowOrganization(t, {
-    workflows: [workflow(1, waitForCount(5, note('B')), { triggeroncreate: true })],
-  });
-  const ids = [];
-  for (const name of ['first', 'second', 'third']) ids.push(await create({ x_name: name }));
-  await settle();
-  // What a job of an earlier version holds: no definition and no Depth.
-  for (const job of jobs(1).slice(0, 2)) {
-    const { definition, asyncautodelete, depth, ...payload } = JSON.parse(job.data);
-    assert.deepEqual([definition.length, asyncautodelete, depth], [64, false, 1]);
-    job.data = JSON.stringify(payload);
-  }
-  await send('PATCH', `/x_widgets(${ids[0]})`, { x_count: 5 });
-  await settle();
-  assert.deepEqual([notes(), states(jobs(1))[0]], [['B'], [3, 30]]);
-  store.tableRows('workflow').splice(store.tableRows('workflow').indexOf(definitionOf(store, 1)), 1);
-  for (const id of ids.slice(1)) await send('PATCH', `/x_widgets(${id})`, { x_count: 5 });
-  await settle();
-  const [, unnamed, named] = jobs(1);
-  assert.deepEqual(
-    [unnamed.statuscode, unnamed.message, named.statuscode],
-    [32, 'The workflow definition is no longer available.', 30],
-  );
-  assert.deepEqual([notes(), kept(store)], [['B', 'B'], []]);
-});
-
 // @test-kind compatibility+observation: Learn workflow (Process) table reference, AsyncAutodelete; recorded 2026-12-23 in a developer environment, two runs that agree in every outcome and a third where complete: only a succeeded job and its logs are deleted, while a canceled, failed or waiting job stays
 test('a succeeded job of a workflow that deletes completed jobs goes with its logs; others stay', async (t) => {
   const autodelete = { asyncautodelete: true, triggeroncreate: true };
